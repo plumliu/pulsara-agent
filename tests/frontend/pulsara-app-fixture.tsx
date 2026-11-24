@@ -353,6 +353,8 @@ class FakeConnection implements RuntimeConnection {
   hydrateEntries = vi.fn(async (_ids: string[], _signal?: AbortSignal, _includeReasoning?: boolean) => {
     void _ids; void _signal; void _includeReasoning; return this.value;
   });
+  setRetainedDisplay = vi.fn();
+  readEntry = vi.fn<RuntimeConnection['readEntry']>(async () => {});
   locateEntry = vi.fn(async (_entryId: string, _signal?: AbortSignal) => {
     void _entryId; void _signal; return this.value;
   });
@@ -414,7 +416,7 @@ class FakeConnection implements RuntimeConnection {
     observer?.(this.value);
   }
 
-  submitPrompt = vi.fn(async (commandId: string): Promise<CommandReceipt> => {
+  submitPrompt = vi.fn<RuntimeConnection['submitPrompt']>(async commandId => {
     return { commandId, status: 'succeeded', publicMessage: '任务已经开始。' };
   });
 

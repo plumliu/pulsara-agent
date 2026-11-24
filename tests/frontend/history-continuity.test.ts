@@ -531,3 +531,148 @@ it('reuses a page identity and redraws a collision for a newly admitted page', a
   expect(owner.pages[1].id).not.toBe(first);
   expect(draws).toBe(4);
 });
+
+it('keeps the replacement tail bounded while a reconnect anchor and a consumed input read share the reader', async () => {
+  const pendingContext = deferred<void>();
+  const first = 1000;
+  const old = 'entry:old-reading';
+  const tail = (sequence: number) => entry(`tail:${sequence}`, sequence);
+  let head = first;
+  let appended: ReturnType<typeof entry>[] = [];
+  const calls = fixture(async (url, body) => {
+    if (url.endsWith('/connections')) return payload([tail(first)]);
+    if (url.endsWith('/window')) {
+      expect(body.anchor_entry_id).toBe(old);
+      return {session_id: 'session:test', cut_sequence: String(head), event_sequence_cut: String(head + 1),
+        entries: [entry(old, 1)]};
+    }
+    if (url.endsWith('/context')) {
+      if (body.entry_ids.includes(old)) await pendingContext.promise;
+      return context(body, {cut_sequence: body.cut_sequence ?? String(head), event_sequence_cut: body.event_sequence_cut ?? String(head + 1)});
+    }
+    if (url.endsWith('/observe')) return {observation: {through_event_sequence: String(head + 1),
+      committed: appended.map(value => ({projection_kind: 'IMMUTABLE_ENTRY', entry: value}))}};
+    throw Error(url);
+  });
+  const reader = await connect();
+  await reader.readLatestHistory!();
+  reader.setRetainedDisplay(true);
+  const signal = new AbortController().signal;
+  const restore = reader.locateEntry!(old, signal);
+  await vi.waitFor(() => expect(calls.some(call => call.url.endsWith('/context') && call.body.entry_ids.includes(old))).toBe(true));
+  await reader.readEntry(`tail:${first}`, signal);
+
+  // No DOM residence reports arrive while the workbench displays its old window.
+  const batch = 7;
+  for (let start = first + 1; start <= first + 600; start += batch) {
+    head = Math.min(start + batch - 1, first + 600);
+    appended = Array.from({length: head - start + 1}, (_, i) => tail(start + i));
+    await reader.observe();
+    await flush();
+  }
+  const resident = (reader as unknown as {entries: Map<string, unknown>}).entries;
+  expect(resident.size).toBeLessThanOrEqual(128 + 2 * batch + 1);
+  expect(resident.has(old)).toBe(true);
+  expect(reader.current().messages.at(-1)?.id).toBe(`tail:${head}`);
+  pendingContext.resolve();
+  const located = await restore;
+  expect(located.messages.map(message => message.id)).toEqual([old]);
+  reader.setRetainedDisplay(false);
+  await reader.readEntry(`tail:${head}`, signal);
+  expect(reader.current().history!.readingOwner).toBe(located.history!.readingOwner);
+  expect(reader.current().messages.map(message => message.id)).toEqual([old]);
+  expect((await reader.readLatestHistory!()).messages.at(-1)?.id).toBe(`tail:${head}`);
+  expect(calls.filter(call => call.url.endsWith('/window'))).toHaveLength(1);
+  expect(calls.filter(call => call.url.endsWith('/context'))).toHaveLength(2 + Math.ceil(600 / batch));
+});
+
+it('keeps all grouped tool bodies through partial hydration and the restored display handoff', async () => {
+  const pending = deferred<void>();
+  const values = new Map([['result-a', 'first result body'], ['result-b', 'second result body']]);
+  const results = [...values].map(([id, body], i) => entry(id, i + 2, {
+    entry_kind: 'TOOL_RESULT', blocks: [], content: blob(body),
+    tool_result: {assistant_entry_id: 'creator', tool_call_id: id, result_state: 'SUCCESS'},
+  }));
+  let head = 1000;
+  const calls = fixture(async (url, body) => {
+    if (url.endsWith('/connections')) return payload([entry('tail', head)]);
+    if (url.endsWith('/context')) return context(body, {
+      cut_sequence: body.cut_sequence ?? String(head), event_sequence_cut: body.event_sequence_cut ?? String(head + 1),
+    });
+    if (url.endsWith('/window')) return {session_id: 'session:test', cut_sequence: String(head), event_sequence_cut: String(head + 1),
+      entries: [entry('creator', 1, {
+        entry_kind: 'ASSISTANT_TOOL_REQUEST', root_final: false, fork_eligible: false,
+        blocks: [...values.keys()].map(id => ({block_id: id, block_kind: 'TOOL_CALL', tool_call_id: id, tool_name: 'read_file'})),
+      }), ...results]};
+    if (url.endsWith('/observe')) return {observation: {through_event_sequence: String(head + 1), committed: [{
+      projection_kind: 'IMMUTABLE_ENTRY', entry: entry(`tail:${head}`, head),
+    }]}};
+    if (url.endsWith('/read-content')) {
+      if (body.entry_id === 'result-b') await pending.promise;
+      const text = values.get(body.entry_id)!;
+      return {content: {digest: blob(text).digest, complete_size: String(Buffer.byteLength(text)),
+        offset_bytes: '0', content: Buffer.from(text).toString('base64'), complete: true}};
+    }
+    throw Error(url);
+  });
+  const reader = await connect();
+  await reader.readLatestHistory!();
+  reader.setRetainedDisplay(true);
+  const located = reader.locateEntry!('creator', new AbortController().signal);
+  const resident = (reader as unknown as {entries: Map<string, {content?: {inline_content?: string}}>}).entries;
+  await vi.waitFor(() => expect(resident.get('result-a')?.content?.inline_content).toBeDefined());
+  const otherRead = new AbortController();
+  const overlapping = reader.readEntry('creator', otherRead.signal);
+  otherRead.abort();
+  await expect(overlapping).rejects.toMatchObject({name: 'AbortError'});
+  head++;
+  await reader.observe();
+  await flush();
+  pending.resolve();
+  expect((await located).messages.find(message => message.id === 'creator')?.contentState).toBe('ready');
+  head++;
+  await reader.observe();
+  await flush();
+  expect(reader.current().messages.find(message => message.id === 'creator')?.contentState).toBe('ready');
+  expect(calls.filter(call => call.url.endsWith('/read-content'))).toHaveLength(2);
+});
+
+it.each(['ready', 'failed'] as const)('jumps to the advanced retained tail only with a usable destination (%s)', async outcome => {
+  let head = 1000;
+  const end = head + 337;
+  let batch: ReturnType<typeof entry>[] = [];
+  const pending = deferred<void>();
+  const calls = fixture(async (url, body) => {
+    if (url.endsWith('/connections')) return payload([entry('initial', head)]);
+    if (url.endsWith('/context')) {
+      if (body.entry_ids.includes('clicked-tail')) await pending.promise;
+      if (outcome === 'failed' && body.entry_ids.includes(`tail:${end}`)) return new Response('unavailable', {status: 503});
+      return context(body, {cut_sequence: body.cut_sequence ?? String(head), event_sequence_cut: body.event_sequence_cut ?? String(head + 1)});
+    }
+    if (url.endsWith('/observe')) return {observation: {through_event_sequence: String(head + 1),
+      committed: batch.map(value => ({projection_kind: 'IMMUTABLE_ENTRY', entry: value}))}};
+    throw Error(url);
+  });
+  const reader = await connect();
+  await reader.readLatestHistory!();
+  reader.setRetainedDisplay(true);
+  batch = [entry('clicked-tail', ++head)];
+  await reader.observe();
+  const jump = reader.readLatestHistory!();
+  while (head < end) {
+    const start = head + 1;
+    head = Math.min(end, head + 9);
+    batch = Array.from({length: head - start + 1}, (_, i) => entry(`tail:${start + i}`, start + i));
+    await reader.observe();
+    await flush();
+  }
+  const before = calls.length;
+  pending.resolve();
+  if (outcome === 'failed') await expect(jump).rejects.toThrow('最新消息暂时无法读取');
+  else {
+    const latest = await jump;
+    expect(latest.history?.atLatest).toBe(true);
+    expect(latest.messages.at(-1)?.id).toBe(`tail:${end}`);
+  }
+  expect(calls).toHaveLength(before);
+});

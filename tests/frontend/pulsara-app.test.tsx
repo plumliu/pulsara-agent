@@ -4448,7 +4448,7 @@ it.each(['command', 'queue'])('rejects mismatched %s receipts without fetching o
   expect(await screen.findByText('输入状态与原始输入身份不一致，请稍后重试核对。')).toBeTruthy();
   expect(screen.queryByText('保留精确队列正文')).toBeNull();
   expect(document.querySelector('[data-queue-item-id="queue-exact"]')).toBeNull();
-  expect(active.locateEntry).not.toHaveBeenCalled();
+  expect(active.readEntry).not.toHaveBeenCalled();
   expect(snapshot).not.toHaveBeenCalled();
   expect(active.submitPrompt).not.toHaveBeenCalled();
   // Only confirmed pending entries occupy the queue. When exact canonical
@@ -4460,7 +4460,7 @@ it.each(['command', 'queue'])('rejects mismatched %s receipts without fetching o
     userKind:'prompt', time:'', body:'', inputSource:exactInput, contentState:'unloaded', historyContextState:'loading'}] }));
   expect(await screen.findByText('保留精确队列正文')).toBeTruthy();
   expect(screen.getByLabelText('发送给 Pulsara').textContent).toContain('尚未发送的草稿');
-  expect(active.locateEntry).not.toHaveBeenCalled();
+  expect(active.readEntry).not.toHaveBeenCalled();
   expect(snapshot).not.toHaveBeenCalled();
   expect(active.submitPrompt).not.toHaveBeenCalled();
 });
@@ -4478,15 +4478,15 @@ it('keeps the exact consumed-entry read alive while minimized and cancels it whe
   await screen.findByText('待交接正文');
   const active = adapter.lastConnection!;
   const snapshot = vi.spyOn(active, 'snapshot');
-  const read = deferred<RuntimeProjection>();
-  active.locateEntry.mockReturnValue(read.promise);
+  const read = deferred<void>();
+  active.readEntry.mockReturnValue(read.promise);
   active.queryCommand.mockResolvedValue({ commandId: 'command-consumed', status: 'succeeded', promptDelivery: {
     queueItemId: 'queue-consumed', queueStatus: 'CONSUMED', deliveryMode: 'new-turn', consumedEntryId: 'entry-exact',
   } });
   act(() => active.emit({ ...projection(''), messages: [], eventSequence: 2 }));
-  await waitFor(() => expect(active.locateEntry).toHaveBeenCalledWith('entry-exact', expect.any(AbortSignal)));
+  await waitFor(() => expect(active.readEntry).toHaveBeenCalledWith('entry-exact', expect.any(AbortSignal)));
   expect(snapshot).not.toHaveBeenCalled();
-  const signal = active.locateEntry.mock.calls[0][1]!;
+  const signal = active.readEntry.mock.calls[0][1]!;
   act(() => active.emit(projection('读取正文期间仍有实时进展')));
   expect(await screen.findByText('读取正文期间仍有实时进展')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: sessionItemName(/另一个会话/) }));
@@ -4495,7 +4495,7 @@ it('keeps the exact consumed-entry read alive while minimized and cancels it whe
   fireEvent.click(screen.getByRole('button', { name: '关闭会话 准备发布' }));
   await waitFor(() => expect(active.closed).toBe(true));
   expect(signal.aborted).toBe(true);
-  await act(async () => { read.resolve(projection('迟到的旧正文')); active.publishRead(projection('旧订阅迟到')); });
+  await act(async () => { read.resolve(); active.publishRead(projection('旧订阅迟到')); });
   expect(screen.queryByText('迟到的旧正文')).toBeNull();
   expect(screen.queryByText('旧订阅迟到')).toBeNull();
   expect(screen.getByText('新会话的正文')).toBeTruthy();

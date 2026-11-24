@@ -196,3 +196,52 @@ it.each(['rejected', 'failed'] as const)('retains the draft when the prompt retu
   expect(first.submitPrompt).toHaveBeenCalledOnce();
   expect(adapter.connectCalls).toHaveLength(1);
 });
+
+it.each(['edited', 'choices only'] as const)(
+  'keeps the next click’s permission and plan when a formerly unknown command settles (%s)',
+  async outcome => {
+    const adapter = new FakeAdapter();
+    adapter.connectionValue = idle();
+    renderWorkbench(<PulsaraApp adapter={adapter} />);
+    await typeComposer('first');
+    const first = adapter.lastConnection!;
+    const choose = (current: string, choice: RegExp) => {
+      fireEvent.click(screen.getByRole('button', {name: current, exact: true}));
+      fireEvent.click(screen.getByRole('button', {name: choice}));
+    };
+    const togglePlan = (label: string) => {
+      fireEvent.click(screen.getByRole('button', {name: '添加文件、技能或规划'}));
+      fireEvent.click(screen.getByRole('button', {name: label, exact: true}));
+    };
+    choose('完全访问', /只读.*只观察/);
+    togglePlan('先规划');
+    first.submitPrompt.mockRejectedValueOnce(transportFailure());
+    fireEvent.click(screen.getByRole('button', {name: '发送', exact: true}));
+    await screen.findAllByText('提交状态未知');
+    const replacement = adapter.lastConnection!;
+    const [commandId, , permission] = first.submitPrompt.mock.calls[0];
+    expect(permission).toBe('read-only');
+    expect(first.enterPlan).toHaveBeenCalledWith('read-only');
+
+    // The final values equal the original ones, but both are newer user choices.
+    choose('只读', /每次询问.*每次有副作用/);
+    choose('每次询问', /只读.*只观察/);
+    togglePlan('本轮先规划');
+    togglePlan('先规划');
+    if (outcome === 'edited') await typeComposer(' second');
+    const submittedText = composer().textContent;
+    await act(async () => replacement.publishRead({
+      ...idle(), eventSequence: 2, queuedCount: 1, queuedPrompts: [{
+        queueItemId: randomIdentity('queue'), commandId, sourceKind: 'command', sequence: '1',
+        status: 'pending', deliveryMode: 'new-turn', content: textPrompt('first'), permission: 'read-only',
+      }],
+    }));
+    expect(composer().textContent).toBe(outcome === 'edited' ? submittedText : '');
+    expect(screen.getByRole('button', {name: '只读', exact: true})).toBeTruthy();
+    if (outcome === 'choices only') await typeComposer('second');
+    fireEvent.click(screen.getByRole('button', {name: /^(排队发送|发送)$/}));
+    await waitFor(() => expect(replacement.submitPrompt).toHaveBeenCalledOnce());
+    expect(replacement.submitPrompt.mock.calls[0][2]).toBe('read-only');
+    expect(replacement.enterPlan).toHaveBeenCalledWith('read-only');
+  },
+);

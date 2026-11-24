@@ -121,7 +121,7 @@ import { AnimatedDisclosure } from './animated-disclosure';
 import { AnimatedPromptQueue, PROMPT_QUEUE_TRANSITION_MS, queuePreviewCapacity } from './animated-prompt-queue';
 import { builtinToolSummary } from '../lib/builtin-tool-summary';
 import { ToolResultDisplayContext, isUserFacingToolResult, toolResultCanExpand, toolResultDiagnosticText } from '../lib/tool-result-display';
-import { PromptDraftStore } from '../lib/prompt-draft';
+import { PromptDraftStore, type PromptDraftSnapshot } from '../lib/prompt-draft';
 import { useWorkbenchFileDrop } from '../lib/workbench-file-drop';
 import { promptContentTextProjection } from '../lib/prompt-content';
 
@@ -166,6 +166,28 @@ function QueueActionButton({ icon: Icon, label, tooltip, onClick, deleteQueueId,
       style={{ left: placement.left, top: placement.top, translate: placement.above ? '0 calc(-100% - 6px)' : '0 6px' }}
       >{tooltip}</span>, document.body)}
   </>;
+}
+
+interface ComposerChoices {
+  permission: boolean;
+  plan: boolean;
+}
+
+interface AcceptedDraftView {
+  sessionId: string;
+  accept(snapshot: PromptDraftSnapshot, choices: ComposerChoices, followSend: boolean): void;
+}
+
+// An unknown command can outlive its submitting render and connection. Keep
+// only its exact draft capability and the slot for the currently mounted view.
+function draftAcceptance(
+  store: PromptDraftStore, sessionId: string, snapshot: PromptDraftSnapshot,
+  view: {current: AcceptedDraftView | undefined}, choices: ComposerChoices, followIdleSend: boolean,
+): (followSend: boolean) => void {
+  return followSend => {
+    if (view.current?.sessionId === sessionId) view.current.accept(snapshot, choices, followSend && followIdleSend);
+    else store.clearIfSnapshot(sessionId, snapshot);
+  };
 }
 
 export interface WorkbenchReadingPosition {
@@ -2460,9 +2482,16 @@ export function WorkbenchView({
     failedFiles: useSyncExternalStore(draftStore.subscribe,
       () => draftStore.summary(session.id).failedFiles, () => draftStore.summary(session.id).failedFiles),
   };
+  const acceptedDraftView = useRef<AcceptedDraftView>(undefined);
+  const submittedChoices = useRef<ComposerChoices>(undefined);
+  const selectPermission = useCallback((value: PermissionMode) => {
+    if (submittedChoices.current) submittedChoices.current.permission = false;
+    onPermissionChange(value);
+  }, [onPermissionChange]);
   const [planRequests, setPlanRequests] = useState<Record<string, boolean>>({});
   const requestPlan = planRequests[session.id] ?? false;
   const setRequestPlan = useCallback((value: boolean | ((current: boolean) => boolean)) => {
+    if (submittedChoices.current) submittedChoices.current.plan = false;
     setPlanRequests(current => ({ ...current, [session.id]: typeof value === 'function' ? value(current[session.id] ?? false) : value }));
   }, [session.id]);
   const [submitting, setSubmitting] = useState(false);
@@ -2597,7 +2626,7 @@ export function WorkbenchView({
         // known. Never overwrite a draft, including one restored by another action.
         if (draft.hasContent || !action.restoredContent) continue;
         if (!draftStore.restoreIfEmpty(session.id, action.restoredContent)) continue;
-        if (action.source.requestedPermission) onPermissionChange(action.source.requestedPermission);
+        if (action.source.requestedPermission) selectPermission(action.source.requestedPermission);
         setRequestPlan(false);
       }
       handledQueueActions.current.add(action.commandId);
@@ -2618,7 +2647,7 @@ export function WorkbenchView({
     }
     });
     return () => cancelAnimationFrame(frame);
-  }, [draft.hasContent, draftStore, onPermissionChange, onQueueActionHandled,
+  }, [draft.hasContent, draftStore, selectPermission, onQueueActionHandled,
     queueActions, queuedPrompts, session.id, setRequestPlan, visibleQueue]);
 
   const queueAction = async (item: QueuedPrompt, kind: QueuedPromptAction['kind']) => {
@@ -2777,7 +2806,7 @@ export function WorkbenchView({
     },
     restore: restoreReconnectedReading,
   }), [follow, history?.atLatest, threadRef, restoreReconnectedReading]);
-  const { latestVisible, locatedFocus, currentSessionRef, atLatestHistory, jumpingToLatest,
+  const { latestVisible, locatedFocus, atLatestHistory, jumpingToLatest,
     revealEarlierProcess, restoreReadingPosition, loadHistory, locateAnnotation, jumpToLatest,
     canAutoCollapse, readProcessEnd, disclosureChoices } = reading;
 
@@ -2884,6 +2913,27 @@ export function WorkbenchView({
     return () => animation?.cancel();
   }, [acceptedDraftLayout, draftStore, session.id]);
 
+  useLayoutEffect(() => {
+    acceptedDraftView.current = {
+      sessionId: session.id,
+      accept(snapshot, choices, followSend) {
+        const editor = composerEditorRef.current;
+        const layout = editor ? {
+          sessionId: session.id,
+          height: editor.getBoundingClientRect().height,
+          restoreFocus: editor.contains(document.activeElement),
+        } : null;
+        if (!draftStore.clearIfSnapshot(session.id, snapshot)) return;
+        setAcceptedDraftLayout(layout);
+        if (submittedChoices.current !== choices) return;
+        if (followSend) void jumpToLatest();
+        if (choices.plan) setRequestPlan(false);
+        if (choices.permission) selectPermission('bypass-permissions');
+      },
+    };
+    return () => { acceptedDraftView.current = undefined; };
+  });
+
   const submit = useCallback(async () => {
     if (!canControl || promptPanelOpen || modelBindingBusy) return;
     if (!draft.hasContent || submitting || editingQueue) return;
@@ -2897,6 +2947,8 @@ export function WorkbenchView({
       setModelOpen(true);
       return;
     }
+    const choices = {permission: true, plan: true};
+    submittedChoices.current = choices;
     setSubmitting(true);
     let snapshot;
     try {
@@ -2913,33 +2965,16 @@ export function WorkbenchView({
       welcomeDeparture.current = { sessionId: session.id, top: composerWrapRef.current.getBoundingClientRect().top };
       setWelcomeState({ sessionId: session.id, started: true });
     }
-    const accept = (followSend: boolean) => {
-      if (!workbenchRef.current || currentSessionRef.current !== session.id) {
-        draftStore.clearIfSnapshot(session.id, snapshot);
-        return;
-      }
-      if (followSend && !isRunning && queuedCount === 0 && !interaction) void jumpToLatest();
-      const editorHeight = composerEditorRef.current?.getBoundingClientRect().height;
-      const layout = editorHeight === undefined ? null : {
-        sessionId: session.id,
-        height: editorHeight,
-        restoreFocus: composerEditorRef.current?.contains(document.activeElement) === true,
-      };
-      // This layout slot guarantees a commit even when a batched queue restore
-      // leaves hasContent true. Text revisions need not subscribe the transcript.
-      if (draftStore.clearIfSnapshot(session.id, snapshot)) setAcceptedDraftLayout(layout);
-      setRequestPlan(false);
-      onPermissionChange('bypass-permissions');
-    };
+    const accept = draftAcceptance(draftStore, session.id, snapshot, acceptedDraftView, choices,
+      !isRunning && queuedCount === 0 && !interaction);
     try {
       await onSend(snapshot.content, permission, requestPlan && !isRunning && !activePlanMode, accept);
     } finally {
       setSubmitting(false);
     }
   }, [canControl, promptPanelOpen, activePlanMode, draft.hasContent, draftStore, editingQueue, isRunning,
-    modelBindingBusy, modelBindingMissing, modelReady, onNotify, onPermissionChange, onSend,
-    permission, requestPlan, session.id, setRequestPlan, submitting, welcome, jumpToLatest, queuedCount, interaction,
-    currentSessionRef]);
+    modelBindingBusy, modelBindingMissing, modelReady, onNotify, onSend, permission,
+    requestPlan, session.id, submitting, welcome, queuedCount, interaction]);
 
   const changeBinding = async (binding: ModelCallBindingPayload) => {
     if (!canControl || modelBindingBusy) return;
@@ -3253,7 +3288,7 @@ export function WorkbenchView({
                   <div className="menu-popover permission-menu permission-menu--composer">
                     <span className="menu-label">本轮权限</span>
                     {permissionModeOrder.map((mode) => (
-                      <button key={mode} className={`${mode === permission ? 'is-selected' : ''}${mode === 'bypass-permissions' ? ' permission-option--danger' : ''}`} onClick={() => { onPermissionChange(mode); setPermissionOpen(false); }}>
+                      <button key={mode} className={`${mode === permission ? 'is-selected' : ''}${mode === 'bypass-permissions' ? ' permission-option--danger' : ''}`} onClick={() => { selectPermission(mode); setPermissionOpen(false); }}>
                         <span><strong className="permission-option-title">{permissionLabels[mode]}{mode === 'bypass-permissions' && <TriangleAlert className="permission-warning-icon" size={13} aria-hidden="true" />}</strong><small>{mode === 'accept-edits' ? '工作区编辑直接执行；其他操作询问' : mode === 'read-only' ? '只观察和读取，不做改动' : mode === 'ask-permissions' ? '每次有副作用的操作都询问' : '跳过询问，可操作本机'}</small></span>
                         {mode === permission && <Check size={13} />}
                       </button>

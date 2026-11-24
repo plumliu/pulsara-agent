@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -356,16 +357,17 @@ class _Bridge:
     async def _connection(self, connection_id):
         return SimpleNamespace(connection_id=connection_id, generation=1)
 
-    async def connect(
+    @asynccontextmanager
+    async def open_connection(
         self,
         session_id: str,
         *,
         browser_instance_id: str,
         takeover: bool = False,
         reopen_tab: bool = True,
-    ) -> dict[str, object]:
+    ):
         self.connect_calls.append((session_id, browser_instance_id, takeover))
-        return {
+        yield {
             "connection_id": "connection-1",
             "connection_generation": 1,
             "session_id": session_id,

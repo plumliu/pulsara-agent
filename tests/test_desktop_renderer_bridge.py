@@ -240,11 +240,16 @@ def test_cancel_at_root_gate_exit_settles_the_exact_connection(opening_bridge, m
                 assert bridge._controller_by_session == controllers_before
                 assert bridge._browser_instance_by_connection == instances_before
                 assert not bridge.file_previews.slots and not bridge.file_previews.pending
-                assert not bridge._session_gate_users and not bridge._session_locks
+                assert bridge._session_gate_users == {session_id: 1}
                 preview.close.assert_called_once_with()
+                monkeypatch.setattr(bridge, '_connection_payload', project)
+                independent = await bridge.connect(random_id('session'), browser_instance_id=random_id('transport'))
+                assert independent['role'] == 'controller'
+                await bridge.disconnect(independent['connection_id'])
                 release_close.set()
                 with pytest.raises(asyncio.CancelledError, match='original cancellation'):
                     await attempt
+                assert not bridge._session_gate_users and not bridge._session_locks
                 candidate.controller.aclose.assert_awaited_once_with()
                 candidate.observer.aclose.assert_awaited_once_with()
         finally:
@@ -279,14 +284,15 @@ def test_root_open_failure_before_publication_closes_only_the_unpublished_candid
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('takeover', [False, True])
+@pytest.mark.parametrize('takeover', [None, 'complete', 'cancel'])
 def test_root_response_failure_releases_only_that_connection(opening_bridge, monkeypatch, takeover):
     async def scenario():
         bridge = opening_bridge
         session_id = random_id('session')
         project = bridge._connection_payload
-        disconnect = bridge.disconnect
+        disconnect_abandoned = bridge.disconnect_abandoned
         cleanup_started, release_cleanup = asyncio.Event(), asyncio.Event()
+        physical_close, release_close, joining_close = asyncio.Event(), asyncio.Event(), asyncio.Event()
         failure = RuntimeError('response construction failed')
         failed_connection = None
 
@@ -294,25 +300,61 @@ def test_root_response_failure_releases_only_that_connection(opening_bridge, mon
             nonlocal failed_connection
             if failed_connection is None:
                 failed_connection = connection
+                if takeover:
+                    close = connection.aclose
+
+                    async def join_close():
+                        if physical_close.is_set():
+                            joining_close.set()
+                        await close()
+
+                    async def delayed_control_close():
+                        physical_close.set()
+                        await release_close.wait()
+
+                    monkeypatch.setattr(connection, 'aclose', join_close)
+                    connection.controller.aclose.side_effect = delayed_control_close
                 raise failure
             return project(connection)
 
-        async def delay_disconnect(connection_id):
-            assert connection_id == failed_connection.connection_id
+        async def delay_disconnect(original):
+            assert original is failed_connection
             cleanup_started.set()
             await release_cleanup.wait()
-            await disconnect(connection_id)
+            await disconnect_abandoned(original)
 
         monkeypatch.setattr(bridge, '_connection_payload', fail_first_response)
-        monkeypatch.setattr(bridge, 'disconnect', delay_disconnect)
+        monkeypatch.setattr(bridge, 'disconnect_abandoned', delay_disconnect)
         attempt = asyncio.create_task(bridge.connect(session_id, browser_instance_id=random_id('transport')))
         try:
             async with asyncio.timeout(5):
                 await cleanup_started.wait()
                 if takeover:
-                    replacement = await bridge.connect(session_id, browser_instance_id=random_id('transport'), takeover=True)
+                    replacing = asyncio.create_task(bridge.connect(
+                        session_id, browser_instance_id=random_id('transport'), takeover=True,
+                    ))
+                    await physical_close.wait()
+                    release_cleanup.set()
+                    await joining_close.wait()
+                    assert not attempt.done()
+                    assert failed_connection.connection_id not in bridge._connections
+                    if takeover == 'cancel':
+                        replacing.cancel('cancelled takeover')
+                        await asyncio.sleep(0)
+                        retry = asyncio.create_task(bridge.connect(session_id, browser_instance_id=random_id('transport')))
+                        await asyncio.sleep(0)
+                        assert not retry.done() and not replacing.done()
+                        assert bridge._session_gate_users[session_id] == 2
+                        release_close.set()
+                        with pytest.raises(asyncio.CancelledError, match='cancelled takeover'):
+                            await replacing
+                        replacement = await retry
+                    else:
+                        release_close.set()
+                        replacement = await replacing
                     assert replacement['role'] == 'controller'
-                release_cleanup.set()
+                else:
+                    release_cleanup.set()
                 with pytest.raises(RuntimeError) as caught:
                     await attempt
                 assert caught.value is failure
@@ -327,6 +369,7 @@ def test_root_response_failure_releases_only_that_connection(opening_bridge, mon
                     assert not bridge._controller_by_session
         finally:
             release_cleanup.set()
+            release_close.set()
             await asyncio.gather(attempt, return_exceptions=True)
             await bridge.aclose()
 
@@ -1685,7 +1728,7 @@ def test_recovery_http_details_use_existing_credential_scrub_boundary(scrub_avai
         scrub.observe(secret)
         server = object.__new__(LocalHttpServer)
         server._json_body = AsyncMock(return_value={'browser_instance_id': derive_id('transport', 'test-fixture', 'browser')})
-        server.bridge = SimpleNamespace(connect=AsyncMock(side_effect=rejection))
+        server.bridge = SimpleNamespace(open_connection=Mock(side_effect=rejection))
         server.sessions = SimpleNamespace(_capture_capability_notice_scrub=AsyncMock(return_value=scrub if scrub_available else None))
         with pytest.raises(HttpPublicError) as caught:
             await server._connect(SimpleNamespace(match_info={'session_id':'session:gsikvbdgycchganur2wnjscrg4'}))

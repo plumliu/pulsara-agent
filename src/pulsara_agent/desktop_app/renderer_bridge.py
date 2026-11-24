@@ -10,7 +10,7 @@ from pulsara_agent.workspace_identity import WorkspaceUnavailable, observe_works
 import asyncio
 import base64
 import binascii
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -181,12 +181,13 @@ class RendererBridge:
         self._close_task: asyncio.Task[None] | None = None
 
     @asynccontextmanager
-    async def _session_gate(self, session_id: str):
+    async def _session_gate(self, session_id: str, *, detach_only: bool = False):
         async with self._lock:
-            if self._closing:
-                raise RuntimeError("Desktop application is draining")
-            if session_id in self._quarantined_sessions:
-                raise RuntimeError("browser Session gate is quarantined")
+            if not detach_only:
+                if self._closing:
+                    raise RuntimeError("Desktop application is draining")
+                if session_id in self._quarantined_sessions:
+                    raise RuntimeError("browser Session gate is quarantined")
             session_lock = self._session_locks.setdefault(session_id, asyncio.Lock())
             self._session_gate_users[session_id] = (
                 self._session_gate_users.get(session_id, 0) + 1
@@ -222,9 +223,25 @@ class RendererBridge:
         takeover: bool = False,
         reopen_tab: bool = True,
     ) -> dict[str, object]:
-        published: list[str] = []
+        async with self.open_connection(
+            session_id, browser_instance_id=browser_instance_id,
+            takeover=takeover, reopen_tab=reopen_tab,
+        ) as payload:
+            return payload
+
+    @asynccontextmanager
+    async def open_connection(
+        self,
+        session_id: str,
+        *,
+        browser_instance_id: str,
+        takeover: bool = False,
+        reopen_tab: bool = True,
+    ) -> AsyncIterator[dict[str, object]]:
+        """Own the exact published attachment until its response is constructed."""
+        published: list[BrowserRuntimeConnection] = []
         try:
-            return await self._connect(
+            yield await self._connect(
                 session_id, browser_instance_id=browser_instance_id,
                 takeover=takeover, reopen_tab=reopen_tab, published=published,
             )
@@ -240,7 +257,7 @@ class RendererBridge:
         browser_instance_id: str,
         takeover: bool,
         reopen_tab: bool,
-        published: list[str],
+        published: list[BrowserRuntimeConnection],
     ) -> dict[str, object]:
         if not session_id:
             raise ValueError("session_id is required")
@@ -278,7 +295,12 @@ class RendererBridge:
                 role = "controller" if controller_id is None else "observer"
             if old is not None:
                 self.file_previews.revoke(old.connection_id)
-                await old.aclose()
+                try:
+                    await old.aclose()
+                except asyncio.CancelledError:
+                    # Keep this gate until the retired controller yields its Host role.
+                    await self.disconnect_abandoned(old)
+                    raise
 
             try:
                 handle = await self.sessions.resume_session(session_id)
@@ -344,7 +366,7 @@ class RendererBridge:
                         self._controller_by_session[session_id] = (
                             connection.connection_id
                         )
-                    published.append(connection.connection_id)
+                    published.append(connection)
             except BaseException:
                 await connection.aclose()
                 raise
@@ -369,7 +391,7 @@ class RendererBridge:
             raise
 
     async def _open_agent_reader(self, root_session_id: str, agent_session_id: str,
-                                 *, browser_instance_id: str, published: list[str]) -> dict[str, object]:
+                                 *, browser_instance_id: str, published: list[BrowserRuntimeConnection]) -> dict[str, object]:
         if not browser_instance_id:
             raise ValueError("browser_instance_id is required")
         async with self._session_gate(agent_session_id):
@@ -406,7 +428,7 @@ class RendererBridge:
                     self._connections[connection.connection_id] = connection
                     self._agent_reader_targets[connection.connection_id] = target
                     self._browser_instance_by_connection[connection.connection_id] = browser_instance_id
-                    published.append(connection.connection_id)
+                    published.append(connection)
                 return {"view": "live", **self._connection_payload(connection),
                         "host_session_id": live.host_session_id,
                         "workspace_availability": observe_workspace(live.workspace.workspace_root).to_dict()}
@@ -414,9 +436,17 @@ class RendererBridge:
                 await connection.aclose()
                 raise
 
-    async def disconnect_abandoned(self, connection_id: str) -> None:
-        """Settle an abandoned open through its original connection ID."""
-        cleanup = asyncio.create_task(self.disconnect(connection_id))
+    async def disconnect_abandoned(self, original: BrowserRuntimeConnection) -> None:
+        async def close_original():
+            # A takeover, explicit detach or shutdown can already own physical close.
+            # Join that exact owner even after its registry entry has disappeared.
+            if self._connections.get(original.connection_id) is not original:
+                await original.aclose()
+                return
+            async with self._session_gate(original.session_id, detach_only=True):
+                await self.disconnect(original.connection_id, original=original)
+
+        cleanup = asyncio.create_task(close_original())
         while not cleanup.done():
             try:
                 await asyncio.shield(cleanup)
@@ -424,20 +454,25 @@ class RendererBridge:
                 pass
         cleanup.result()
 
-    async def disconnect(self, connection_id: str) -> None:
-        self.file_previews.revoke(connection_id)
+    async def disconnect(
+        self, connection_id: str, *, original: BrowserRuntimeConnection | None = None,
+    ) -> None:
         async with self._lock:
-            connection = self._connections.pop(connection_id, None)
-            self._agent_reader_targets.pop(connection_id, None)
-            self._browser_instance_by_connection.pop(connection_id, None)
-            if (
-                connection is not None
-                and self._controller_by_session.get(connection.session_id)
-                == connection_id
-            ):
-                self._controller_by_session.pop(connection.session_id, None)
-        if connection is not None:
-            await connection.aclose()
+            connection = self._connections.get(connection_id)
+            if original is None or connection is original:
+                self.file_previews.revoke(connection_id)
+                self._connections.pop(connection_id, None)
+                self._agent_reader_targets.pop(connection_id, None)
+                self._browser_instance_by_connection.pop(connection_id, None)
+                if (
+                    connection is not None
+                    and self._controller_by_session.get(connection.session_id)
+                    == connection_id
+                ):
+                    self._controller_by_session.pop(connection.session_id, None)
+        closing = original if original is not None else connection
+        if closing is not None:
+            await closing.aclose()
 
     async def disconnect_session(self, session_id: str) -> None:
         async with self._session_gate(session_id):

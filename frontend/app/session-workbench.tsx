@@ -8,7 +8,7 @@ import { randomIdentity } from '../lib/identity';
 import { DesktopWorkspaceProvider } from '../components/desktop-workspace';
 import { FilePreviewProvider } from '../components/file-browser';
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CapabilityTab } from '../components/capability-view';
 import type { LocalScheduledTasksApi } from '../lib/scheduled-tasks-api';
 import { InspectorPanel } from '../components/inspector-panel';
@@ -134,19 +134,19 @@ export function productMessage(message: string | undefined, fallback: string): s
 }
 
 type WorkbenchPromptSubmission = LocalPromptSubmission & {
-  draft?: { accept?: (owner?: RuntimeConnection) => void };
+  draft?: { sendingAttempt: number; accept?: (followSend: boolean) => void };
 };
 
 function settleSubmissionDraft(
   submission: WorkbenchPromptSubmission | undefined,
   accepted: boolean,
-  owner?: RuntimeConnection,
+  currentAttempt?: number,
 ): void {
   const draft = submission?.draft;
   if (!draft) return;
   const accept = draft.accept;
   draft.accept = undefined;
-  if (accepted) accept?.(owner);
+  if (accepted) accept?.(currentAttempt === draft.sendingAttempt);
 }
 
 function submissionFromReceipt(
@@ -326,7 +326,7 @@ export function SessionWorkbench({
     const submission = localSubmissionsRef.current.find(item => item.sessionId === sessionId && item.commandId === commandId);
     requirePromptReceipt(commandId, receipt, submission?.queueItemId ?? queueItemId);
     const accepted = promptWasAccepted(receipt);
-    settleSubmissionDraft(submission, accepted, owner);
+    settleSubmissionDraft(submission, accepted, owner && connectionAttempt.current);
     return accepted;
   }, []);
   const observationUrgent = projection.isRunning || Boolean(projection.manualCompactionCommandId)
@@ -415,7 +415,7 @@ export function SessionWorkbench({
         if (item.sessionId !== (owner?.sessionId ?? activeSessionIdRef.current)) return [item];
         const canonical = next.canonicalInputs.find(message => canonicalInputMatches(message, item));
         if (canonical) {
-          settleSubmissionDraft(item, true, owner);
+          settleSubmissionDraft(item, true, owner && connectionAttempt.current);
           if (canonicalPromptReady(canonical, next)) return [];
           return [{ ...item, status: 'consumed' as const, consumedEntryId: canonical.id }];
         }
@@ -424,7 +424,7 @@ export function SessionWorkbench({
         if (['consumed', 'cancelled', 'rejected'].includes(item.status)) return [item];
         const queued = queuedByCommand.get(item.commandId);
         if (queued && (!item.queueItemId || queued.queueItemId === item.queueItemId)) {
-          settleSubmissionDraft(item, true, owner);
+          settleSubmissionDraft(item, true, owner && connectionAttempt.current);
           return [{
             ...item,
             connectionGeneration: owner?.generation ?? item.connectionGeneration,
@@ -438,7 +438,7 @@ export function SessionWorkbench({
         }
         const transition = transitionByCommand.get(item.commandId);
         if (transition && (!item.queueItemId || transition.queueItemId === item.queueItemId)) {
-          if (transition.status === 'consumed') settleSubmissionDraft(item, true, owner);
+          if (transition.status === 'consumed') settleSubmissionDraft(item, true, owner && connectionAttempt.current);
           if (transition.status === 'cancelled' || transition.status === 'rejected') settleSubmissionDraft(item, false);
           return [{
             ...item,
@@ -552,13 +552,22 @@ export function SessionWorkbench({
     return unsubscribe;
   }, [activeReader, ownsHistoryReader, publishProjection]);
 
+  // The replacement reader is observing behind a different, frozen DOM. Keep
+  // its own tail and active reads within the ordinary residence budget.
+  const behindRetainedDisplay = Boolean(retainedReading && activeReader?.sessionId === retainedReading.sessionId);
+  useLayoutEffect(() => {
+    if (!behindRetainedDisplay || !activeReader) return;
+    activeReader.setRetainedDisplay(true);
+    return () => activeReader.setRetainedDisplay(false);
+  }, [activeReader, behindRetainedDisplay]);
+
   const readConsumedInput = useCallback((owner: RuntimeConnection, receipt: CommandReceipt) => {
     const entryId = receipt.promptDelivery?.consumedEntryId;
-    if (!entryId || receipt.promptDelivery?.queueStatus.toUpperCase() !== 'CONSUMED' || !owner.locateEntry) return;
+    if (!entryId || receipt.promptDelivery?.queueStatus.toUpperCase() !== 'CONSUMED') return;
     const signal = historyReadAbort.current.signal;
     // This read never changes the accepted receipt or blocks continued observe.
-    void owner.locateEntry(entryId, signal).then(next => {
-      if (!signal.aborted && ownsConnection(owner)) publishProjection(next, owner);
+    void owner.readEntry(entryId, signal).then(() => {
+      if (!signal.aborted && ownsConnection(owner)) publishProjection(owner.current(), owner);
     }).catch(() => {
       // Keep the local known content and exact receipt while history is unavailable.
     });
@@ -1505,7 +1514,7 @@ export function SessionWorkbench({
         deliveryMode,
         permission,
         status: 'sending',
-        draft: { accept: owner => onAccepted(owner === active) },
+        draft: { sendingAttempt: connectionAttempt.current, accept: onAccepted },
         displayAsMessage: !projection.isRunning && !projection.interaction && projection.queuedCount === 0
           && !current.some(item => item.sessionId === active.sessionId
             && ['sending', 'synchronizing', 'queued', 'unknown'].includes(item.status)),

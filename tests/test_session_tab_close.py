@@ -265,7 +265,7 @@ def test_abandoned_root_open_releases_both_protocol_attachments_on_the_running_h
         request_seen, connection_published = loop.create_future(), loop.create_future()
         resume_response, handler_exited = asyncio.Event(), asyncio.Event()
         original_handler = LocalHttpServer._connect
-        original_connect = RendererBridge.connect
+        original_open = RendererBridge.open_connection
 
         async def observe_first_request(surface, request):
             if request_seen.done():
@@ -276,20 +276,40 @@ def test_abandoned_root_open_releases_both_protocol_attachments_on_the_running_h
             finally:
                 handler_exited.set()
 
+        @asynccontextmanager
         async def hold_first_response(bridge, *args, **kwargs):
-            payload = await original_connect(bridge, *args, **kwargs)
-            if not connection_published.done():
-                connection_published.set_result((bridge, bridge._connections[payload['connection_id']]))
-                await resume_response.wait()
-            return payload
+            async with original_open(bridge, *args, **kwargs) as payload:
+                if not connection_published.done():
+                    connection_published.set_result((bridge, bridge._connections[payload['connection_id']]))
+                    await resume_response.wait()
+                yield payload
 
         monkeypatch.setattr(LocalHttpServer, '_connect', observe_first_request)
-        monkeypatch.setattr(RendererBridge, 'connect', hold_first_response)
+        monkeypatch.setattr(RendererBridge, 'open_connection', hold_first_response)
         async with tab_service(tmp_path, monkeypatch, stage2_migrated_postgres_database, model) as (
             sessions, host, origin, client, protocol,
         ):
             running = asyncio.create_task(host.run_turn(PromptContent.text('Keep working while the window opens.')))
-            opening = asyncio.create_task(connect(client, origin, host.session_id))
+            browser_id = random_id('transport')
+
+            async def open_in_this_browser():
+                async with client.post(f"{origin}/api/sessions/{host.session_id}/connections", json={
+                    'browser_instance_id': browser_id, 'reopen_tab': False,
+                }) as response:
+                    assert response.status == 201, await response.text()
+                    return await response.json()
+
+            closing, release_close = asyncio.Event(), asyncio.Event()
+            detach = host.controller_detached
+
+            async def slow_detach(attachment_id):
+                closing.set()
+                await release_close.wait()
+                await detach(attachment_id)
+
+            monkeypatch.setattr(host, 'controller_detached', slow_detach)
+            opening = asyncio.create_task(open_in_this_browser())
+            retry = None
             try:
                 await asyncio.wait_for(model.started.wait(), 5)
                 request = await asyncio.wait_for(request_seen, 5)
@@ -310,6 +330,11 @@ def test_abandoned_root_open_releases_both_protocol_attachments_on_the_running_h
                     await opening
                 await wait_until(lambda: request.transport is None or request.transport.is_closing())
                 resume_response.set()
+                await asyncio.wait_for(closing.wait(), 5)
+                retry = asyncio.create_task(open_in_this_browser())
+                await wait_until(lambda: bridge._session_gate_users.get(host.session_id, 0) >= 2 or retry.done())
+                assert not retry.done()
+                release_close.set()
                 await asyncio.wait_for(handler_exited.wait(), 5)
                 await wait_until(lambda: not any(state.attachment_id in attachment_ids
                                                 for state in protocol._connections.values()))
@@ -320,15 +345,16 @@ def test_abandoned_root_open_releases_both_protocol_attachments_on_the_running_h
                 assert sessions.core._sessions[host.host_session_id] is host
                 assert not running.done() and host.active_root_turn_id() == active_turn_id
 
-                replacement = await connect(client, origin, host.session_id)
+                replacement = await asyncio.wait_for(retry, 5)
                 assert replacement['role'] == 'controller'
                 assert replacement['live_control_snapshot']['snapshot']['host_session_id'] == host.host_session_id
                 controller = bridge._connections[replacement['connection_id']].hello.attachment_id
                 assert host.has_controller_attachment(controller)
             finally:
                 resume_response.set()
+                release_close.set()
                 opening.cancel()
-                await asyncio.gather(opening, return_exceptions=True)
+                await asyncio.gather(opening, *([retry] if retry else []), return_exceptions=True)
                 model.release.set()
                 await asyncio.wait_for(running, 5)
 

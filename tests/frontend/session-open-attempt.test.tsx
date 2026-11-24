@@ -239,6 +239,7 @@ it.each(['restore', 'retry', 'latest', 'move', 'missing', 'revoked'] as const)('
     const next = adapter.lastConnection!;
     await waitFor(() => expect(next.locateEntry).toHaveBeenCalledWith('entry:old-reading', expect.any(AbortSignal)));
     expect(next.observe).toHaveBeenCalled();
+    expect(next.setRetainedDisplay).toHaveBeenCalledWith(true);
     await act(async () => next.emit({...tail, eventSequence: 11}));
     await waitFor(() => expect(next.observe).toHaveBeenCalledTimes(2));
     expect(screen.getByText('正在阅读的旧记录')).toBeTruthy();
@@ -281,6 +282,7 @@ it.each(['restore', 'retry', 'latest', 'move', 'missing', 'revoked'] as const)('
       expect(opening).toHaveBeenCalledTimes(2);
     }
     expect(await screen.findByText('新窗口读取到的相邻记录')).toBeTruthy();
+    expect(next.setRetainedDisplay).toHaveBeenLastCalledWith(false);
     const readingText = outcome === 'move' ? '在旧窗口重新选中的记录' : '正在阅读的旧记录';
     expect(screen.getByText(readingText).getBoundingClientRect().top).toBe(125);
     expect(screen.getByRole('textbox', {name: '发送给 Pulsara'}).textContent).toContain('重连时的未提交草稿');

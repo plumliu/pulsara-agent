@@ -2845,12 +2845,16 @@ class LocalHttpServer:
         if not isinstance(takeover, bool) or not isinstance(reopen_tab, bool):
             raise ValueError("connection intent must be boolean")
         try:
-            payload = await self.bridge.connect(
+            async with self.bridge.open_connection(
                 request.match_info["session_id"],
                 browser_instance_id=browser_instance_id,
                 takeover=takeover,
                 reopen_tab=reopen_tab,
-            )
+            ) as payload:
+                transport = request.transport
+                if transport is None or transport.is_closing():
+                    raise asyncio.CancelledError
+                return web.json_response(payload, status=201)
         except SessionControlRejected as exc:
             message = str(exc)
             if exc.public_code == "SESSION_RECOVERY_CLOSE_FAILED" and exc.__cause__ is not None:
@@ -2860,16 +2864,6 @@ class LocalHttpServer:
                     message += f"\n{detail}"
             raise HttpPublicError(exc.public_code, message, status=409,
                 retryable=exc.public_code != "SESSION_RECOVERY_CLOSE_FAILED") from exc
-        try:
-            transport = request.transport
-            if transport is None or transport.is_closing():
-                raise asyncio.CancelledError
-            return web.json_response(payload, status=201)
-        except BaseException:
-            connection_id = payload.get("connection_id")
-            if isinstance(connection_id, str):
-                await self.bridge.disconnect_abandoned(connection_id)
-            raise
 
     async def _disconnect(self, request: web.Request) -> web.Response:
         await self.bridge.disconnect(request.match_info["connection_id"])

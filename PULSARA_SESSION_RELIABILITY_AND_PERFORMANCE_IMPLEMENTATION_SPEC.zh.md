@@ -31,6 +31,7 @@ P0 和 P1 的改动分别验收。连接生命周期修复可以先交付，数�
 
 - 用确定性屏障停在登记完成后的 gate 退出处，分别覆盖 controller 和 observer。覆盖登记前失败、登记后响应构造失败、清理中再次取消，以及旧清理晚于新连接登记。确认原失败被传递，旧登记和预览撤销，两条旧 attachment 和观察订阅在已接纳的在途请求结算后退出。新 controller 仍有控制权，原 Host 和活动 turn 仍有效。
 - 单独验证 HTTP transport 不存在、正在关闭和正常三种状态。前两者只清理本次已发布的连接，纯历史响应没有 detach，正常请求返回原 `201` payload。
+- 同一浏览器在响应失败后立即重试时，原 controller 的撤销与新连接的接管按会话 gate 串行。若另一调用已经撤下原连接，失败的打开请求仍等待原连接的物理关闭。其他会话可以独立打开。
 - 同会话有并发持有者、等待者和取消等待者时，验证临界区仍串行且同一时刻只用一把锁。新连接与最后使用者退出交错时同样成立。复跑不同会话和同一会话的循环，排空后 gate 表归零。
 - 把确定性复现纳入现有 bridge 和协议测试，并验证标签关闭及重新接管。 [Bridge 回归](tests/test_desktop_renderer_bridge.py) · [Agent reader 的取消屏障](tests/test_sidebar_cell_read.py) · [标签关闭](tests/test_session_tab_close.py) · [协议 attachment](tests/test_stage2_protocol_v3.py)
 
@@ -50,6 +51,7 @@ P0 和 P1 的改动分别验收。连接生命周期修复可以先交付，数�
 
 - 分别用屏障实现「发送失败先发起重连」和「观察先换连接，旧发送随后失败」。第二种分别从同 ID 的 canonical 队列和原命令查询确认接纳。各已接纳分支恰好结算原草稿一次，未编辑的原稿清空，真正的新编辑和另一会话的草稿保留。
 - 覆盖正常直接回执、重复确认、未准入、拒绝和结果未知。验证正常发送行为、空稿发送禁用、修改后可发送，以及没有以新命令 ID 自动重发。
+- 每次点击发送时冻结本次请求的权限和先规划选择。迟到的接纳只结算原草稿及本次提交仍拥有的界面状态。验证用户修改权限或规划时即使正文未改，下一条提交仍使用点击发送时界面上的选择。保留结果未知的输入记录时，已关闭的 reader 和历史缓存可以回收。
 - 复跑真实 PostgreSQL、HTTP 和 Unix 协议的两条回执用例。已写入后丢浏览器回执时，同一 Host 能按原 ID 对账且只产生一条用户消息。准入前断开时，原 ID 查无记录，直到明确重试才产生输入。旧 attachment 最终释放。数据库 COMMIT 确认未知属于独立的故障边界。 [回执注入脚本](output/session-review-experiments-20261124/availability/test_browser_ack_experiment.py) · [回执结果](output/session-review-experiments-20261124/availability/pytest-ack.log) · [前端专项复跑](output/session-review-experiments-20261124/availability/README.md)
 
 ## P1.1 删除 clean-v0 重复索引
@@ -106,6 +108,7 @@ P0 和 P1 的改动分别验收。连接生命周期修复可以先交付，数�
 - 分别验证锚点在新尾页内外。尾页命中时定位额外窗口请求为零。人为延迟深锚点读取，旧已确认画面可读，新观察持续推进，定位后恢复到同一条目。草稿和排队状态由 P0.2 的对账路径结算。
 - 跟随尾部时，断线期间新增的已提交结果只出现一次。失效的审批和临时内容不会成为新连接的控制状态。
 - 旧连接、旧历史游标和旧定位晚到时，不能覆盖新会话、新阅读选择或新 controller。锚点读取失败使用历史重试，连接失败使用连接重试。
+- 查询到已消费输入时补读对应正文，阅读位置继续由显式导航和重连锚点恢复管理。旧画面保留期间，新 reader 仍按现有条目和字节预算回收已接纳的历史，保留尾页和在途读取所需的全部正文。同一工具消息的分段正文读取完成后，锚点可正常交接。跳到最新等待期间若尾页推进，已经完成配对上下文读取的新尾页可以接手。
 - 用 [打开竞态](tests/frontend/session-open-attempt.test.tsx)、[历史连续性](tests/frontend/history-continuity.test.ts) 和 [历史分页回归](tests/frontend/history-paging-review.test.ts) 承载测试。已在线的 `LIVE_RING_OVERFLOW` 继续在原连接内处理，后端 Host 身份和 provider epoch 可用现有观测核验。
 
 ## 按实测条件立项的性能改动

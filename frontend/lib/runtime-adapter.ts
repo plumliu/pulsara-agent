@@ -793,6 +793,8 @@ export interface RuntimeConnection {
   readLatestHistory?: (signal?: AbortSignal) => Promise<RuntimeProjection>;
   readProcessEnd?: (entryId: string, signal: AbortSignal) => Promise<RuntimeProjection>;
   retainHistory?: (interest: HistoryResidence) => RuntimeProjection | undefined;
+  setRetainedDisplay(retained: boolean): void;
+  readEntry(entryId: string, signal: AbortSignal): Promise<void>;
   historyPresentation(): HistoryPresentation | undefined;
   locateEntry?: (entryId: string, signal: AbortSignal, includeReasoning?: boolean) => Promise<RuntimeProjection>;
   subscribe?: (listener: () => void) => () => void;
@@ -1131,6 +1133,11 @@ interface BrowserPageContext {
   boundary_entries?: Array<{event_id: string; event_sequence: string; entry_id: string; entry_sequence: string}>;
   compactions: Array<{event_id: string; event_sequence: string; turn_id: string; context_binding_revision_id: string; source_through_sequence: string; adopted_after_entry_sequence: string; accepted_at_utc: string}>;
 }
+interface EntryReadInterest {
+  entryId: string;
+  sourceIds?: readonly string[];
+}
+
 interface BrowserHistoryPage {
   id: string; entryIds: string[]; cut?: {cut_sequence: string; event_sequence_cut: string};
   older?: ProtocolHistoryCursor | BrowserWindowCursor; newer?: BrowserWindowCursor;
@@ -2159,7 +2166,7 @@ abstract class CanonicalHistoryReader {
     if (result.item.queue_item_id !== queueItemId) throw new RuntimeApiError('PROMPT_TRANSITION_IDENTITY_INVALID', '等待处理的输入返回了不一致的身份。', true);
     if (result.item.status !== 'PENDING') {
       if (result.item.status === 'CONSUMED' && result.item.consumed_entry_id) {
-        void this.readLocatedEntry(result.item.consumed_entry_id, signal ?? new AbortController().signal).then(()=>this.changed()).catch(()=>{});
+        void this.readEntry(result.item.consumed_entry_id, signal ?? new AbortController().signal).then(()=>this.changed()).catch(()=>{});
       } else if (result.item.status !== 'CONSUMED') this.knownQueuedContent.delete(queueItemId);
       return null;
     }
@@ -2180,7 +2187,7 @@ abstract class CanonicalHistoryReader {
     if (result.item && result.item.queue_item_id !== queueItemId) throw new RuntimeApiError('PROMPT_TRANSITION_IDENTITY_INVALID', '等待处理的输入返回了不一致的身份。', true);
     if (!result.item || (result.item.status !== 'PENDING' && result.item.status !== 'CONSUMED')) this.knownQueuedContent.delete(queueItemId);
     if (result.item?.status === 'CONSUMED' && result.item.consumed_entry_id) {
-      void this.readLocatedEntry(result.item.consumed_entry_id, signal ?? new AbortController().signal).then(()=>this.changed()).catch(()=>{});
+      void this.readEntry(result.item.consumed_entry_id, signal ?? new AbortController().signal).then(()=>this.changed()).catch(()=>{});
     }
     return result.item?.status === 'PENDING';
   }
@@ -2199,10 +2206,10 @@ abstract class CanonicalHistoryReader {
   private knownQueuedContent = new Map<string, CanonicalPromptContent>();
   private tailPage?: BrowserHistoryPage;
   private pairedTailPage?: BrowserHistoryPage;
-  private locatingEntries = new Set<string>();
+  private locatingEntries = new Set<EntryReadInterest>();
   private readingEntryId?: string;
   private navigation?: object;
-  private readingOwner: object = {};
+  private readingOwner: Partial<EntryReadInterest> = {};
   // An explicit process-end navigation selects admitted pages, independently
   // of adjacent cached pages. This is a single continuous reading aperture,
   // not another history cache or a folded gap in the timeline.
@@ -2226,7 +2233,13 @@ abstract class CanonicalHistoryReader {
     signal?.throwIfAborted();
     if (this.readerClosed || this.navigation !== navigation) throw new DOMException('Navigation superseded', 'AbortError');
     const latest = this.connectedWindows().find(cluster => this.tailPage && cluster.includes(this.tailPage));
-    if (target && (target.contextState !== 'ready' || !latest?.includes(target))) throw new Error('最新消息暂时无法读取，请重试。');
+    // A long-running replacement can evict the bridge to the clicked tail
+    // while its context is pending. The user's destination is the current tail.
+    const advancedTailReady = this.retainedDisplay && this.tailPage !== target
+      && this.tailPage?.contextState === 'ready' && this.tailPage === this.pairedTailPage && latest;
+    if (target && !advancedTailReady && (target.contextState !== 'ready' || !latest?.includes(target))) {
+      throw new Error('最新消息暂时无法读取，请重试。');
+    }
     this.readingEntryId = undefined;
     this.readingAperture = undefined;
     this.readingOwner = navigation;
@@ -2236,8 +2249,9 @@ abstract class CanonicalHistoryReader {
   async readProcessEnd(entryId: string, signal: AbortSignal): Promise<RuntimeProjection> {
     signal.throwIfAborted();
     if (this.readerClosed) throw new DOMException('Reader closed', 'AbortError');
-    const navigation = {}; this.navigation = navigation;
-    this.locatingEntries.add(entryId);
+    const navigation = {entryId};
+    this.navigation = navigation;
+    this.locatingEntries.add(navigation);
     try {
       // A complete short turn already inside the reading interval needs no
       // navigation. Reuse canonical page context and the existing admission
@@ -2307,7 +2321,7 @@ abstract class CanonicalHistoryReader {
         || candidate.read || candidate.contextRead || candidate.entryIds.length !== page.entryIds.length
         || candidate.entryIds.some((id, index) => id !== page.entryIds[index]));
       return this.project();
-    } finally { this.locatingEntries.delete(entryId); }
+    } finally { this.locatingEntries.delete(navigation); }
   }
 
   protected transientHistoryEntries(): string[] { return []; }
@@ -2316,26 +2330,50 @@ abstract class CanonicalHistoryReader {
     return this.entries.has(entryId) && this.pages.some(page => page.contextState === 'ready' && page.entryIds.includes(entryId));
   }
 
+  private retainedDisplay = false;
+
+  setRetainedDisplay(retained: boolean): void {
+    this.retainedDisplay = retained;
+    if (retained) this.trimHistory();
+  }
+
   retainHistory(interest: HistoryResidence): RuntimeProjection | undefined {
-    if (this.readerClosed || !this.initialContextReady || (interest.readingOwner && interest.readingOwner !== this.readingOwner)) return;
+    return this.trimHistory(interest);
+  }
+
+  private trimHistory(interest?: HistoryResidence): RuntimeProjection | undefined {
+    if (this.readerClosed || !this.initialContextReady || (interest?.readingOwner && interest.readingOwner !== this.readingOwner)) return;
     // Hidden or not-yet-laid-out views supply no reading position.
-    if (!interest.visibleEntryIds.length && !interest.pinnedEntryIds.length) return;
+    if (interest && !interest.visibleEntryIds.length && !interest.pinnedEntryIds.length) return;
     // Observation has no paired history cut until its original context read
     // succeeds. Keep the bridge and handoffs intact rather than mutating state
     // without publishing it or inventing a cursor.
-    const reading = this.readingCluster();
-    const readingIds = new Set(reading.flatMap(page => page.entryIds));
-    const visual = [...interest.visibleEntryIds, ...interest.pinnedEntryIds, ...(interest.anchorEntryId ? [interest.anchorEntryId] : [])].filter(id => readingIds.has(id));
-    // A queued report from a retired DOM must never navigate back to its island.
-    if (!visual.length) return;
     const previousAnchor = this.readingEntryId;
-    if (interest.followLatest && this.readingAtLatest()) this.readingEntryId = undefined;
-    else this.readingEntryId = (interest.anchorEntryId && readingIds.has(interest.anchorEntryId) ? interest.anchorEntryId : visual[0]);
+    const requested = new Set<string>();
+    if (interest) {
+      const readingIds = this.readingIds();
+      for (const id of [...interest.visibleEntryIds, ...interest.pinnedEntryIds, ...(interest.anchorEntryId ? [interest.anchorEntryId] : [])]) {
+        if (readingIds.has(id)) requested.add(id);
+      }
+      // A queued report from a retired DOM must never navigate back to its island.
+      if (!requested.size) return;
+      if (interest.followLatest && this.readingAtLatest()) this.readingEntryId = undefined;
+      else this.readingEntryId = interest.anchorEntryId && requested.has(interest.anchorEntryId)
+        ? interest.anchorEntryId : requested.values().next().value;
+    }
+    // Without a current DOM, trim around the reader's own tail, navigation and
+    // outstanding reads. The old display cannot change this reader's position.
     if (this.tailPage && !this.tailPage.cut) return previousAnchor !== this.readingEntryId ? this.project() : undefined;
-    const requested = new Set(visual);
     if (this.readingEntryId) requested.add(this.readingEntryId);
     let changed = this.releaseSettledHistory(requested) || previousAnchor !== this.readingEntryId;
-    const bodies = new Set([...requested, ...this.locatingEntries, ...this.transientHistoryEntries()]);
+    const bodies = new Set([...requested, ...this.transientHistoryEntries()]);
+    for (const read of this.locatingEntries) {
+      bodies.add(read.entryId);
+      for (const id of read.sourceIds ?? []) bodies.add(id);
+    }
+    // A located display row can own several result/reasoning bodies. Keep the
+    // installed row readable until its new DOM starts reporting residence.
+    if (!interest) for (const id of this.readingOwner.sourceIds ?? []) bodies.add(id);
     for (const key of this.contentReads.keys()) bodies.add(key.replace(/:reasoning$/, ''));
     for (const entry of this.entries.values()) if (entry.input_source?.queue_item_id) {
       const key = entry.input_source.queue_item_id;
@@ -2419,7 +2457,9 @@ abstract class CanonicalHistoryReader {
     for (const key of this.contentErrors.keys()) if (!ids.has(key.replace(/:reasoning$/, ''))) this.contentErrors.delete(key);
     const sequences = new Set([...this.entries.values()].map(entry => decimal(entry.entry_sequence)));
     for (const [key, notice] of this.interruptionNotices) if (!sequences.has(decimal(notice.display_after_entry_sequence))) this.interruptionNotices.delete(key);
-    if (changed) return this.project();
+    // The frozen reconnect display has no current DOM to republish. Its
+    // handoff explicitly projects the reader after locating the anchor.
+    if (changed && interest) return this.project();
   }
 
   subscribe(listener: () => void): () => void {
@@ -2536,7 +2576,12 @@ abstract class CanonicalHistoryReader {
     // Publish only after installing the in-flight read so a retry caused by a
     // subscriber joins this request rather than advancing the history cursor.
     this.changed();
-    try { await operation; } finally { if (page.contextRead === operation) page.contextRead = undefined; }
+    try { await operation; } finally {
+      if (page.contextRead === operation) page.contextRead = undefined;
+      // A page with its paired cut can now be evicted. Pure live observations
+      // never add history and never run this residence pass.
+      if (this.retainedDisplay) this.trimHistory();
+    }
     if (!this.readerClosed && this.pages.includes(page) && page.contextState !== 'error' && page.context && compareSequence(page.context.event_sequence_cut, this.presentationBoundaryEventSequence) < 0) {
       return this.loadPageContext(page, true, this.presentationBoundaryEventSequence);
     }
@@ -2678,10 +2723,11 @@ abstract class CanonicalHistoryReader {
     return this.navigateToEntry(entryId, signal, false, includeReasoning);
   }
   private async navigateToEntry(entryId: string, signal: AbortSignal, annotation: boolean, includeReasoning = false): Promise<RuntimeProjection> {
-    const navigation = {}; this.navigation = navigation;
-    this.locatingEntries.add(entryId);
+    const navigation = {entryId};
+    this.navigation = navigation;
+    this.locatingEntries.add(navigation);
     try {
-      await this.readLocatedEntry(entryId, signal, includeReasoning);
+      await this.readLocatedEntry(navigation, signal, includeReasoning);
       const entry = this.entries.get(entryId);
       if (annotation && (!entry || !['ASSISTANT_MESSAGE', 'ASSISTANT_TOOL_REQUEST'].includes(entry.entry_kind))) throw new RuntimeApiError('ANNOTATION_SOURCE_MISSING', '当前会话中找不到来源回复。', false);
       if (this.entryContentState(entryId) !== 'ready') throw new RuntimeApiError('HISTORY_CONTENT_UNAVAILABLE', this.contentErrors.get(entryId) ?? '来源正文暂时无法读取，请重试。', true);
@@ -2693,9 +2739,19 @@ abstract class CanonicalHistoryReader {
       this.readingOwner = navigation;
       return this.project();
     }
-    finally { this.locatingEntries.delete(entryId); }
+    finally { this.locatingEntries.delete(navigation); }
   }
-  private async readLocatedEntry(entryId: string, signal: AbortSignal, needsReasoning = false): Promise<RuntimeProjection> {
+  async readEntry(entryId: string, signal: AbortSignal): Promise<void> {
+    const request = {entryId};
+    this.locatingEntries.add(request);
+    try {
+      await this.readLocatedEntry(request, signal);
+    } finally {
+      this.locatingEntries.delete(request);
+    }
+  }
+  private async readLocatedEntry(read: EntryReadInterest, signal: AbortSignal, needsReasoning = false): Promise<void> {
+    const {entryId} = read;
     signal.throwIfAborted();
     if (!this.entries.has(entryId)) {
       const window = await this.historyPost<BrowserWindow>('window', {anchor_entry_id: entryId, maximum_entries: 128, maximum_serialized_bytes: 2 << 20}, signal);
@@ -2726,6 +2782,7 @@ abstract class CanonicalHistoryReader {
     ];
     const host = hosts.find(item => item.id === entryId || item.sourceEntryIds?.includes(entryId));
     const sourceIds = host?.sourceEntryIds ?? [host?.id ?? entryId];
+    read.sourceIds = sourceIds;
     const hostPages = this.pages.filter(page => page.entryIds.some(id => sourceIds.includes(id)));
     await waitForRead(Promise.all(hostPages.map(page => this.loadPageContext(page))), signal);
     if (sourceIds.some(id => !hostPages.some(page => page.contextState === 'ready' && page.entryIds.includes(id)))) {
@@ -2738,7 +2795,6 @@ abstract class CanonicalHistoryReader {
       throw new RuntimeApiError('HISTORY_CONTENT_UNAVAILABLE', this.contentErrors.get(`${id}:reasoning`) ?? '来源正文暂时无法读取，请重试。', true);
     }
     signal.throwIfAborted();
-    return this.project();
   }
   locateAnnotationSource(entryId: string, signal: AbortSignal): Promise<RuntimeProjection> {
     return this.navigateToEntry(entryId, signal, true);
@@ -4178,7 +4234,7 @@ class LocalRuntimeConnection extends CanonicalHistoryReader implements RuntimeCo
       receipt.promptDelivery.execution,
     ));
     if (status === 'consumed' && receipt.promptDelivery.consumedEntryId) {
-      void this.locateEntry(receipt.promptDelivery.consumedEntryId, new AbortController().signal).then(() => this.changed()).catch(() => undefined);
+      void this.readEntry(receipt.promptDelivery.consumedEntryId, new AbortController().signal).then(() => this.changed()).catch(() => undefined);
     }
   }
 
