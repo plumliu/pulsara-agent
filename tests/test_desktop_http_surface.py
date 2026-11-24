@@ -172,6 +172,10 @@ class _Sessions:
             }
         ]
 
+    async def read_open_session_summary(self, session_id: str) -> dict[str, object]:
+        assert session_id == "session:bwpogagzox7onyn52iumyctnkq"
+        return {"id": session_id, "title": "Bare loopback session", "status": "ready"}
+
     async def create_session(
         self,
         *,

@@ -670,8 +670,8 @@ class CanonicalProtocolReader:
         deadline_monotonic: float,
         anchor_entry_id: str | None = None,
         cursor: Mapping[str, object] | None = None,
-        maximum_entries: int = STAGE2_LIMITS.history_page_default_entries,
-        maximum_serialized_bytes: int = MAXIMUM_HISTORY_PAGE_BYTES,
+        maximum_entries: object = STAGE2_LIMITS.history_page_default_entries,
+        maximum_serialized_bytes: object = MAXIMUM_HISTORY_PAGE_BYTES,
     ) -> dict[str, object]:
         """A disposable browser window, independent of all execution cursors.
 
@@ -679,14 +679,16 @@ class CanonicalProtocolReader:
         identity/content. The only adaptation is a JSON envelope with two edges.
         The anchor is admitted first, so neighbours cannot displace the target.
         """
-        _bounded(maximum_entries, MAXIMUM_SNAPSHOT_ENTRIES, "history entries")
-        _bounded_bytes(maximum_serialized_bytes, MAXIMUM_HISTORY_PAGE_BYTES, "history page bytes")
-        if (anchor_entry_id is None) == (cursor is None):
-            raise ValueError("exactly one history anchor or cursor is required")
-        if anchor_entry_id is not None and (not isinstance(anchor_entry_id, str) or not anchor_entry_id):
-            raise ValueError("history anchor must be an entry ID")
         with self._connection(deadline_monotonic) as connection:
             session = self.authorized_session(connection, session_id, memory_domain_id)
+            maximum_entries = browser_history_uint64(maximum_entries, "history entries")
+            maximum_serialized_bytes = browser_history_uint64(maximum_serialized_bytes, "history bytes")
+            _bounded(maximum_entries, MAXIMUM_SNAPSHOT_ENTRIES, "history entries")
+            _bounded_bytes(maximum_serialized_bytes, MAXIMUM_HISTORY_PAGE_BYTES, "history page bytes")
+            if (anchor_entry_id is None) == (cursor is None):
+                raise ValueError("exactly one history anchor or cursor is required")
+            if anchor_entry_id is not None and (not isinstance(anchor_entry_id, str) or not anchor_entry_id):
+                raise ValueError("history anchor must be an entry ID")
             if cursor is None:
                 cut = int(session["latest_entry_sequence"])
                 event_cut = int(session["latest_event_sequence"])
@@ -810,7 +812,7 @@ class CanonicalProtocolReader:
         boundary_event_ids: list[str] | None = None,
         cut_sequence: int | None = None,
         event_sequence_cut: int | None = None,
-        maximum_serialized_bytes: int = MAXIMUM_HISTORY_PAGE_BYTES,
+        maximum_serialized_bytes: object = MAXIMUM_HISTORY_PAGE_BYTES,
     ) -> dict[str, object]:
         """Enrich one bounded exact entry set, without reading transcript bodies.
 
@@ -818,23 +820,24 @@ class CanonicalProtocolReader:
         this same builder. Omitting both cuts asks for a fresh legal pair, not
         a synthetic maximum taken from a partial browser cache.
         """
-        if not isinstance(entry_ids, list) or any(not isinstance(item, str) or not item for item in entry_ids):
-            raise ValueError("history context entry IDs must be strings")
-        if boundary_event_ids is None:
-            boundary_event_ids = []
-        if not isinstance(boundary_event_ids, list) or any(not isinstance(item, str) or not item for item in boundary_event_ids):
-            raise ValueError("history context boundary event IDs must be strings")
-        if len(entry_ids) + len(boundary_event_ids) > MAXIMUM_SNAPSHOT_ENTRIES:
-            raise ValueError("history context exceeds the Protocol v3 entry bound")
-        if len(set(entry_ids)) != len(entry_ids):
-            raise ValueError("history context entry IDs must be unique")
-        if len(set(boundary_event_ids)) != len(boundary_event_ids):
-            raise ValueError("history context boundary event IDs must be unique")
-        if (cut_sequence is None) != (event_sequence_cut is None):
-            raise ValueError("history context requires both cuts or neither")
-        _bounded_bytes(maximum_serialized_bytes, MAXIMUM_HISTORY_PAGE_BYTES, "history context bytes")
         with self._connection(deadline_monotonic) as connection:
             session = self.authorized_session(connection, session_id, memory_domain_id)
+            maximum_serialized_bytes = browser_history_uint64(maximum_serialized_bytes, "history bytes")
+            if not isinstance(entry_ids, list) or any(not isinstance(item, str) or not item for item in entry_ids):
+                raise ValueError("history context entry IDs must be strings")
+            if boundary_event_ids is None:
+                boundary_event_ids = []
+            if not isinstance(boundary_event_ids, list) or any(not isinstance(item, str) or not item for item in boundary_event_ids):
+                raise ValueError("history context boundary event IDs must be strings")
+            if len(entry_ids) + len(boundary_event_ids) > MAXIMUM_SNAPSHOT_ENTRIES:
+                raise ValueError("history context exceeds the Protocol v3 entry bound")
+            if len(set(entry_ids)) != len(entry_ids):
+                raise ValueError("history context entry IDs must be unique")
+            if len(set(boundary_event_ids)) != len(boundary_event_ids):
+                raise ValueError("history context boundary event IDs must be unique")
+            if (cut_sequence is None) != (event_sequence_cut is None):
+                raise ValueError("history context requires both cuts or neither")
+            _bounded_bytes(maximum_serialized_bytes, MAXIMUM_HISTORY_PAGE_BYTES, "history context bytes")
             if cut_sequence is None:
                 cut_sequence = int(session["latest_entry_sequence"])
                 event_sequence_cut = int(session["latest_event_sequence"])

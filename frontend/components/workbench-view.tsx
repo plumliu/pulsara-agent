@@ -76,12 +76,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useLayoutEffect,
   useRef,
   useState,
   useId,
   useSyncExternalStore,
+  type Ref,
 } from 'react';
 import { TurnInterruptionHistoryNotice } from './turn-interruption-notice';
 import { WorkspaceRecoveryDock } from './workspace-recovery-dock';
@@ -137,7 +139,7 @@ export interface WorkbenchHistory {
   }>;
 }
 
-interface LocatedEntry { sessionId: string; entryId: string }
+interface LocatedEntry { sessionId: string; entryId: string; revealProcess?: boolean }
 
 function QueueActionButton({ icon: Icon, label, tooltip, onClick, deleteQueueId, busy = false }: {
   icon: typeof Copy;
@@ -166,8 +168,15 @@ function QueueActionButton({ icon: Icon, label, tooltip, onClick, deleteQueueId,
   </>;
 }
 
+export interface WorkbenchReadingPosition {
+  capture(): HistoryReadingAnchor | undefined;
+  restore(anchor: HistoryReadingAnchor): void;
+}
+
 interface WorkbenchViewProps {
   history?: WorkbenchHistory;
+  readingPositionRef?: Ref<WorkbenchReadingPosition>;
+  retainedHistory?: { error?: string; retry?: () => void };
   onLoadHistory?: (windowId?: string, direction?: 'older' | 'newer') => Promise<void>;
   onHydrateEntries?: (entryIds: string[], includeReasoning?: boolean) => Promise<void>;
   onReadLatestHistory?: (signal: AbortSignal) => Promise<void>;
@@ -235,7 +244,8 @@ interface WorkbenchViewProps {
     content: EditablePromptContent,
     permission: PermissionMode,
     requestPlan: boolean,
-  ) => Promise<boolean>;
+    onAccepted: (followSend: boolean) => void,
+  ) => Promise<void>;
   onStop: () => void;
   stopControl?: { busy: boolean; message: string; onRetry?: () => void; onDismiss: () => void };
   onCompact: () => Promise<void>;
@@ -1489,7 +1499,7 @@ export const ConversationMessages = memo(function ConversationMessages({
     const sourceInProcess = focusedEntry && run.some(message => {
       // The accepted answer's body is always mounted outside the disclosure.
       // Its tool-result aliases still belong to the process.
-      if (messageSourceEntryId(message) === focusedEntry.entryId) return !isCompleteAnswer(message);
+      if (messageSourceEntryId(message) === focusedEntry.entryId) return focusedEntry.revealProcess || !isCompleteAnswer(message);
       return message.sourceEntryIds?.includes(focusedEntry.entryId)
         || message.traces?.some(trace => trace.resultEntryId === focusedEntry.entryId);
     });
@@ -1852,6 +1862,13 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
   ), [sessionId]);
   const resetReading = useCallback(() => follow.read(), [follow]);
   const restoreReadingPosition = useCallback(() => follow.coordinate(), [follow]);
+  const restoreReconnectedReading = useCallback((anchor: HistoryReadingAnchor) => {
+    follow.read();
+    follow.anchor = {...anchor};
+    if (anchor.entryId && (anchor.viewRole === 'process' || anchor.traceId || anchor.processEdge === 'top')) {
+      setLocatedFocus({sessionId, entryId: anchor.traceId ?? anchor.entryId, revealProcess: true});
+    }
+  }, [follow, sessionId]);
   const beginUserScroll = useCallback((towardLatest = false) => {
     olderReadIntent.current = !towardLatest;
     olderAutoRequest.current = undefined;
@@ -2195,7 +2212,7 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
     currentSessionRef, atLatestHistory, jumpingToLatest, revealEarlierProcess,
     setRevealEarlierProcess, olderReadIntent, checkOlderBoundary, follow, restoreReadingPosition,
     beginUserScroll, loadHistory, locateAnnotation, jumpToLatest, canAutoCollapse,
-    readProcessEnd, disclosureChoices };
+    readProcessEnd, disclosureChoices, restoreReconnectedReading };
 }
 
 function ConversationScroll({ reading, children }: { reading: ReturnType<typeof useConversationReading>; children: ReactNode }) {
@@ -2353,7 +2370,7 @@ export function AgentConversationView({ sessionId, agentName, reader, contentRea
 }
 
 export function WorkbenchView({
-  history, onLoadHistory, onReadLatestHistory, onReadProcessEnd, onHydrateEntries, onRetainHistory,
+  history, readingPositionRef, retainedHistory, onLoadHistory, onReadLatestHistory, onReadProcessEnd, onHydrateEntries, onRetainHistory,
   workspace,
   session,
   messages,
@@ -2750,6 +2767,16 @@ export function WorkbenchView({
   const reading = useConversationReading({ sessionId: session.id, visible, minimized, history,
     onLoadHistory, onReadLatestHistory, onReadProcessEnd, onRetainHistory, onLocateAnnotation,
     onNotify, messages, activeTurnId });
+  const {follow, threadRef, restoreReconnectedReading} = reading;
+  useImperativeHandle(readingPositionRef, () => ({
+    capture() {
+      if (follow.intent === 'follow' && history?.atLatest !== false && !follow.hasViewProtection) return;
+      const held = follow.residenceAnchor;
+      const anchor = held?.entryId ? held : threadRef.current && captureHistoryAnchor(threadRef.current);
+      if (anchor?.entryId) return {...anchor};
+    },
+    restore: restoreReconnectedReading,
+  }), [follow, history?.atLatest, threadRef, restoreReconnectedReading]);
   const { latestVisible, locatedFocus, currentSessionRef, atLatestHistory, jumpingToLatest,
     revealEarlierProcess, restoreReadingPosition, loadHistory, locateAnnotation, jumpToLatest,
     canAutoCollapse, readProcessEnd, disclosureChoices } = reading;
@@ -2886,32 +2913,33 @@ export function WorkbenchView({
       welcomeDeparture.current = { sessionId: session.id, top: composerWrapRef.current.getBoundingClientRect().top };
       setWelcomeState({ sessionId: session.id, started: true });
     }
-    let accepted = false;
+    const accept = (followSend: boolean) => {
+      if (!workbenchRef.current || currentSessionRef.current !== session.id) {
+        draftStore.clearIfSnapshot(session.id, snapshot);
+        return;
+      }
+      if (followSend && !isRunning && queuedCount === 0 && !interaction) void jumpToLatest();
+      const editorHeight = composerEditorRef.current?.getBoundingClientRect().height;
+      const layout = editorHeight === undefined ? null : {
+        sessionId: session.id,
+        height: editorHeight,
+        restoreFocus: composerEditorRef.current?.contains(document.activeElement) === true,
+      };
+      // This layout slot guarantees a commit even when a batched queue restore
+      // leaves hasContent true. Text revisions need not subscribe the transcript.
+      if (draftStore.clearIfSnapshot(session.id, snapshot)) setAcceptedDraftLayout(layout);
+      setRequestPlan(false);
+      onPermissionChange('bypass-permissions');
+    };
     try {
-      accepted = await onSend(snapshot.content, permission, requestPlan && !isRunning && !activePlanMode);
+      await onSend(snapshot.content, permission, requestPlan && !isRunning && !activePlanMode, accept);
     } finally {
       setSubmitting(false);
     }
-    if (!accepted) return;
-    if (!workbenchRef.current) {
-      draftStore.clearIfSnapshot(session.id, snapshot);
-      return;
-    }
-    if (currentSessionRef.current === session.id && !isRunning && queuedCount === 0 && !interaction) void jumpToLatest();
-    const editorHeight = composerEditorRef.current?.getBoundingClientRect().height;
-    const layout = editorHeight === undefined ? null : {
-      sessionId: session.id,
-      height: editorHeight,
-      restoreFocus: composerEditorRef.current?.contains(document.activeElement) === true,
-    };
-    // This layout slot guarantees a commit even when a batched queue restore
-    // leaves hasContent true. Text revisions need not subscribe the transcript.
-    if (draftStore.clearIfSnapshot(session.id, snapshot)) setAcceptedDraftLayout(layout);
-    setRequestPlan(false);
-    onPermissionChange('bypass-permissions');
   }, [canControl, promptPanelOpen, activePlanMode, draft.hasContent, draftStore, editingQueue, isRunning,
     modelBindingBusy, modelBindingMissing, modelReady, onNotify, onPermissionChange, onSend,
-    permission, requestPlan, session.id, setRequestPlan, submitting, welcome, jumpToLatest, queuedCount, interaction]);
+    permission, requestPlan, session.id, setRequestPlan, submitting, welcome, jumpToLatest, queuedCount, interaction,
+    currentSessionRef]);
 
   const changeBinding = async (binding: ModelCallBindingPayload) => {
     if (!canControl || modelBindingBusy) return;
@@ -3047,17 +3075,21 @@ export function WorkbenchView({
               {(runtimeErrorDetails || runtimeError) && <details className="runtime-error-details"><summary>技术详情</summary><pre>{runtimeErrorDetails || runtimeError}</pre></details>}
             </div>
           )}
+          {retainedHistory?.error && <div className="history-boundary" role="status">
+            {retainedHistory.error}
+            {retainedHistory.retry && <button type="button" onClick={retainedHistory.retry}>重试读取</button>}
+          </div>}
           {initialContextBase?.base_kind === 'SNAPSHOT' && <ContextCompactionDivider inherited />}
           {history && !messages.length && !interruptionNotices?.length && (hasCanonicalHistory || history.loading || history.error) && <div className="history-boundary" role="status">
             {history.loading ? '正在读取最近记录…' : history.error ?? '此区域有已保存记录，暂无主对话正文。'}
             {onLoadHistory && !history.windows.length && (history.hasOlder || history.error) && <button type="button" disabled={history.loading} onClick={() => { void loadHistory(history.windows[0]?.id).catch(() => {}); }}>{history.error ? '重试' : '加载更早记录'}</button>}
           </div>}
-          {reading.mountTranscript && <ConversationMessages key={session.id} history={history} onLoadHistory={loadHistory} localSubmissions={localSubmissions} activeTurnId={activeTurnId} messages={messages} interruptionNotices={interruptionNotices} skills={skills} outputOwnerKey={outputOwnerKey} isRunning={isRunning}
+          {reading.mountTranscript && <ConversationMessages key={session.id} history={history} onLoadHistory={retainedHistory ? undefined : loadHistory} localSubmissions={retainedHistory ? [] : localSubmissions} activeTurnId={retainedHistory ? undefined : activeTurnId} messages={messages} interruptionNotices={interruptionNotices} skills={skills} outputOwnerKey={outputOwnerKey} isRunning={!retainedHistory && isRunning}
             revealEarlierProcess={revealEarlierProcess} canAutoCollapse={canAutoCollapse} onReadProcessEnd={onReadProcessEnd ? readProcessEnd : undefined} onProcessLayout={restoreReadingPosition}
             onReadToolOutput={onReadToolOutput} onReadPromptImage={onReadPromptImage}
             onReadVisualization={onReadVisualization}
             onReadVisualizationThumbnail={onReadVisualizationThumbnail}
-            onNotify={onNotify} onFork={onFork} canFork={canControl}
+            onNotify={onNotify} onFork={onFork} canFork={canControl && !retainedHistory}
             contextCompactionInProgress={atLatestHistory && contextCompactionInProgress} focusedEntry={locatedFocus?.sessionId === session.id ? locatedFocus : undefined} />}
           {atLatestHistory && <ProviderRetryStatus retry={providerRetry} />}
           {atLatestHistory && conversationSubmissions.map(item => (

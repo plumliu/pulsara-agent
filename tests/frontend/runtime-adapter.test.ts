@@ -400,6 +400,36 @@ it('skips empty observation projections while publishing changes at the same cur
   expect(requests.every(({after_event_sequence}) => after_event_sequence === '0')).toBe(true);
 });
 
+it.each(['ROOT', 'SUBAGENT'])('establishes queue occurrence reads only from the canonical %s entry scope', async scope => {
+  const sessionId = deriveIdentity('session', 'queue-occurrence-scope', scope);
+  const first = {
+    entry_id: deriveIdentity('entry', 'queue-occurrence-scope', scope),
+    turn_id: deriveIdentity('turn', 'queue-occurrence-scope', scope),
+    entry_sequence: '1', entry_kind: 'ASSISTANT_MESSAGE', scope_kind: scope,
+  };
+  const hello = connectPayload();
+  hello.session_id = hello.snapshot.snapshot.session_id = sessionId;
+  const frames = [
+    hello,
+    {observation: {through_event_sequence: '1', committed: [{projection_kind: 'IMMUTABLE_ENTRY', entry: first}]}},
+    {observation: {through_event_sequence: '2', committed: [{projection_kind: 'CURRENT_CONTROL', current_control: {}}]}},
+    {observation: {through_event_sequence: '4', committed: [
+      {projection_kind: 'CURRENT_CONTROL', event_type: 'PROMPT_QUEUED', event_sequence: '3'},
+      {projection_kind: 'CURRENT_CONTROL', event_type: 'TOOL_ATTEMPT_ACCEPTED', event_sequence: '4'},
+    ]}},
+  ];
+  stubRuntimeFetch(vi.fn(async () => new Response(JSON.stringify(frames.shift()))));
+  // The same generic main connection can open a child selected by session search.
+  const reader = await new LocalHttpRuntimeAdapter().connect(sessionId);
+  if (reader instanceof CanonicalHistoryView) throw new Error('Expected a live connection');
+  expect(reader.current().rootQueueReadCut).toBeUndefined();
+  const installed = (await reader.observe()).rootQueueReadCut;
+  expect(installed).toEqual(scope === 'ROOT' ? {eventSequence: '1'} : undefined);
+  expect((await reader.observe()).rootQueueReadCut).toBe(installed);
+  expect((await reader.observe()).rootQueueReadCut).toEqual(scope === 'ROOT' ? {eventSequence: '3'} : undefined);
+  await reader.close();
+});
+
 it.each([
   ['STOP_ACTIVE_TURN', 'ROOT_TURN', 'stopActiveTurn'],
   ['STOP_CONTEXT_COMPACTION', 'MANUAL_COMPACTION', 'stopContextCompaction'],

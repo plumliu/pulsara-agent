@@ -19,7 +19,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 import pytest
 
-from pulsara_agent.conversation_kernel.contracts import InlineContent
+from pulsara_agent.conversation_kernel.contracts import InlineContent, SessionLifecycle
 from pulsara_agent.conversation_kernel.fork_history import read_fork_anchor
 from pulsara_agent.conversation_kernel.memory.recall import PostgresMemoryQuery
 from pulsara_agent.conversation_kernel.memory.management import (
@@ -1636,7 +1636,7 @@ def test_fork_new_child_activity_does_not_inherit_old_sort_position(repo):
     _, _, anchor = turn(repo, lease.guard, "older source")
     created = fork(repo, lease.guard.session_id, anchor)
     activity = _list_resumable_session_rows_across_workspaces(
-        repo, "u_local", False, monotonic() + 30
+        repo, "u_local", SessionLifecycle.OPEN, monotonic() + 30
     )
     assert activity[0]["id"] == created.child_session_id
     child = rows(

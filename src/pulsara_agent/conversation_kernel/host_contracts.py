@@ -51,6 +51,7 @@ class KernelSessionSummary:
     model_call_binding: ModelCallBinding | None = None
     latest_root_turn: dict[str, str] | None = None
     subagent_count: int | None = None
+    archive_idle: bool = False
 
     @property
     def runtime_session_id(self) -> str:

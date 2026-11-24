@@ -188,7 +188,7 @@ export function PromptComposer({
   }, [editor, sessionId, store, suggestionKeyDown]);
 
   useEffect(() => {
-    if (editor.isEditable !== !editorDisabled) editor.setEditable(!editorDisabled);
+    if (editor.isEditable !== !editorDisabled) editor.setEditable(!editorDisabled, false);
   }, [editorDisabled, editor]);
 
   return (

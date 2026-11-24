@@ -10,6 +10,8 @@ from typing import Literal
 from psycopg import IsolationLevel
 from psycopg.rows import dict_row
 
+from pulsara_agent.conversation_kernel._repository.archive import ARCHIVE_IDLE_HINT_SQL
+from pulsara_agent.conversation_kernel.contracts import SessionLifecycle
 from pulsara_agent.conversation_kernel.query import (
     CanonicalConversationQuery,
     CanonicalProviderCallUsagePage,
@@ -220,18 +222,36 @@ class _HostCoreManagementOperations:
         self,
         *,
         memory_domain_id: str = "u_local",
-        include_archived: bool = False,
+        lifecycle: SessionLifecycle = SessionLifecycle.OPEN,
+        session_id: str | None = None,
     ) -> list[KernelSessionSummary]:
-        """Cold-list every resumable Session in one local memory domain."""
-
+        """Read root summaries for one lifecycle in a local memory domain."""
         repository = await self._ensure_resources()
+        local_hosts = {}
+        if lifecycle == SessionLifecycle.OPEN:
+            async with self._lock:
+                local_hosts = dict(self._sessions)
         rows = await asyncio.to_thread(
             _list_resumable_session_rows_across_workspaces,
             repository,
             memory_domain_id,
-            include_archived,
+            lifecycle,
             self._canonical_deadline(),
+            session_id,
+            tuple(host.session_id for host in local_hosts.values()),
         )
+        if rows and lifecycle == SessionLifecycle.OPEN:
+            async with self._lock:
+                observed_hosts = local_hosts | self._sessions
+            idle_roots = {row["id"] for row in rows if row["archive_idle"]}
+            # Inspect the Hosts whose leases were treated as local in SQL,
+            # along with any Host published while the inspector was reading.
+            for host in observed_hosts.values():
+                root_id = host.root_session_id or host.session_id
+                if root_id in idle_roots and not await host.inspect_archive_idle():
+                    idle_roots.remove(root_id)
+            for row in rows:
+                row["archive_idle"] = row["id"] in idle_roots
         return [_kernel_session_summary(row) for row in rows]
 
     @_core_database_operation
@@ -353,26 +373,6 @@ class _HostCoreManagementOperations:
             memory_domain_id=memory_domain_id,
             deadline_monotonic=self._canonical_deadline(),
         )
-
-    @_core_database_operation
-    async def idle_session_ids(self, memory_domain_id: str):
-        repository = await self._ensure_resources()
-        async with self._lock:
-            sessions = tuple(self._sessions.values())
-            local_session_ids = tuple(s.session_id for s in sessions)
-        idle = set(
-            await asyncio.to_thread(
-                repository.idle_session_ids,
-                memory_domain_id=memory_domain_id,
-                local_session_ids=local_session_ids,
-                deadline_monotonic=self._canonical_deadline(),
-            )
-        )
-        for session in sessions:
-            affected_ids = {session.session_id, session.root_session_id or session.session_id}
-            if idle.intersection(affected_ids) and not await session.inspect_archive_idle():
-                idle.difference_update(affected_ids)
-        return frozenset(idle)
 
     @_core_database_operation
     async def read_session_lifecycle(self, session_id: str, memory_domain_id: str):
@@ -584,9 +584,19 @@ def _list_resumable_session_rows(
 def _list_resumable_session_rows_across_workspaces(
     repository: ConversationKernelRepository,
     memory_domain_id: str,
-    include_archived: bool,
+    lifecycle: SessionLifecycle,
     deadline_monotonic: float,
+    session_id: str | None = None,
+    local_session_ids: tuple[str, ...] = (),
 ):
+    archive_idle_projection = ""
+    archive_idle_parameters = ()
+    if lifecycle == SessionLifecycle.OPEN:
+        archive_idle_projection = f", ({ARCHIVE_IDLE_HINT_SQL}) AS archive_idle"
+        local_ids = list(local_session_ids)
+        archive_idle_parameters = (local_ids, local_ids)
+    session_filter = "" if session_id is None else "AND s.id = %s"
+    session_parameters = () if session_id is None else (session_id,)
     with repository.connection_provider.connection(
         lane=PostgresConnectionLane.INSPECTOR,
         row_factory=dict_row,
@@ -609,15 +619,17 @@ def _list_resumable_session_rows_across_workspaces(
                    (SELECT count(*) FROM pulsara_v3.sessions AS child
                     WHERE child.root_session_id = s.id) AS subagent_count,
                    {LATEST_ROOT_SUMMARY_SQL} AS latest_root_turn
+                   {archive_idle_projection}
             FROM pulsara_v3.sessions AS s
             JOIN pulsara_v3.workspaces AS w
               ON w.memory_domain_id=s.memory_domain_id AND w.id=s.workspace_id
-            WHERE s.root_session_id IS NULL AND s.memory_domain_id = %s AND (%s OR s.lifecycle = 'OPEN')
+            WHERE s.root_session_id IS NULL AND s.memory_domain_id = %s AND s.lifecycle = %s
+              {session_filter}
             -- sessions.updated_at includes writer-lease maintenance.  Order the
             -- user-facing list by canonical conversation activity instead.
             ORDER BY updated_at DESC, s.id
             """,
-            (memory_domain_id, include_archived),
+            (*archive_idle_parameters, memory_domain_id, lifecycle.value, *session_parameters),
         ).fetchall()
 
 
@@ -670,4 +682,5 @@ def _kernel_session_summary(row) -> KernelSessionSummary:
         model_call_binding=model_call_binding_from_dict(row["model_call_binding"]),
         latest_root_turn=row["latest_root_turn"],
         subagent_count=row.get("subagent_count"),
+        archive_idle=bool(row.get("archive_idle", False)),
     )

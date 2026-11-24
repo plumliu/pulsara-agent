@@ -197,23 +197,19 @@ class RendererBridge:
         finally:
             async def release_gate():
                 async with self._lock:
-                    remaining = self._session_gate_users.get(session_id, 1) - 1
+                    remaining = self._session_gate_users[session_id] - 1
                     if remaining > 0:
                         self._session_gate_users[session_id] = remaining
                     else:
-                        self._session_gate_users.pop(session_id, None)
-                        if not any(
-                            connection.session_id == session_id
-                            for connection in self._connections.values()
-                        ):
-                            self._session_locks.pop(session_id, None)
+                        del self._session_gate_users[session_id]
+                        del self._session_locks[session_id]
             cleanup = asyncio.create_task(release_gate())
             cancelled = None
             while not cleanup.done():
                 try:
                     await asyncio.shield(cleanup)
                 except asyncio.CancelledError as error:
-                    cancelled = error
+                    cancelled = cancelled or error
             cleanup.result()
             if cancelled is not None:
                 raise cancelled
@@ -225,6 +221,26 @@ class RendererBridge:
         browser_instance_id: str,
         takeover: bool = False,
         reopen_tab: bool = True,
+    ) -> dict[str, object]:
+        published: list[str] = []
+        try:
+            return await self._connect(
+                session_id, browser_instance_id=browser_instance_id,
+                takeover=takeover, reopen_tab=reopen_tab, published=published,
+            )
+        except BaseException:
+            if published:
+                await self.disconnect_abandoned(published[0])
+            raise
+
+    async def _connect(
+        self,
+        session_id: str,
+        *,
+        browser_instance_id: str,
+        takeover: bool,
+        reopen_tab: bool,
+        published: list[str],
     ) -> dict[str, object]:
         if not session_id:
             raise ValueError("session_id is required")
@@ -328,17 +344,18 @@ class RendererBridge:
                         self._controller_by_session[session_id] = (
                             connection.connection_id
                         )
-                return {
-                    **self._connection_payload(connection),
-                    # The restored owner supplies the exact root. Observe it
-                    # after attachment setup without a second canonical read.
-                    "workspace_availability": observe_workspace(
-                        handle.session.workspace.workspace_root
-                    ).to_dict(),
-                }
+                    published.append(connection.connection_id)
             except BaseException:
                 await connection.aclose()
                 raise
+            return {
+                **self._connection_payload(connection),
+                # The restored owner supplies the exact root. Observe it
+                # after attachment setup without a second canonical read.
+                "workspace_availability": observe_workspace(
+                    handle.session.workspace.workspace_root
+                ).to_dict(),
+            }
 
     async def open_agent_reader(self, root_session_id: str, agent_session_id: str,
                                 *, browser_instance_id: str) -> dict[str, object]:
@@ -348,13 +365,7 @@ class RendererBridge:
                 browser_instance_id=browser_instance_id, published=published)
         except BaseException:
             if published:
-                cleanup = asyncio.create_task(self.disconnect(published[0]))
-                while not cleanup.done():
-                    try:
-                        await asyncio.shield(cleanup)
-                    except asyncio.CancelledError:
-                        pass
-                cleanup.result()
+                await self.disconnect_abandoned(published[0])
             raise
 
     async def _open_agent_reader(self, root_session_id: str, agent_session_id: str,
@@ -402,6 +413,16 @@ class RendererBridge:
             except BaseException:
                 await connection.aclose()
                 raise
+
+    async def disconnect_abandoned(self, connection_id: str) -> None:
+        """Settle an abandoned open through its original connection ID."""
+        cleanup = asyncio.create_task(self.disconnect(connection_id))
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                pass
+        cleanup.result()
 
     async def disconnect(self, connection_id: str) -> None:
         self.file_previews.revoke(connection_id)

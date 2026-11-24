@@ -16,6 +16,7 @@ from uuid import uuid4
 from pulsara_agent import __version__
 from pulsara_agent.capability.pulsara_home import require_pulsara_home
 from pulsara_agent.capability.workspace_mcp_trust import workspace_mcp_server_approvals
+from pulsara_agent.conversation_kernel.contracts import SessionLifecycle
 from pulsara_agent.conversation_kernel.host import (
     HostSessionCloseAttempt,
     KernelHostCore,
@@ -394,23 +395,33 @@ class LocalSessionController(SessionCapabilities):
         }
 
     async def list_sessions(self) -> list[dict[str, object]]:
+        return await self._open_session_payloads()
+
+    async def read_open_session_summary(self, session_id: str) -> dict[str, object]:
+        summaries = await self._open_session_payloads(session_id=session_id)
+        if not summaries:
+            raise RuntimeError("Created session is missing from the session catalog")
+        return summaries[0]
+
+    async def _open_session_payloads(self, *, session_id: str | None = None) -> list[dict[str, object]]:
         summaries = await self.core.list_resumable_sessions_across_workspaces(
             memory_domain_id=self.memory_domain_id,
-            include_archived=False,
+            session_id=session_id,
         )
         async with self._lock:
-            handles = dict(self._by_session)
-            busy_ids = frozenset(self._operations)
-            pending_unloads = frozenset(self._pending_tab_unloads)
-        idle_ids = await self.core.idle_session_ids(self.memory_domain_id)
+            observations = [
+                (item, self._by_session.get(item.session_id), item.session_id in self._operations,
+                 item.session_id in self._pending_tab_unloads)
+                for item in summaries
+            ]
         result = []
-        for item in summaries:
-            payload = self._summary_payload(item, item.session_id in handles)
-            payload["tab_unload_pending"] = item.session_id in pending_unloads
-            idle = item.session_id in idle_ids and item.session_id not in busy_ids
-            if idle and item.session_id in handles:
-                idle = await handles[item.session_id].session.inspect_archive_idle()
-            payload['can_archive'] = idle
+        for item, handle, busy, pending_unload in observations:
+            payload = self._summary_payload(item, handle is not None)
+            payload["tab_unload_pending"] = pending_unload
+            idle = item.archive_idle and not busy
+            if idle and handle is not None:
+                idle = await handle.session.inspect_archive_idle()
+            payload["can_archive"] = idle
             result.append(payload)
         return result
 
@@ -447,9 +458,9 @@ class LocalSessionController(SessionCapabilities):
 
     async def list_archived_sessions(self):
         summaries = await self.core.list_resumable_sessions_across_workspaces(
-            memory_domain_id=self.memory_domain_id, include_archived=True,
+            memory_domain_id=self.memory_domain_id, lifecycle=SessionLifecycle.ARCHIVED,
         )
-        return [self._summary_payload(item, False) for item in summaries if item.lifecycle == 'ARCHIVED']
+        return [self._summary_payload(item, False) for item in summaries]
 
     async def archive_session(self, session_id: str, *, bridge):
         return await self.delete_session(session_id, bridge=bridge, action='archive')
@@ -656,10 +667,13 @@ class LocalSessionController(SessionCapabilities):
             raise KeyError(session_id)
         return observe_workspace(summary.workspace_root).to_dict()
 
-    async def _history_reader(self, session_id: str) -> CanonicalProtocolReader:
-        # Authorize every read independently. No writer, Host or browser attachment.
+    async def _canonical_history_reader(self) -> CanonicalProtocolReader:
         repository = await self.core._ensure_resources()
-        reader = CanonicalProtocolReader(repository.connection_provider)
+        return CanonicalProtocolReader(repository.connection_provider)
+
+    async def _history_reader(self, session_id: str) -> CanonicalProtocolReader:
+        # Authorize readers whose operations do not authorize the session themselves.
+        reader = await self._canonical_history_reader()
         await asyncio.to_thread(
             reader.authorize_session,
             session_id=session_id,
@@ -1021,14 +1035,13 @@ class LocalSessionController(SessionCapabilities):
     async def history_window(self, session_id: str, body: dict):
         if "cursor" in body and not isinstance(body["cursor"], dict):
             raise ValueError("history window cursor must be an object")
-        reader = await self._history_reader(session_id)
+        reader = await self._canonical_history_reader()
         return await asyncio.to_thread(
             reader.browser_history_window, session_id=session_id,
             memory_domain_id=self.memory_domain_id,
             anchor_entry_id=body.get("anchor_entry_id"), cursor=body.get("cursor"),
-            maximum_entries=browser_history_uint64(body.get("maximum_entries", 128), "history entries"),
-            maximum_serialized_bytes=browser_history_uint64(
-                body.get("maximum_serialized_bytes", MAXIMUM_HISTORY_PAGE_BYTES), "history bytes"),
+            maximum_entries=body.get("maximum_entries", 128),
+            maximum_serialized_bytes=body.get("maximum_serialized_bytes", MAXIMUM_HISTORY_PAGE_BYTES),
             deadline_monotonic=self.core._canonical_deadline(),
         )
 
@@ -1041,13 +1054,12 @@ class LocalSessionController(SessionCapabilities):
             "cut_sequence": browser_history_uint64(body["cut_sequence"], "history cut"),
             "event_sequence_cut": browser_history_uint64(body["event_sequence_cut"], "history event cut"),
         } if "cut_sequence" in body else {})
-        reader = await self._history_reader(session_id)
+        reader = await self._canonical_history_reader()
         return await asyncio.to_thread(
             reader.browser_history_context, session_id=session_id,
             memory_domain_id=self.memory_domain_id, entry_ids=body.get("entry_ids"),
             boundary_event_ids=body.get("boundary_event_ids"),
-            maximum_serialized_bytes=browser_history_uint64(
-                body.get("maximum_serialized_bytes", MAXIMUM_HISTORY_PAGE_BYTES), "history bytes"),
+            maximum_serialized_bytes=body.get("maximum_serialized_bytes", MAXIMUM_HISTORY_PAGE_BYTES),
             deadline_monotonic=self.core._canonical_deadline(), **cuts,
         )
 

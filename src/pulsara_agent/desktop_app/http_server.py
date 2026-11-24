@@ -2550,8 +2550,7 @@ class LocalHttpServer:
                 "这个工作目录不存在或无法使用。",
                 status=400,
             ) from exc
-        summaries = await self.sessions.list_sessions()
-        summary = next(item for item in summaries if item["id"] == handle.session_id)
+        summary = await self.sessions.read_open_session_summary(handle.session_id)
         return web.json_response({"session": summary}, status=201)
 
     async def _directory_call(self, operation, *args):
@@ -2861,7 +2860,16 @@ class LocalHttpServer:
                     message += f"\n{detail}"
             raise HttpPublicError(exc.public_code, message, status=409,
                 retryable=exc.public_code != "SESSION_RECOVERY_CLOSE_FAILED") from exc
-        return web.json_response(payload, status=201)
+        try:
+            transport = request.transport
+            if transport is None or transport.is_closing():
+                raise asyncio.CancelledError
+            return web.json_response(payload, status=201)
+        except BaseException:
+            connection_id = payload.get("connection_id")
+            if isinstance(connection_id, str):
+                await self.bridge.disconnect_abandoned(connection_id)
+            raise
 
     async def _disconnect(self, request: web.Request) -> web.Response:
         await self.bridge.disconnect(request.match_info["connection_id"])

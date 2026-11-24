@@ -116,6 +116,20 @@ it('does not let late locate, failed annotation, or stale residence replace a su
  expect(reader.current().messages.map(m=>m.id)).toEqual(['old']);
 });
 
+it('locates an already readable tail anchor without a window or another context request', async () => {
+  const calls = fixture((url, body) => {
+    if (url.endsWith('/connections')) return payload([entry('tail-anchor', 20)]);
+    if (url.endsWith('/context')) return context(body);
+    throw Error(url);
+  });
+  const reader = await connect();
+  await reader.readLatestHistory!();
+  const before = calls.length;
+  const located = await reader.locateEntry!('tail-anchor', new AbortController().signal);
+  expect(located.messages.map(message => message.id)).toEqual(['tail-anchor']);
+  expect(calls).toHaveLength(before);
+});
+
 it('rejects an old DOM residence report even when navigation stays in the same connected band', async () => {
   const range = (a: number, b: number) => Array.from({length: b-a+1}, (_, i) => entry(`e:${a+i}`, a+i));
   fixture((url, body) => {

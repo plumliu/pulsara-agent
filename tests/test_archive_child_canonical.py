@@ -14,6 +14,7 @@ from tests.test_agent_requests_persistence import (
     start,
 )
 from tests.test_conversation_fork import rows
+from tests.test_session_archive import archive_idle
 
 pytestmark = pytest.mark.postgres
 
@@ -51,11 +52,7 @@ def test_root_archive_waits_for_child_queue_and_turn_then_ignores_unfinished_att
     ]
 
     def idle():
-        return root_id in repository.idle_session_ids(
-            memory_domain_id="u_local",
-            local_session_ids=(root_id, work.agent_id),
-            deadline_monotonic=deadline(),
-        )
+        return archive_idle(repository, root_id, local_ids=(root_id, work.agent_id))
 
     def archive(**kwargs):
         return repository.archive_session(

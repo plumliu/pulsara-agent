@@ -32,6 +32,25 @@ function renderWithToolDetails(ui: ReactElement) {
   ) });
 }
 
+type SendPrompt = ComponentProps<typeof WorkbenchView>['onSend'];
+
+const acceptPrompt: SendPrompt = async (_content, _permission, _requestPlan, onAccepted) => {
+  onAccepted(true);
+};
+
+function deferredPrompt() {
+  let deliver!: (accepted: boolean) => void;
+  const onSend = vi.fn<SendPrompt>((_content, _permission, _requestPlan, onAccepted) => (
+    new Promise<void>(resolve => {
+      deliver = accepted => {
+        if (accepted) onAccepted(true);
+        resolve();
+      };
+    })
+  ));
+  return { onSend, settle: (accepted: boolean) => deliver(accepted) };
+}
+
 let promptDraftStore: PromptDraftStore;
 beforeEach(() => {
   promptDraftStore = new PromptDraftStore();
@@ -323,18 +342,17 @@ describe('PR04 composer queue hard cut', () => {
   it.each([{}, { metaKey: true }, { ctrlKey: true }])(
     'keeps modified Enter on the existing new-turn submit path %j',
     async (modifiers) => {
-    const onSend = vi.fn(async () => true);
+    const onSend = vi.fn(acceptPrompt);
     render(<WorkbenchView {...props({ onSend })} />);
     act(() => promptDraftStore.insertText('session-one', '  exact\ninput  '));
     fireEvent.keyDown(screen.getByLabelText('发送给 Pulsara'), { key: 'Enter', ...modifiers });
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(
-      textPrompt('  exact\ninput  '), 'read-only', false,
+      textPrompt('  exact\ninput  '), 'read-only', false, expect.any(Function),
     ));
   });
 
   it.each([true, false])('animates editor shrink only after an accepted submission: %s', async (accepted) => {
-    let settle!: (accepted: boolean) => void;
-    const onSend = vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; }));
+    const { onSend, settle } = deferredPrompt();
     const view = render(<WorkbenchView {...props({ onSend })} />);
     act(() => promptDraftStore.insertText('session-one', '第一行\n第二行\n第三行'));
     const editor = view.container.querySelector('.composer-editor') as HTMLElement;
@@ -357,8 +375,7 @@ describe('PR04 composer queue hard cut', () => {
   });
 
   it.each([false, true])('restores Enter focus without stealing a later focus choice: %s', async (movedFocus) => {
-    let accept!: (accepted: boolean) => void;
-    const onSend = vi.fn(() => new Promise<boolean>(resolve => { accept = resolve; }));
+    const { onSend, settle } = deferredPrompt();
     render(<WorkbenchView {...props({ onSend })} />);
     // Restored drafts can have revision zero, just like the replacement editor.
     act(() => promptDraftStore.restoreIfEmpty('session-one', textPrompt('继续测试焦点')));
@@ -368,7 +385,7 @@ describe('PR04 composer queue hard cut', () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     const otherControl = screen.getByRole('button', { name: '切换检查器' });
     if (movedFocus) act(() => otherControl.focus());
-    await act(async () => accept(true));
+    await act(async () => settle(true));
     const newEditor = screen.getByLabelText('发送给 Pulsara');
     expect(newEditor).not.toBe(oldEditor);
     expect(promptDraftStore.summary('session-one').hasContent).toBe(false);
@@ -382,7 +399,7 @@ describe('PR04 composer queue hard cut', () => {
       if (cleared) expect(promptDraftStore.restoreIfEmpty(sessionId, textPrompt('下一条恢复的输入'))).toBe(true);
       return cleared;
     });
-    const view = render(<WorkbenchView {...props({ onSend: vi.fn(async () => true) })} />);
+    const view = render(<WorkbenchView {...props({ onSend: vi.fn(acceptPrompt) })} />);
     act(() => promptDraftStore.restoreIfEmpty('session-one', textPrompt('原来的多行输入')));
     const editor = view.container.querySelector('.composer-editor') as HTMLElement;
     editor.getBoundingClientRect = () => new DOMRect(0, 0, 720,
@@ -400,8 +417,8 @@ describe('PR04 composer queue hard cut', () => {
   });
 
   it.each([false, true])('does not replay an accepted layout after switching away and back (late acceptance: %s)', async late => {
-    let accept!: (value: boolean) => void;
-    const shared = props({onSend:vi.fn(() => new Promise<boolean>(resolve => {accept=resolve;}))});
+    const { onSend, settle } = deferredPrompt();
+    const shared = props({ onSend });
     const second = {...shared,session:{...shared.session,id:'session-two',title:'另一个会话'}};
     const view = render(<WorkbenchView {...shared} />);
     act(() => promptDraftStore.restoreIfEmpty('session-one', textPrompt('原来的多行输入')));
@@ -418,7 +435,7 @@ describe('PR04 composer queue hard cut', () => {
       view.rerender(<WorkbenchView {...second} />);
       act(() => screen.getByLabelText('发送给 Pulsara').focus());
     }
-    await act(async () => accept(true));
+    await act(async () => settle(true));
     if (late) {
       expect(focus).not.toHaveBeenCalled();
       expect(animate).not.toHaveBeenCalled();
@@ -499,7 +516,7 @@ function props(overrides: Partial<ComponentProps<typeof WorkbenchView>> = {}): C
     onToggleInspector: vi.fn(),
     onOpenModelSettings: vi.fn(),
     onModelCallBindingChange: vi.fn(async () => undefined),
-    onSend: vi.fn(async () => true),
+    onSend: vi.fn(acceptPrompt),
     onStop: vi.fn(),
     onCompact: vi.fn(async () => undefined),
     onRenameSession: vi.fn(),
@@ -809,8 +826,7 @@ describe('empty session welcome composer', () => {
   });
 
   it('keeps the same focused editor when the first send leaves welcome, and retains a rejected draft', async () => {
-    let settle!: (accepted: boolean) => void;
-    const onSend = vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; }));
+    const { onSend, settle } = deferredPrompt();
     const view = render(<WorkbenchView {...props({ isRunning: false, onSend,
       initialContextBase: { base_kind: 'FULL_HISTORY', display_after_entry_sequence: 0 },
     })} />);
@@ -1437,7 +1453,7 @@ describe('composer + menu', () => {
 
   it('groups attachments, skills and planning and appends a picked file beyond the current cursor', async () => {
     window.pulsaraDesktop = { chooseFiles: vi.fn(async () => ['/tmp/original/report.pdf']) } as unknown as PulsaraDesktop;
-    const onSend = vi.fn(async () => true);
+    const onSend = vi.fn(acceptPrompt);
     const view = render(<WorkbenchView {...props({ isRunning: false, onSend })} />);
     const editor = promptDraftStore.getEditor('session-one');
     act(() => { promptDraftStore.insertText('session-one', 'before'); editor.commands.setTextSelection(2); });
@@ -1453,7 +1469,7 @@ describe('composer + menu', () => {
     expect(content.parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining('/tmp/original/report.pdf') });
     expect(screen.queryByRole('button', { name: '先规划' })).toBeNull();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送' })); });
-    expect(onSend).toHaveBeenCalledWith(content, 'read-only', true);
+    expect(onSend).toHaveBeenCalledWith(content, 'read-only', true, expect.any(Function));
     expect(view.container.querySelector('.composer-plan-status')).toBeNull();
   });
 });
@@ -1526,7 +1542,7 @@ describe('workbench file drop boundary', () => {
   it('appends mixed files from the message area in order and focuses the existing draft without sending', async () => {
     const upload = vi.fn(importFile);
     promptDraftStore.setImporter(upload);
-    const onSend = vi.fn(async () => true);
+    const onSend = vi.fn(acceptPrompt);
     const view = render(<WorkbenchView {...props({ onSend })} />);
     const editor = promptDraftStore.getEditor('session-one');
     act(() => { promptDraftStore.insertText('session-one', 'before'); editor.commands.setTextSelection(2); });

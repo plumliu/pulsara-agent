@@ -13,7 +13,8 @@ import type { CapabilityTab } from '../components/capability-view';
 import type { LocalScheduledTasksApi } from '../lib/scheduled-tasks-api';
 import { InspectorPanel } from '../components/inspector-panel';
 import type { SettingsSection } from '../components/settings-view';
-import { WorkbenchView } from '../components/workbench-view';
+import { WorkbenchView, type WorkbenchReadingPosition } from '../components/workbench-view';
+import type { HistoryReadingAnchor } from '../lib/history-dom';
 import type { PromptDraftStore } from '../lib/prompt-draft';
 import { type SessionSuggestionCache, type SessionToolDecisionStore, type ToolDecisionIntent, useSessionEphemeralResults } from '../lib/session-ephemeral-results';
 import {
@@ -32,6 +33,7 @@ import {
   type RuntimeInteractionSummary,
   type RuntimeProjection,
   type HistoryResidence,
+  type HistoryPresentation,
   type LocalPromptSubmission,
   type QueuedPrompt,
   type QueuedPromptAction,
@@ -109,6 +111,13 @@ const emptyProjection: RuntimeProjection = {
   liveControlRevision: 0,
 };
 
+type RetainedReading = {
+  sessionId: string;
+  presentation: HistoryPresentation;
+  anchor?: HistoryReadingAnchor;
+  error?: { message: string; retryable: boolean };
+};
+
 // The workbench shares the loopback HTTP/1.1 pool with commands, history and
 // other reads. Leave two of its six sockets free of blocking session polls.
 const maximumWaitingSessionObservations = 4;
@@ -124,10 +133,26 @@ export function productMessage(message: string | undefined, fallback: string): s
   return message;
 }
 
+type WorkbenchPromptSubmission = LocalPromptSubmission & {
+  draft?: { accept?: (owner?: RuntimeConnection) => void };
+};
+
+function settleSubmissionDraft(
+  submission: WorkbenchPromptSubmission | undefined,
+  accepted: boolean,
+  owner?: RuntimeConnection,
+): void {
+  const draft = submission?.draft;
+  if (!draft) return;
+  const accept = draft.accept;
+  draft.accept = undefined;
+  if (accepted) accept?.(owner);
+}
+
 function submissionFromReceipt(
-  submission: LocalPromptSubmission,
+  submission: WorkbenchPromptSubmission,
   receipt: CommandReceipt,
-): LocalPromptSubmission {
+): WorkbenchPromptSubmission {
   const queueStatus = receipt.promptDelivery?.queueStatus.toUpperCase();
   const shared = {
     ...submission,
@@ -142,7 +167,7 @@ function submissionFromReceipt(
   if (queueStatus === 'CANCELLED') return { ...shared, status: 'cancelled' };
   if (queueStatus === 'REJECTED') return { ...shared, status: 'rejected' };
   if (queueStatus === 'PENDING') return { ...shared, status: 'synchronizing' };
-  return { ...shared, status: receipt.status === 'rejected' ? 'rejected' : 'synchronizing' };
+  return { ...shared, status: promptWasAccepted(receipt) ? 'synchronizing' : 'rejected' };
 }
 
 function requirePromptReceipt(
@@ -177,7 +202,7 @@ function promptWasAccepted(receipt: CommandReceipt): boolean {
   const queueStatus = receipt.promptDelivery?.queueStatus.toUpperCase();
   if (queueStatus === 'CONSUMED' || queueStatus === 'PENDING') return true;
   if (queueStatus === 'CANCELLED' || queueStatus === 'REJECTED') return false;
-  return receipt.status !== 'rejected';
+  return receipt.status === 'succeeded' || receipt.status === 'pending';
 }
 
 export interface SessionWorkbenchObservation {
@@ -261,6 +286,14 @@ export function SessionWorkbench({
   const [connectionRole, setConnectionRole] = useState<RuntimeConnection['role']>();
   const historyRef = useRef<CanonicalHistoryView | undefined>(undefined);
   const historyReadAbort = useRef(new AbortController());
+  const readingPosition = useRef<WorkbenchReadingPosition>(null);
+  const readingRestore = useRef<AbortController | undefined>(undefined);
+  const [retainedReading, setRetainedReading] = useState<RetainedReading>();
+  const retainedReadingRef = useRef<RetainedReading | undefined>(undefined);
+  const keepReading = useCallback((reading?: RetainedReading) => {
+    retainedReadingRef.current = reading;
+    setRetainedReading(reading);
+  }, []);
   const [workspaceObservation, setWorkspaceObservation] = useState<{sessionId: string; value: WorkspaceAvailability}>();
   const [workspaceRecoveryBusy, setWorkspaceRecoveryBusy] = useState(false);
   const [workspaceRecoveryError, setWorkspaceRecoveryError] = useState<string>();
@@ -279,7 +312,23 @@ export function SessionWorkbench({
   const [runtimeFailure, setRuntimeFailure] = useState<{details: string; requiresRestart: boolean}>();
   const [runtimeReopenBusy, setRuntimeReopenBusy] = useState(false);
   const runtimeReopenOwner = useRef<RuntimeConnection | undefined>(undefined);
-  const [localSubmissions, setLocalSubmissions] = useState<LocalPromptSubmission[]>([]);
+  const [localSubmissions, setLocalSubmissions] = useState<WorkbenchPromptSubmission[]>([]);
+  // A receipt or observation can arrive before React renders the new submission.
+  const localSubmissionsRef = useRef(localSubmissions);
+  const updateLocalSubmissions = useCallback((update: (current: WorkbenchPromptSubmission[]) => WorkbenchPromptSubmission[]) => {
+    const next = update(localSubmissionsRef.current);
+    localSubmissionsRef.current = next;
+    setLocalSubmissions(next);
+  }, []);
+  const settlePromptReceipt = useCallback((
+    sessionId: string, commandId: string, receipt: CommandReceipt, owner?: RuntimeConnection, queueItemId?: string,
+  ) => {
+    const submission = localSubmissionsRef.current.find(item => item.sessionId === sessionId && item.commandId === commandId);
+    requirePromptReceipt(commandId, receipt, submission?.queueItemId ?? queueItemId);
+    const accepted = promptWasAccepted(receipt);
+    settleSubmissionDraft(submission, accepted, owner);
+    return accepted;
+  }, []);
   const observationUrgent = projection.isRunning || Boolean(projection.manualCompactionCommandId)
     || projection.queuedCount > 0 || localSubmissions.some(item => item.sessionId === sessionId && item.status === 'sending');
   const observationUrgentRef = useRef(observationUrgent);
@@ -345,7 +394,7 @@ export function SessionWorkbench({
       notify('输入未投递', productMessage(receipt.publicMessage, '等待处理的输入已取消。'), 'warning');
       return;
     }
-    if (queueStatus === 'REJECTED' || (!queueStatus && receipt.status === 'rejected')) {
+    if (queueStatus === 'REJECTED' || (!queueStatus && !promptWasAccepted(receipt))) {
       notify('输入被拒绝', productMessage(receipt.publicMessage, '本地服务没有接受这条输入。'), 'warning');
       return;
     }
@@ -354,21 +403,28 @@ export function SessionWorkbench({
 
   const publishProjection = useCallback((next: RuntimeProjection, owner?: RuntimeConnection) => {
     setProjection(next);
+    const retained = retainedReadingRef.current;
+    if (retained && !retained.anchor && next.history?.initialReady !== false
+      && retained.sessionId === (owner?.sessionId ?? historyRef.current?.sessionId)) keepReading();
     const queuedByCommand = new Map(next.queuedPrompts.map((item) => [item.commandId, item]));
     const transitionByCommand = new Map(next.promptTransitions.map((item) => (
       [item.commandId, item]
     )));
-    setLocalSubmissions((current) => {
-      const projected: LocalPromptSubmission[] = current.flatMap((item) => {
+    updateLocalSubmissions((current) => {
+      const projected: WorkbenchPromptSubmission[] = current.flatMap((item) => {
         if (item.sessionId !== (owner?.sessionId ?? activeSessionIdRef.current)) return [item];
         const canonical = next.canonicalInputs.find(message => canonicalInputMatches(message, item));
-        if (canonical && canonicalPromptReady(canonical, next)) return [];
-        if (canonical) return [{ ...item, status: 'consumed' as const, consumedEntryId: canonical.id }];
+        if (canonical) {
+          settleSubmissionDraft(item, true, owner);
+          if (canonicalPromptReady(canonical, next)) return [];
+          return [{ ...item, status: 'consumed' as const, consumedEntryId: canonical.id }];
+        }
         // A history/body publication can precede the committed queue suffix.
         // It cannot downgrade an exact terminal receipt to older pending state.
         if (['consumed', 'cancelled', 'rejected'].includes(item.status)) return [item];
         const queued = queuedByCommand.get(item.commandId);
         if (queued && (!item.queueItemId || queued.queueItemId === item.queueItemId)) {
+          settleSubmissionDraft(item, true, owner);
           return [{
             ...item,
             connectionGeneration: owner?.generation ?? item.connectionGeneration,
@@ -382,6 +438,8 @@ export function SessionWorkbench({
         }
         const transition = transitionByCommand.get(item.commandId);
         if (transition && (!item.queueItemId || transition.queueItemId === item.queueItemId)) {
+          if (transition.status === 'consumed') settleSubmissionDraft(item, true, owner);
+          if (transition.status === 'cancelled' || transition.status === 'rejected') settleSubmissionDraft(item, false);
           return [{
             ...item,
             ...transition,
@@ -434,17 +492,19 @@ export function SessionWorkbench({
       return projected;
     });
     onPublishStatus(owner?.sessionId ?? activeSessionIdRef.current, projectRootStatus(next.control.latest_root_turn));
-  }, [onPublishStatus]);
+  }, [keepReading, onPublishStatus, updateLocalSubmissions]);
 
   const activeReader = connection ?? historyRef.current;
   const pendingSteerReading = usePendingSteerPages(activeReader, projection);
+  const queueReadCut = projection.rootQueueReadCut ?? projection.eventSequence;
+  const queueReadControl = projection.rootQueueReadCut ? undefined : projection.control;
   // The preview can also change at the same event cut (e.g. exact queue reads).
   // Streaming text changes neither queue membership nor body availability.
   const queuePreview = JSON.stringify(projection.queuedPrompts.map(item => [item.queueItemId, item.contentUnavailable]));
   useEffect(() => () => {
     queuePageRead.current?.abort();
     queuePageRead.current = undefined;
-  }, [activeReader, activeSessionId, projection.eventSequence, projection.control, projection.queuedCount, queuePreview]);
+  }, [activeReader, activeSessionId, queueReadCut, queueReadControl, projection.queuedCount, queuePreview]);
   useEffect(() => {
     const reader = activeReader;
     if (!reader || !activeSessionId || reader.sessionId !== activeSessionId || queuePageRead.current) return;
@@ -477,7 +537,7 @@ export function SessionWorkbench({
       // Keep the last confirmed queue and retry on the next publication.
       if (queuePageRead.current === controller) queuePageRead.current = undefined;
     });
-  }, [activeReader, activeSessionId, ownsHistoryReader, projection.eventSequence, projection.control, projection.queuedCount, queuePreview, projection.queuedPrompts]);
+  }, [activeReader, activeSessionId, ownsHistoryReader, queueReadCut, queueReadControl, projection.queuedCount, queuePreview, projection.queuedPrompts]);
 
   useEffect(() => {
     if (!activeReader || !ownsHistoryReader(activeReader)) return;
@@ -560,6 +620,67 @@ export function SessionWorkbench({
     visible: visible,
     refreshSessions: readSessionList,
   });
+  const restoreReading = useCallback(async (reader: RuntimeConnection | CanonicalHistoryView) => {
+    const reading = retainedReadingRef.current;
+    if (!reading?.anchor?.entryId || !reader.locateEntry || reader.sessionId !== reading.sessionId) return;
+    if (readingRestore.current && !readingRestore.current.signal.aborted) return;
+    const selectedAnchor = () => {
+      const anchor = readingPosition.current?.capture();
+      return anchor?.entryId && reading.presentation.history.windows.some(window => window.entryIds.includes(anchor.entryId!))
+        ? anchor : undefined;
+    };
+    const request = new AbortController();
+    readingRestore.current = request;
+    const attempt = connectionAttempt.current;
+    const signal = AbortSignal.any([request.signal, historyReadAbort.current.signal]);
+    const current = () => !signal.aborted && attempt === connectionAttempt.current
+      && retainedReadingRef.current === reading && ownsHistoryReader(reader);
+    try {
+      let anchor = selectedAnchor() ?? reading.anchor;
+      while (anchor.entryId && current()) {
+        const entryId = anchor.entryId;
+        if (anchor.viewRole === 'process') await reader.locateEntry(entryId, signal, true);
+        else await reader.locateEntry(entryId, signal);
+        if (!current()) return;
+        // Scroll within the retained window belongs to the view. Follow its
+        // newer anchor before publishing, and reuse the read for offset changes.
+        const selected = selectedAnchor() ?? anchor;
+        if (selected.entryId !== entryId || selected.viewRole !== anchor.viewRole) {
+          anchor = selected;
+          continue;
+        }
+        const located = reader.current();
+        if (!located.history?.windows.some(window => window.entryIds.includes(entryId))) {
+          throw new RuntimeApiError('HISTORY_ANCHOR_MISSING', '找不到原来阅读的记录。', false);
+        }
+        readingPosition.current?.restore(selected);
+        keepReading();
+        publishProjection(located, reader instanceof CanonicalHistoryView ? undefined : reader);
+        return;
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error instanceof RuntimeApiError && ['LOCAL_RESOURCE_NOT_FOUND', 'HTTP_404'].includes(error.code)) {
+        try {
+          const accessible = await adapter.readSession(reader.sessionId);
+          if (!current()) return;
+          if (!accessible) {
+            keepReading();
+            setProjection(emptyProjection);
+            onSessionMissing(reader.sessionId);
+            return;
+          }
+        } catch { /* Only the session owner can confirm absence or loss of access. */ }
+        if (!current()) return;
+      }
+      keepReading({...reading, error: {
+        message: productMessage(error instanceof Error ? error.message : undefined, '暂时无法恢复阅读位置。'),
+        retryable: !(error instanceof RuntimeApiError) || error.retryable,
+      }});
+    } finally {
+      if (readingRestore.current === request) readingRestore.current = undefined;
+    }
+  }, [adapter, keepReading, onSessionMissing, ownsHistoryReader, publishProjection]);
   const openRuntimeSessionAttempt = useCallback(async (
     sessionId: string,
     reconnecting: boolean,
@@ -567,6 +688,7 @@ export function SessionWorkbench({
     reopenTab: boolean,
   ): Promise<RuntimeConnection | undefined> => {
     historyReadAbort.current.abort();
+    readingRestore.current?.abort();
     historyReadAbort.current = new AbortController();
     const attempt = ++connectionAttempt.current;
     capabilityAttempt.current += 1;
@@ -579,6 +701,17 @@ export function SessionWorkbench({
     const previous = connectionRef.current;
     const previousHistory = historyRef.current;
     const retainedHistory = previousHistory?.sessionId === sessionId ? previousHistory : undefined;
+    const previousReader = previous ?? retainedHistory;
+    if (reconnecting && activeSessionIdRef.current === sessionId) {
+      if (!retainedReadingRef.current && previousReader?.sessionId === sessionId) {
+        const presentation = previousReader.historyPresentation();
+        if (presentation?.messages.length || presentation?.interruptionNotices?.length) {
+          keepReading({sessionId, presentation, anchor: readingPosition.current?.capture()});
+        }
+      }
+    } else {
+      keepReading();
+    }
     historyRef.current = retainedHistory;
     connectionRef.current = undefined;
     if (previous) onConnection(sessionId, previous);
@@ -605,6 +738,7 @@ export function SessionWorkbench({
         setActiveSessionId(sessionId);
         setWorkspaceObservation({sessionId, value: next.availability});
         publishProjection(next.current());
+        void restoreReading(next);
         setRuntimeStatus('online');
         setCapabilityLoading(false);
         return undefined;
@@ -623,6 +757,7 @@ export function SessionWorkbench({
         session.id === sessionId ? { ...session, live: true } : session
       )));
       publishProjection(next.current(), next);
+      void restoreReading(next);
       setRuntimeStatus('online');
       void readSessionList(() => attempt === connectionAttempt.current).catch(() => {
         // The active connection is authoritative for the current session. A
@@ -635,6 +770,8 @@ export function SessionWorkbench({
         const current = await adapter.readSession(sessionId);
         if (attempt !== connectionAttempt.current) return undefined;
         if (!current) {
+          keepReading();
+          setProjection(emptyProjection);
           onSessionMissing(sessionId);
           return undefined;
         }
@@ -658,7 +795,7 @@ export function SessionWorkbench({
       setCapabilityLoading(false);
       return undefined;
     }
-  }, [adapter, publishProjection, changeSessionList, onConnection, onSessionMissing, readSessionList]);
+  }, [adapter, publishProjection, changeSessionList, keepReading, onConnection, onSessionMissing, readSessionList, restoreReading]);
 
   const openRuntimeSession = useCallback((sessionId: string, reconnecting = false, takeover = false, reopenTab = !reconnecting): Promise<RuntimeConnection | undefined> => {
     const current = connectionInFlight.current;
@@ -682,6 +819,8 @@ export function SessionWorkbench({
     void openRuntimeSession(sessionId);
     return () => {
       historyReadAbort.current.abort();
+      readingRestore.current?.abort();
+      retainedReadingRef.current = undefined;
       connectionAttempt.current += 1;
       capabilityAttempt.current += 1;
       activeSessionIdRef.current = '';
@@ -858,7 +997,7 @@ export function SessionWorkbench({
         const receipt = await connection.queryCommand(candidate.commandId);
         if (connectionRef.current !== connection) return;
         if (!receipt) {
-          setLocalSubmissions((current) => current.map((item) => (
+          updateLocalSubmissions((current) => current.map((item) => (
             item.sessionId === candidate.sessionId
             && item.connectionGeneration === candidate.connectionGeneration
             && item.commandId === candidate.commandId
@@ -873,8 +1012,8 @@ export function SessionWorkbench({
           )));
           return;
         }
-        requirePromptReceipt(candidate.commandId, receipt, candidate.queueItemId);
-        setLocalSubmissions((current) => current.map((item) => (
+        settlePromptReceipt(candidate.sessionId, candidate.commandId, receipt, connection, candidate.queueItemId);
+        updateLocalSubmissions((current) => current.map((item) => (
           item.sessionId === candidate.sessionId
           && item.connectionGeneration === candidate.connectionGeneration
           && item.commandId === candidate.commandId
@@ -897,7 +1036,7 @@ export function SessionWorkbench({
         if (error instanceof RuntimeApiError && error.code === 'PROMPT_RECEIPT_MISMATCH') {
           notify('无法核对输入状态', error.message, 'warning');
         }
-        setLocalSubmissions((current) => current.map((item) => (
+        updateLocalSubmissions((current) => current.map((item) => (
           item.sessionId === candidate.sessionId
           && item.connectionGeneration === candidate.connectionGeneration
           && item.commandId === candidate.commandId
@@ -925,6 +1064,8 @@ export function SessionWorkbench({
     notifyPromptReceipt,
     projection.eventSequence,
     readConsumedInput,
+    settlePromptReceipt,
+    updateLocalSubmissions,
   ]);
 
   useEffect(() => {
@@ -987,7 +1128,16 @@ export function SessionWorkbench({
   const workspaceAvailability = workspaceObservation?.sessionId === activeSessionId ? workspaceObservation.value : undefined;
   const canControl = connection?.role === 'controller' && workspaceAvailability?.outcome === 'AVAILABLE' && runtimeStatus === 'online';
   const mergedProjection = projection;
-  const renderedMessages = mergedProjection.messages;
+  const reading = retainedReading?.sessionId === sessionId ? retainedReading : undefined;
+  const renderedMessages = reading?.presentation.messages ?? mergedProjection.messages;
+  const renderedHistory = useMemo(() => {
+    if (!reading) return projection.history;
+    const history = reading.presentation.history;
+    return {...history, atLatest: false, hasOlder: false, loading: false, error: undefined,
+      windows: history.windows.map(window => ({
+        ...window, hasOlder: false, hasNewer: false, loading: false, error: undefined,
+      }))};
+  }, [projection.history, reading]);
   const visibleQueuePages = queuePages?.owner === activeReader ? queuePages : undefined;
   const renderedQueuedPrompts = useMemo(() => {
     const items = new Map(projection.queuedPrompts.map(item => [item.queueItemId, item]));
@@ -1150,7 +1300,7 @@ export function SessionWorkbench({
     setQueueActions(current => current.map(item => item.commandId === action.commandId && item.sessionId === action.sessionId
       ? { ...item, connectionGeneration: owner.generation, status: accepted ? 'accepted' : 'rejected', receipt }
       : item));
-    if (accepted) setLocalSubmissions(current => current.map(item => (
+    if (accepted) updateLocalSubmissions(current => current.map(item => (
       item.sessionId === action.sessionId && item.commandId === action.source.commandId
         && item.queueItemId === action.source.queueItemId
         ? { ...item, handledByQueueAction: true }
@@ -1158,7 +1308,7 @@ export function SessionWorkbench({
     )));
     queueActionsInFlight.current.delete(`${action.sessionId}:${action.source.queueItemId}`);
     if (!accepted) notify('操作未完成', productMessage(receipt.publicMessage, receipt.publicCode ?? '请刷新后查看这条输入的状态。'), 'warning');
-  }, [notify, ownsConnection]);
+  }, [notify, ownsConnection, updateLocalSubmissions]);
 
   const actOnQueuedPrompt = async (source: QueuedPrompt, kind: QueuedPromptAction['kind']) => {
     if (source.deliveryMode !== 'new-turn' || (kind === 'send' && (source.sourceKind !== 'command' || source.inputOrigin === 'SCHEDULED_TASK')) || (kind === 'edit' && source.sourceKind !== 'command' && source.inputOrigin !== 'SCHEDULED_TASK')) return;
@@ -1321,32 +1471,33 @@ export function SessionWorkbench({
     content: EditablePromptContent,
     permission: PermissionMode,
     requestPlan: boolean,
-  ): Promise<boolean> => {
+    onAccepted: (followSend: boolean) => void,
+  ): Promise<void> => {
     const active = connectionRef.current;
     if (!active) {
       notify('本地服务未连接', runtimeError, 'warning');
-      return false;
+      return;
     }
     if (active.role !== 'controller') {
       notify('这个会话正在另一个窗口中操作', '选择“在此窗口继续”后即可发送新指令。', 'warning');
-      return false;
+      return;
     }
     const commandId = randomIdentity('command');
     const deliveryMode = 'new-turn' as const;
     try {
       if (requestPlan && projection.isRunning) {
         notify('当前运行结束后才能先规划', '先规划只作用于一条尚未开始的新输入。', 'warning');
-        return false;
+        return;
       }
       if (requestPlan && !projection.planMode) {
         const plan = await active.enterPlan(permission);
-        if (!ownsConnection(active)) return false;
+        if (!ownsConnection(active)) return;
         if (plan.status === 'rejected') {
           notify('无法为本轮启用规划', productMessage(plan.publicMessage, '请稍后重试。'), 'warning');
-          return false;
+          return;
         }
       }
-      setLocalSubmissions((current) => [...current, {
+      updateLocalSubmissions((current) => [...current, {
         sessionId: active.sessionId,
         connectionGeneration: active.generation,
         commandId,
@@ -1354,21 +1505,21 @@ export function SessionWorkbench({
         deliveryMode,
         permission,
         status: 'sending',
+        draft: { accept: owner => onAccepted(owner === active) },
         displayAsMessage: !projection.isRunning && !projection.interaction && projection.queuedCount === 0
-          && !localSubmissions.some(item => item.sessionId === active.sessionId
+          && !current.some(item => item.sessionId === active.sessionId
             && ['sending', 'synchronizing', 'queued', 'unknown'].includes(item.status)),
       }]);
       suggestionCache.invalidate(active.sessionId);
       const receipt = await active.submitPrompt(commandId, content, permission);
-      requirePromptReceipt(commandId, receipt);
-      const accepted = promptWasAccepted(receipt);
+      const accepted = settlePromptReceipt(active.sessionId, commandId, receipt, ownsConnection(active) ? active : undefined);
       // The exact receipt can clear its submitted draft after detach. Only
       // the connection that sent it may publish workbench observations.
-      if (!ownsConnection(active)) return accepted;
+      if (!ownsConnection(active)) return;
       if (accepted) wakeObservation.current?.();
       const titleHost = active.current().hostSessionId;
       if (accepted && titleHost) observeTitle(active.sessionId, titleHost);
-      setLocalSubmissions((current) => current.map((item) => item.commandId === commandId
+      updateLocalSubmissions((current) => current.map((item) => item.commandId === commandId
         ? submissionFromReceipt(item, receipt)
         : item));
       notifyPromptReceipt(
@@ -1377,21 +1528,17 @@ export function SessionWorkbench({
         projection.isRunning ? '会在当前轮完成后自动开始。' : '已送达本地服务。',
       );
       readConsumedInput(active, receipt);
-      return accepted;
     } catch (error) {
-      if (!ownsConnection(active)) return false;
+      if (!ownsConnection(active)) return;
       if (error instanceof RuntimeApiError && (
         error.code === 'HTTP_413'
         || error.code === 'PROTOCOL_FRAME_OUT_OF_BOUNDS'
       )) {
-        setLocalSubmissions((current) => current.map((item) => item.commandId === commandId
-          ? {
-            ...item,
-            status: 'rejected',
-            outcomeCode: error.code,
-            detail: error.message,
-          }
-          : item));
+        updateLocalSubmissions((current) => current.map((item) => {
+          if (item.commandId !== commandId) return item;
+          settleSubmissionDraft(item, false);
+          return { ...item, status: 'rejected', outcomeCode: error.code, detail: error.message };
+        }));
         notify(
           '输入超过上传容量',
           productMessage(
@@ -1400,27 +1547,27 @@ export function SessionWorkbench({
           ),
           'warning',
         );
-        return false;
+        return;
       }
       const recoveredConnection = await recoverConnectionAfterOperation(error, active);
-      if (!recoveredConnection || !ownsConnection(recoveredConnection)) return false;
+      if (!recoveredConnection || !ownsConnection(recoveredConnection)) return;
       try {
         const recovered = await recoveredConnection.queryCommand(commandId);
-        if (!ownsConnection(recoveredConnection)) return false;
+        if (!ownsConnection(recoveredConnection)) return;
         if (recovered) {
-          requirePromptReceipt(commandId, recovered);
-          setLocalSubmissions((current) => current.map((item) => item.commandId === commandId
+          settlePromptReceipt(active.sessionId, commandId, recovered, recoveredConnection);
+          updateLocalSubmissions((current) => current.map((item) => item.commandId === commandId
             ? submissionFromReceipt(item, recovered)
             : item));
           notifyPromptReceipt(recovered, '输入已接受', '正在同步本地服务中的精确队列状态。');
           readConsumedInput(recoveredConnection, recovered);
-          return promptWasAccepted(recovered);
+          return;
         }
       } catch {
-        if (!ownsConnection(recoveredConnection)) return false;
+        if (!ownsConnection(recoveredConnection)) return;
         // The original command identity remains visible as unknown; it is never resent.
       }
-      setLocalSubmissions((current) => current.map((item) => item.commandId === commandId
+      updateLocalSubmissions((current) => current.map((item) => item.commandId === commandId
         ? {
           ...item,
           status: 'unknown',
@@ -1429,7 +1576,6 @@ export function SessionWorkbench({
         }
         : item));
       notify('提交状态未知', productMessage(error instanceof Error ? error.message : undefined, '可重新连接查看，Pulsara 不会自动重发。'), 'warning');
-      return false;
     }
   };
 
@@ -1905,12 +2051,14 @@ export function SessionWorkbench({
   const locateAnnotationSource = useCallback(async (entryId: string, signal: AbortSignal) => {
     const active = connectionRef.current ?? historyRef.current;
     if (!active?.locateAnnotationSource) throw new Error('本地服务未连接。');
+    readingRestore.current?.abort();
     const readSignal = AbortSignal.any([signal, historyReadAbort.current.signal]);
     const next = await active.locateAnnotationSource(entryId, readSignal);
     readSignal.throwIfAborted();
     if (!ownsHistoryReader(active)) throw new Error('会话已经切换。');
+    if (retainedReadingRef.current) keepReading();
     publishProjection(next, active instanceof CanonicalHistoryView ? undefined : active);
-  }, [ownsHistoryReader, publishProjection]);
+  }, [keepReading, ownsHistoryReader, publishProjection]);
 
   const loadHistory = useCallback(async (windowId?: string, direction?: 'older' | 'newer') => {
     const active = connectionRef.current ?? historyRef.current;
@@ -1925,12 +2073,14 @@ export function SessionWorkbench({
   const readLatestHistory = useCallback(async (signal: AbortSignal) => {
     const active = connectionRef.current ?? historyRef.current;
     if (!active?.readLatestHistory) throw new Error('本地服务未连接。');
+    readingRestore.current?.abort();
     const readSignal = AbortSignal.any([historyReadAbort.current.signal, signal]);
     const next = await active.readLatestHistory(readSignal);
     readSignal.throwIfAborted();
     if (!ownsHistoryReader(active)) throw new Error('会话已经切换。');
+    if (retainedReadingRef.current) keepReading();
     publishProjection(next, active instanceof CanonicalHistoryView ? undefined : active);
-  }, [ownsHistoryReader, publishProjection]);
+  }, [keepReading, ownsHistoryReader, publishProjection]);
 
   const readProcessEnd = useCallback(async (entryId: string, signal: AbortSignal) => {
     const active = connectionRef.current ?? historyRef.current;
@@ -2060,16 +2210,21 @@ export function SessionWorkbench({
           workspace={activeWorkspace}
           session={activeSession}
           messages={renderedMessages}
-          history={projection.history}
-          onLoadHistory={loadHistory}
+          history={renderedHistory}
+          readingPositionRef={readingPosition}
+          retainedHistory={reading ? {
+            error: reading.error?.message,
+            retry: reading.error?.retryable && activeReader ? () => { void restoreReading(activeReader); } : undefined,
+          } : undefined}
+          onLoadHistory={reading ? undefined : loadHistory}
           onReadLatestHistory={readLatestHistory}
-          onReadProcessEnd={readProcessEnd}
-          onHydrateEntries={hydrateEntries}
-          onRetainHistory={retainHistory}
-          interruptionNotices={mergedProjection.interruptionNotices}
-          contextCompaction={mergedProjection.contextCompaction}
+          onReadProcessEnd={reading ? undefined : readProcessEnd}
+          onHydrateEntries={reading ? undefined : hydrateEntries}
+          onRetainHistory={reading ? undefined : retainHistory}
+          interruptionNotices={reading ? reading.presentation.interruptionNotices : mergedProjection.interruptionNotices}
+          contextCompaction={reading ? reading.presentation.contextCompaction : mergedProjection.contextCompaction}
           contextCompactionInProgress={mergedProjection.liveControl.root_compaction_in_progress === true}
-          initialContextBase={mergedProjection.initialContextBase}
+          initialContextBase={reading ? reading.presentation.initialContextBase : mergedProjection.initialContextBase}
           onFork={forkConversation}
           todo={projection.todo}
           activePlanMode={projection.planMode}

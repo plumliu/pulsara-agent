@@ -256,6 +256,85 @@ def test_background_turn_reopens_same_host_and_late_transport_cleanup_cannot_unl
     asyncio.run(scenario())
 
 
+def test_abandoned_root_open_releases_both_protocol_attachments_on_the_running_host(
+    tmp_path, monkeypatch, stage2_migrated_postgres_database,
+):
+    async def scenario():
+        model = _SteerModelPort()
+        loop = asyncio.get_running_loop()
+        request_seen, connection_published = loop.create_future(), loop.create_future()
+        resume_response, handler_exited = asyncio.Event(), asyncio.Event()
+        original_handler = LocalHttpServer._connect
+        original_connect = RendererBridge.connect
+
+        async def observe_first_request(surface, request):
+            if request_seen.done():
+                return await original_handler(surface, request)
+            request_seen.set_result(request)
+            try:
+                return await original_handler(surface, request)
+            finally:
+                handler_exited.set()
+
+        async def hold_first_response(bridge, *args, **kwargs):
+            payload = await original_connect(bridge, *args, **kwargs)
+            if not connection_published.done():
+                connection_published.set_result((bridge, bridge._connections[payload['connection_id']]))
+                await resume_response.wait()
+            return payload
+
+        monkeypatch.setattr(LocalHttpServer, '_connect', observe_first_request)
+        monkeypatch.setattr(RendererBridge, 'connect', hold_first_response)
+        async with tab_service(tmp_path, monkeypatch, stage2_migrated_postgres_database, model) as (
+            sessions, host, origin, client, protocol,
+        ):
+            running = asyncio.create_task(host.run_turn(PromptContent.text('Keep working while the window opens.')))
+            opening = asyncio.create_task(connect(client, origin, host.session_id))
+            try:
+                await asyncio.wait_for(model.started.wait(), 5)
+                request = await asyncio.wait_for(request_seen, 5)
+                bridge, old = await asyncio.wait_for(connection_published, 5)
+                attachment_ids = frozenset((old.hello.attachment_id, old.live_hello.attachment_id))
+                assert len(attachment_ids) == 2
+                subscriptions = next(state for state in protocol._connections.values()
+                                     if state.attachment_id == old.live_hello.attachment_id)
+                observer_id = subscriptions.live_observer_id
+                subscriber_id = subscriptions.live_control_subscriber_id
+                assert observer_id in host.live_bus._observers
+                assert subscriber_id in host.live_control._subscribers
+                active_turn_id = host.active_root_turn_id()
+                assert active_turn_id and host.has_controller_attachment(old.hello.attachment_id)
+
+                opening.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await opening
+                await wait_until(lambda: request.transport is None or request.transport.is_closing())
+                resume_response.set()
+                await asyncio.wait_for(handler_exited.wait(), 5)
+                await wait_until(lambda: not any(state.attachment_id in attachment_ids
+                                                for state in protocol._connections.values()))
+                assert old.connection_id not in bridge._connections
+                assert not host.has_controller_attachment(old.hello.attachment_id)
+                assert observer_id not in host.live_bus._observers
+                assert subscriber_id not in host.live_control._subscribers
+                assert sessions.core._sessions[host.host_session_id] is host
+                assert not running.done() and host.active_root_turn_id() == active_turn_id
+
+                replacement = await connect(client, origin, host.session_id)
+                assert replacement['role'] == 'controller'
+                assert replacement['live_control_snapshot']['snapshot']['host_session_id'] == host.host_session_id
+                controller = bridge._connections[replacement['connection_id']].hello.attachment_id
+                assert host.has_controller_attachment(controller)
+            finally:
+                resume_response.set()
+                opening.cancel()
+                await asyncio.gather(opening, return_exceptions=True)
+                model.release.set()
+                await asyncio.wait_for(running, 5)
+
+    asyncio.run(scenario())
+
+
 def test_tab_confirmation_rechecks_new_forms_and_only_revokes_its_controller(
     tmp_path, monkeypatch, stage2_migrated_postgres_database, form_permission,
 ):

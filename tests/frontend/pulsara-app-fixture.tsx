@@ -384,6 +384,13 @@ class FakeConnection implements RuntimeConnection {
     return this.value;
   }
 
+  historyPresentation() {
+    const {history, messages, interruptionNotices, contextCompaction, initialContextBase} = this.value;
+    if (!history?.initialReady) return;
+    return {history, messages: messages.filter(message => !message.viewSource),
+      interruptionNotices, contextCompaction, initialContextBase};
+  }
+
   async snapshot() {
     return this.value;
   }

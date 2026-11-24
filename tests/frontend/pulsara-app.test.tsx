@@ -3230,7 +3230,7 @@ describe('PulsaraApp', () => {
     const second = {queueItemId:'queue-page-2',sourceKind:'command' as const,commandId:'command-page-2',
       sequence: '2',status:'pending' as const,deliveryMode:'new-turn' as const,content:textPrompt('second page')};
     adapter.connectionRole = 'observer';
-    adapter.connectionValue = {...projection(''),messages:[],isRunning:true,queuedCount:2,queuedPrompts:[first]};
+    adapter.connectionValue = {...projection(''),messages:[],isRunning:true,queuedCount:2,queuedPrompts:[first],rootQueueReadCut:{eventSequence:'1'}};
     const connect = adapter.connect.bind(adapter);
     vi.spyOn(adapter, 'connect').mockImplementation(async (...args) => {
       const reader = await connect(...args);
@@ -3248,9 +3248,12 @@ describe('PulsaraApp', () => {
     await act(async () => active.emit({...active.current(),liveRevision:active.current().liveRevision + 1,
       queuedPrompts:[{...first}]}));
     expect(active.readQueuePage).toHaveBeenCalledTimes(reads);
+    await act(async () => active.emit({...active.current(),eventSequence:8,control:{...active.current().control},
+      queuedPrompts:[{...first}]}));
+    expect(active.readQueuePage).toHaveBeenCalledTimes(reads);
     active.readQueuePage.mockImplementation(async () => ({items:[first],nextCursor:null}));
     active.readQueuePage.mockRejectedValueOnce(new Error('暂时无法读取'));
-    await act(async () => active.emit({...active.current(),eventSequence:9}));
+    await act(async () => active.emit({...active.current(),eventSequence:9,rootQueueReadCut:{eventSequence:'9'}}));
     expect(screen.getByText('second page')).toBeTruthy();
     await act(async () => active.emit({...active.current(),queuedPrompts:[{...first}]}));
     await waitFor(() => expect(active.readQueueItem).toHaveBeenCalledWith('queue-page-2',expect.any(AbortSignal)));
@@ -4255,6 +4258,30 @@ it('replaces commands with session search and opens a result outside the loaded 
   expect(await screen.findByRole('dialog', { name: '搜索会话' })).toBeTruthy();
   fireEvent.keyDown(screen.getByLabelText('搜索关键词'), { key: 'Escape' });
   expect(screen.queryByRole('dialog', { name: '搜索会话' })).toBeNull();
+});
+
+it('refreshes mutable Agent queue rows from a searched child opened in the main workbench', async () => {
+  const adapter = new FakeAdapter();
+  const child = {...initialSession, id: deriveIdentity('session', 'queue-search', 'child'), title: '搜索找到的子 Agent'};
+  const queued = {
+    queueItemId: deriveIdentity('queue', 'queue-search', 'instruction'), sourceKind: 'agent' as const, inputOrigin: 'AGENT_INSTRUCTION',
+    sequence: '1', status: 'pending' as const, deliveryMode: 'new-turn' as const, content: textPrompt('依赖等待中'),
+  };
+  adapter.searchSessions.mockResolvedValue({items: [{session: child, matchKind: 'recent', snippet: ''}], nextCursor: null});
+  adapter.readSession.mockImplementation(async id => id === child.id ? child : initialSession);
+  adapter.connectionValues.set(child.id, {...projection(''), messages: [], queuedCount: 1, queuedPrompts: [queued]});
+  renderWorkbench(<PulsaraApp adapter={adapter}/>);
+  await screen.findByLabelText(`${initialSession.title} 更多操作`);
+  fireEvent.click(screen.getByRole('button', {name: /搜索会话/}));
+  fireEvent.click(await screen.findByRole('button', {name: new RegExp(child.title)}));
+  await screen.findByText('依赖等待中');
+  const reader = adapter.lastConnection!;
+  expect(reader.sessionId).toBe(child.id);
+  const before = reader.readQueuePage.mock.calls.length;
+  reader.readQueuePage.mockResolvedValue({items: [{...queued, content: textPrompt('依赖已就绪')}], nextCursor: null});
+  await act(async () => reader.emit({...reader.current(), eventSequence: 2, control: {...reader.current().control}}));
+  await screen.findByText('依赖已就绪');
+  expect(reader.readQueuePage).toHaveBeenCalledTimes(before + 1);
 });
 
 describe('explicit runtime reopen owner', () => {

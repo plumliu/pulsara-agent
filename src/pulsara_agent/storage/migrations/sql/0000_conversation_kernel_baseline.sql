@@ -2155,10 +2155,6 @@ AFTER INSERT OR UPDATE ON pulsara_v3.plan_interactions
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION pulsara_v3.enforce_conversation_kernel_invariants();
 
-CREATE INDEX idx_pulsara_v3_entries_session_scope_sequence
-    ON pulsara_v3.transcript_entries (session_id, entry_sequence);
-CREATE INDEX idx_pulsara_v3_events_session_sequence
-    ON pulsara_v3.agent_events (session_id, event_sequence);
 CREATE INDEX idx_pulsara_v3_queue_pending
     ON pulsara_v3.prompt_queue_items (session_id, queue_sequence, id) WHERE status = 'PENDING';
 REVOKE ALL ON ALL TABLES IN SCHEMA pulsara_v3 FROM PUBLIC;

@@ -1,5 +1,5 @@
 {
-  "observed_catalog_fingerprint": "sha256:5a772c430b5eb4409160839d8c6ba3b53264b969c1f6ca3f96304e12a0aef9da",
+  "observed_catalog_fingerprint": "sha256:dacf2bc33ccbb3d5e4e6ff04847bb793771a1715a3abdd81c3eeba2c3d57a6b0",
   "required_extensions": [
     {
       "extension_name": "vector",

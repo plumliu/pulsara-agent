@@ -1,12 +1,13 @@
 from __future__ import annotations
-from pulsara_agent.identity import derive_id
+from pulsara_agent.identity import derive_id, random_id
 
 import asyncio
 import base64
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp import ClientSession, DummyCookieJar
@@ -23,6 +24,7 @@ from pulsara_agent.desktop_app.renderer_bridge import (
 )
 from pulsara_agent.desktop_app.protocol_client import (
     _ATTACHED_FIELDS,
+    BrowserRuntimeConnection,
     ProtocolBridgeError,
     TerminalProtocolClient,
 )
@@ -159,6 +161,309 @@ def test_browser_connections_share_one_controller_without_reconnect_ping_pong(
     monkeypatch,
 ) -> None:
     asyncio.run(_exercise_browser_connection_roles(monkeypatch))
+
+
+@pytest.fixture
+def opening_bridge(monkeypatch):
+    bridge = RendererBridge(sessions=_Sessions(), protocol_server=object())
+
+    async def open_connection(*, server, initial_reading_page, **options):
+        return BrowserRuntimeConnection(
+            **options, connection_id=random_id('transport'),
+            controller=SimpleNamespace(is_open=True, aclose=AsyncMock()),
+            observer=SimpleNamespace(is_open=True, aclose=AsyncMock()),
+            hello=wire.HelloAccepted(), live_hello=wire.HelloAccepted(),
+            initial_snapshot=wire.ServerFrame(snapshot=wire.SnapshotResponse()),
+            initial_live_control=wire.ServerFrame(live_control_snapshot=wire.LiveControlSnapshotResponse()),
+        )
+
+    monkeypatch.setattr(BrowserRuntimeConnection, 'open', open_connection)
+    return bridge
+
+
+@pytest.mark.parametrize('role', ['controller', 'observer'])
+def test_cancel_at_root_gate_exit_settles_the_exact_connection(opening_bridge, monkeypatch, role):
+    async def scenario():
+        bridge = opening_bridge
+        session_id = random_id('session')
+        connections_before = {}
+        if role == 'observer':
+            await bridge.connect(session_id, browser_instance_id=random_id('transport'))
+            connections_before = bridge._connections.copy()
+        controllers_before = bridge._controller_by_session.copy()
+        instances_before = bridge._browser_instance_by_connection.copy()
+
+        registry_held, release_registry = asyncio.Event(), asyncio.Event()
+        closing, release_close = asyncio.Event(), asyncio.Event()
+        preview = Mock()
+        pending_preview = random_id('request')
+        project = bridge._connection_payload
+        candidate = None
+        blocker = None
+
+        async def hold_registry():
+            async with bridge._lock:
+                registry_held.set()
+                await release_registry.wait()
+
+        async def hold_observer_close():
+            closing.set()
+            await release_close.wait()
+
+        def project_with_barrier(connection):
+            nonlocal candidate, blocker
+            candidate = connection
+            connection.observer.aclose.side_effect = hold_observer_close
+            bridge.file_previews.slots[connection.connection_id] = {'preview': preview}
+            bridge.file_previews.pending[pending_preview] = connection.connection_id
+            # Queue a holder before _session_gate starts its refcount cleanup.
+            blocker = asyncio.create_task(hold_registry())
+            return project(connection)
+
+        monkeypatch.setattr(bridge, '_connection_payload', project_with_barrier)
+        attempt = asyncio.create_task(bridge.connect(session_id, browser_instance_id=random_id('transport')))
+        try:
+            async with asyncio.timeout(5):
+                await registry_held.wait()
+                assert candidate.role == role
+                assert bridge._connections[candidate.connection_id] is candidate
+                attempt.cancel('original cancellation')
+                await asyncio.sleep(0)
+                attempt.cancel('repeated gate cancellation')
+                await asyncio.sleep(0)
+                release_registry.set()
+                await closing.wait()
+                attempt.cancel('repeated cancellation')
+                await asyncio.sleep(0)
+                assert not attempt.done()
+                assert bridge._connections == connections_before
+                assert bridge._controller_by_session == controllers_before
+                assert bridge._browser_instance_by_connection == instances_before
+                assert not bridge.file_previews.slots and not bridge.file_previews.pending
+                assert not bridge._session_gate_users and not bridge._session_locks
+                preview.close.assert_called_once_with()
+                release_close.set()
+                with pytest.raises(asyncio.CancelledError, match='original cancellation'):
+                    await attempt
+                candidate.controller.aclose.assert_awaited_once_with()
+                candidate.observer.aclose.assert_awaited_once_with()
+        finally:
+            release_registry.set()
+            release_close.set()
+            await asyncio.gather(attempt, *([blocker] if blocker else []), return_exceptions=True)
+            await bridge.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_root_open_failure_before_publication_closes_only_the_unpublished_candidate(opening_bridge, monkeypatch):
+    async def scenario():
+        bridge = opening_bridge
+        open_connection = BrowserRuntimeConnection.open
+        candidate = None
+
+        async def open_while_bridge_drains(**options):
+            nonlocal candidate
+            candidate = await open_connection(**options)
+            await bridge.aclose()
+            return candidate
+
+        monkeypatch.setattr(BrowserRuntimeConnection, 'open', open_while_bridge_drains)
+        with pytest.raises(RuntimeError, match='Desktop application is draining'):
+            await bridge.connect(random_id('session'), browser_instance_id=random_id('transport'))
+        candidate.controller.aclose.assert_awaited_once_with()
+        candidate.observer.aclose.assert_awaited_once_with()
+        assert not bridge._connections and not bridge._controller_by_session
+        assert not bridge._session_gate_users and not bridge._session_locks
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('takeover', [False, True])
+def test_root_response_failure_releases_only_that_connection(opening_bridge, monkeypatch, takeover):
+    async def scenario():
+        bridge = opening_bridge
+        session_id = random_id('session')
+        project = bridge._connection_payload
+        disconnect = bridge.disconnect
+        cleanup_started, release_cleanup = asyncio.Event(), asyncio.Event()
+        failure = RuntimeError('response construction failed')
+        failed_connection = None
+
+        def fail_first_response(connection):
+            nonlocal failed_connection
+            if failed_connection is None:
+                failed_connection = connection
+                raise failure
+            return project(connection)
+
+        async def delay_disconnect(connection_id):
+            assert connection_id == failed_connection.connection_id
+            cleanup_started.set()
+            await release_cleanup.wait()
+            await disconnect(connection_id)
+
+        monkeypatch.setattr(bridge, '_connection_payload', fail_first_response)
+        monkeypatch.setattr(bridge, 'disconnect', delay_disconnect)
+        attempt = asyncio.create_task(bridge.connect(session_id, browser_instance_id=random_id('transport')))
+        try:
+            async with asyncio.timeout(5):
+                await cleanup_started.wait()
+                if takeover:
+                    replacement = await bridge.connect(session_id, browser_instance_id=random_id('transport'), takeover=True)
+                    assert replacement['role'] == 'controller'
+                release_cleanup.set()
+                with pytest.raises(RuntimeError) as caught:
+                    await attempt
+                assert caught.value is failure
+                failed_connection.controller.aclose.assert_awaited_once_with()
+                failed_connection.observer.aclose.assert_awaited_once_with()
+                assert failed_connection.connection_id not in bridge._connections
+                assert failed_connection.connection_id not in bridge._browser_instance_by_connection
+                if takeover:
+                    assert bridge._controller_by_session[session_id] == replacement['connection_id']
+                    assert bridge._connections[replacement['connection_id']].is_open
+                else:
+                    assert not bridge._controller_by_session
+        finally:
+            release_cleanup.set()
+            await asyncio.gather(attempt, return_exceptions=True)
+            await bridge.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('transport_state', ['missing', 'closing', 'open', 'invalid_response'])
+@pytest.mark.parametrize('history_only', [False, True])
+def test_root_http_connect_settles_when_its_response_cannot_be_built(
+    opening_bridge, monkeypatch, transport_state, history_only,
+):
+    async def scenario():
+        surface = object.__new__(LocalHttpServer)
+        surface.bridge = opening_bridge
+        browser_id, session_id = random_id('transport'), random_id('session')
+        surface._json_body = AsyncMock(return_value={'browser_instance_id': browser_id})
+        if history_only:
+            opening_bridge.sessions.runtime_closing = AsyncMock(return_value=True)
+            opening_bridge.sessions.lazy_close_failed = Mock(return_value=False)
+            opening_bridge.sessions.workspace_availability = AsyncMock(return_value={'outcome': 'AVAILABLE'})
+            opening_bridge.sessions.history_snapshot = AsyncMock(return_value=wire.ServerFrame())
+        transport = None if transport_state == 'missing' else SimpleNamespace(
+            is_closing=lambda: transport_state == 'closing',
+        )
+        request = SimpleNamespace(transport=transport, match_info={'session_id': session_id})
+        abandoned = AsyncMock(wraps=opening_bridge.disconnect_abandoned)
+        monkeypatch.setattr(opening_bridge, 'disconnect_abandoned', abandoned)
+        if transport_state == 'invalid_response':
+            def invalid_response(*_args, **_kwargs):
+                raise TypeError('serialization failed')
+
+            monkeypatch.setattr('pulsara_agent.desktop_app.http_server.web.json_response', invalid_response)
+
+        try:
+            if transport_state == 'open':
+                response = await surface._connect(request)
+                assert response.status == 201
+                result = json.loads(response.body)
+                assert result['session_id'] == session_id
+                if history_only:
+                    assert result['view'] == 'history'
+                    assert not opening_bridge._connections
+                else:
+                    assert result['role'] == 'controller'
+                    assert list(opening_bridge._connections) == [result['connection_id']]
+            else:
+                error_type = TypeError if transport_state == 'invalid_response' else asyncio.CancelledError
+                with pytest.raises(error_type):
+                    await surface._connect(request)
+                assert not opening_bridge._connections
+                assert not opening_bridge._controller_by_session
+                assert not opening_bridge._browser_instance_by_connection
+            assert abandoned.await_count == int(transport_state != 'open' and not history_only)
+        finally:
+            await opening_bridge.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_session_gate_reclaims_locks_after_repeated_open_and_disconnect(opening_bridge, monkeypatch):
+    async def scenario():
+        bridge = opening_bridge
+        monkeypatch.setattr(BrowserRuntimeConnection, 'open', _RuntimeConnection.open)
+        # Lightweight attachments keep this a gate and connection registry test.
+        monkeypatch.setattr(bridge, '_connection_payload', lambda connection: {'connection_id': connection.connection_id})
+        browser_id, reopened_session = random_id('transport'), random_id('session')
+        sessions = [random_id('session') for _ in range(4096)] + [reopened_session] * 256
+        for session_id in sessions:
+            payload = await bridge.connect(session_id, browser_instance_id=browser_id)
+            assert session_id not in bridge._session_locks
+            await bridge.disconnect(payload['connection_id'])
+        assert not bridge._session_gate_users and not bridge._session_locks
+        assert not bridge._connections and not bridge._controller_by_session
+
+    asyncio.run(scenario())
+
+
+def test_session_gate_serializes_waiters_and_reuses_the_lock_until_last_user_exits(opening_bridge):
+    async def scenario():
+        bridge = opening_bridge
+        session_id = random_id('session')
+        roles = ['first', 'cancelled', 'second', 'late']
+        entered = {role: asyncio.Event() for role in roles}
+        release = {role: asyncio.Event() for role in roles}
+        inside = set()
+        locks_seen = []
+
+        async def enter(role):
+            async with bridge._session_gate(session_id):
+                assert not inside
+                inside.add(role)
+                locks_seen.append(bridge._session_locks[session_id])
+                entered[role].set()
+                try:
+                    await release[role].wait()
+                finally:
+                    inside.remove(role)
+
+        tasks = []
+        try:
+            async with asyncio.timeout(5):
+                first = asyncio.create_task(enter('first'))
+                tasks.append(first)
+                await entered['first'].wait()
+                cancelled, second = [asyncio.create_task(enter(role)) for role in ('cancelled', 'second')]
+                tasks.extend((cancelled, second))
+                await asyncio.sleep(0)
+                assert bridge._session_gate_users[session_id] == 3
+                cancelled.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await cancelled
+                assert bridge._session_gate_users[session_id] == 2
+                assert not entered['second'].is_set()
+                release['first'].set()
+                await first
+                await entered['second'].wait()
+
+                # Admit a new user before the second user's refcount cleanup.
+                async with bridge._lock:
+                    late = asyncio.create_task(enter('late'))
+                    tasks.append(late)
+                    await asyncio.sleep(0)
+                    release['second'].set()
+                    await asyncio.sleep(0)
+                await entered['late'].wait()
+                await second
+                assert locks_seen == [locks_seen[0]] * 3
+                assert bridge._session_gate_users[session_id] == 1
+                release['late'].set()
+                await late
+                assert not bridge._session_gate_users and not bridge._session_locks
+        finally:
+            for event in release.values():
+                event.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("removed_during_attachment", [False, True])

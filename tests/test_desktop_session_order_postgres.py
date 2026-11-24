@@ -11,6 +11,7 @@ import pytest
 from pulsara_agent.conversation_kernel.host import (
     _list_resumable_session_rows_across_workspaces,
 )
+from pulsara_agent.conversation_kernel.contracts import SessionLifecycle
 from pulsara_agent.conversation_kernel.repository import ConversationKernelRepository
 from pulsara_agent.workspace_identity import HostWorkspaceInput, resolve_workspace
 from tests.support.postgres import verified_postgres_provider
@@ -76,7 +77,7 @@ def test_session_catalog_order_ignores_writer_lease_maintenance(
     rows = _list_resumable_session_rows_across_workspaces(
         repository,
         memory_domain_id,
-        False,
+        SessionLifecycle.OPEN,
         monotonic() + 30,
     )
 

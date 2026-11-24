@@ -325,6 +325,8 @@ export interface ProviderRetryObservation {
 }
 export type ProviderRetry = ProviderRetryObservation & { observedAt: number };
 
+const rootQueueOccurrences = new Set(['PROMPT_QUEUED', 'PROMPT_CONSUMED', 'PROMPT_CANCELLED', 'PROMPT_REJECTED']);
+
 export interface RuntimeProjection {
   /** Canonical session turn order within loaded windows; absence does not establish adjacency. */
   canonicalTurnIds?: readonly string[];
@@ -339,6 +341,8 @@ export interface RuntimeProjection {
   providerRetry?: ProviderRetry | null;
   isRunning: boolean;
   pendingSteerPage?: { targetTurnId: string; totalCount: number; nextCursor: string | null };
+  /** For a canonically proven ROOT reader, stable across unrelated observations. */
+  rootQueueReadCut?: Readonly<{ eventSequence: string }>;
   queuedCount: number;
   queuedPrompts: QueuedPrompt[];
   promptTransitions: LocalPromptSubmission[];
@@ -359,6 +363,9 @@ export interface RuntimeProjection {
   liveControlRevision: number;
   interaction?: RuntimeInteractionSummary;
 }
+
+export type HistoryPresentation = Pick<RuntimeProjection,
+  'messages' | 'interruptionNotices' | 'contextCompaction' | 'initialContextBase'> & {history: BrowserHistoryState};
 
 interface QueuedPromptBase {
   queueItemId: string;
@@ -786,7 +793,8 @@ export interface RuntimeConnection {
   readLatestHistory?: (signal?: AbortSignal) => Promise<RuntimeProjection>;
   readProcessEnd?: (entryId: string, signal: AbortSignal) => Promise<RuntimeProjection>;
   retainHistory?: (interest: HistoryResidence) => RuntimeProjection | undefined;
-  locateEntry?: (entryId: string, signal: AbortSignal) => Promise<RuntimeProjection>;
+  historyPresentation(): HistoryPresentation | undefined;
+  locateEntry?: (entryId: string, signal: AbortSignal, includeReasoning?: boolean) => Promise<RuntimeProjection>;
   subscribe?: (listener: () => void) => () => void;
   readQueuePage(cursor?: string, signal?: AbortSignal, lane?: QueueLane): Promise<{items: QueuedPrompt[]; nextCursor: string | null}>;
   readQueueStatus(queueItemId: string, signal?: AbortSignal): Promise<QueueItemStatus | null>;
@@ -2666,14 +2674,14 @@ abstract class CanonicalHistoryReader {
     try { await operation; } finally { if (page.read === operation) page.read = undefined; }
     return this.project();
   }
-  locateEntry(entryId: string, signal: AbortSignal): Promise<RuntimeProjection> {
-    return this.navigateToEntry(entryId, signal, false);
+  locateEntry(entryId: string, signal: AbortSignal, includeReasoning = false): Promise<RuntimeProjection> {
+    return this.navigateToEntry(entryId, signal, false, includeReasoning);
   }
-  private async navigateToEntry(entryId: string, signal: AbortSignal, annotation: boolean): Promise<RuntimeProjection> {
+  private async navigateToEntry(entryId: string, signal: AbortSignal, annotation: boolean, includeReasoning = false): Promise<RuntimeProjection> {
     const navigation = {}; this.navigation = navigation;
     this.locatingEntries.add(entryId);
     try {
-      await this.readLocatedEntry(entryId, signal);
+      await this.readLocatedEntry(entryId, signal, includeReasoning);
       const entry = this.entries.get(entryId);
       if (annotation && (!entry || !['ASSISTANT_MESSAGE', 'ASSISTANT_TOOL_REQUEST'].includes(entry.entry_kind))) throw new RuntimeApiError('ANNOTATION_SOURCE_MISSING', '当前会话中找不到来源回复。', false);
       if (this.entryContentState(entryId) !== 'ready') throw new RuntimeApiError('HISTORY_CONTENT_UNAVAILABLE', this.contentErrors.get(entryId) ?? '来源正文暂时无法读取，请重试。', true);
@@ -2687,13 +2695,14 @@ abstract class CanonicalHistoryReader {
     }
     finally { this.locatingEntries.delete(entryId); }
   }
-  private async readLocatedEntry(entryId: string, signal: AbortSignal): Promise<RuntimeProjection> {
+  private async readLocatedEntry(entryId: string, signal: AbortSignal, needsReasoning = false): Promise<RuntimeProjection> {
     signal.throwIfAborted();
     if (!this.entries.has(entryId)) {
       const window = await this.historyPost<BrowserWindow>('window', {anchor_entry_id: entryId, maximum_entries: 128, maximum_serialized_bytes: 2 << 20}, signal);
       signal.throwIfAborted();
       if (this.readerClosed) throw new RuntimeApiError('HISTORY_CLOSED', '会话已切换。', false);
-      if (window.session_id !== this.sessionId || !window.entries.some(entry => entry.entry_id === entryId)) throw new RuntimeApiError('HISTORY_ANCHOR_MISSING', '找不到来源记录。', false);
+      if (window.session_id !== this.sessionId) throw new RuntimeApiError('READER_IDENTITY_INVALID', '会话记录与请求的会话不一致。', false);
+      if (!window.entries.some(entry => entry.entry_id === entryId)) throw new RuntimeApiError('HISTORY_ANCHOR_MISSING', '找不到来源记录。', false);
       this.mergeEntries(window.entries);
       this.installPage(window.entries, window, window.older_cursor, window.newer_cursor);
     }
@@ -2723,7 +2732,7 @@ abstract class CanonicalHistoryReader {
       throw new RuntimeApiError('HISTORY_CONTEXT_UNAVAILABLE', '来源区域的展示上下文暂时无法读取，请重试。', true);
     }
     const hostEntry = this.entries.get(host?.id ?? entryId);
-    const includeReasoning = !(hostEntry?.root_final || hostEntry?.fork_eligible) || host?.id !== entryId;
+    const includeReasoning = needsReasoning || !(hostEntry?.root_final || hostEntry?.fork_eligible) || host?.id !== entryId;
     await this.hydrateEntries(sourceIds, signal, includeReasoning);
     for (const id of sourceIds) if (this.entryContentState(id) !== 'ready' || (includeReasoning && this.entryContentState(id, true) !== 'ready')) {
       throw new RuntimeApiError('HISTORY_CONTENT_UNAVAILABLE', this.contentErrors.get(`${id}:reasoning`) ?? '来源正文暂时无法读取，请重试。', true);
@@ -2781,6 +2790,20 @@ abstract class CanonicalHistoryReader {
     }
     for (const item of history.compactions) item.displayAfterEntryId = host(item.displayAfterEntryId);
     return {messages, history, interruptionNotices: this.projectInterruptionNotices(history.windows, hosts)};
+  }
+  historyPresentation(): HistoryPresentation | undefined {
+    const history = this.historyState();
+    if (!history.initialReady) return;
+    const ids = this.readingIds();
+    const entries = [...ids].map(id => this.entries.get(id)!)
+      .sort((a, b) => compareSequence(a.entry_sequence, b.entry_sequence));
+    const messages = projectEntries(entries, new Set(), this.windowJoinPredicate());
+    this.decorateHistory(messages, history.windows);
+    return {
+      ...this.projectReading(history, messages),
+      contextCompaction: projectContextCompaction(this.control),
+      initialContextBase: this.control.initial_context_base,
+    };
   }
   protected windowJoinPredicate(): (a: string, b: string) => boolean {
     const membership = new Map<string, number>();
@@ -3336,6 +3359,7 @@ class LocalRuntimeConnection extends CanonicalHistoryReader implements RuntimeCo
 
   private observationOwner: Promise<unknown> = Promise.resolve();
   private observationInstalled = false;
+  private rootQueueReadCut?: RuntimeProjection['rootQueueReadCut'];
   private ordered<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.observationOwner.then(operation);
     this.observationOwner = next.catch(() => undefined);
@@ -3445,6 +3469,17 @@ class LocalRuntimeConnection extends CanonicalHistoryReader implements RuntimeCo
     this.eventSequenceCursor = decimal(observation.through_event_sequence ?? this.eventSequenceCursor);
     this.eventSequence = numeric(this.eventSequenceCursor);
     const appended = (observation.committed ?? []).flatMap(item => item.projection_kind === 'IMMUTABLE_ENTRY' && item.entry ? [item.entry] : []);
+    // Main workbenches can also be opened on a subagent through session search.
+    if (this.rootQueueReadCut || appended.some(entry => entry.scope_kind === 'ROOT')) {
+      // A current_control projection can lead the suffix we actually applied.
+      const queueOccurrence = observation.committed?.findLast(item =>
+        item.event_sequence !== undefined && rootQueueOccurrences.has(item.event_type ?? ''));
+      if (queueOccurrence?.event_sequence !== undefined) {
+        this.rootQueueReadCut = {eventSequence: decimal(queueOccurrence.event_sequence)};
+      } else if (!this.rootQueueReadCut || liveRingGap) {
+        this.rootQueueReadCut = {eventSequence: this.eventSequenceCursor};
+      }
+    }
     if (appended.length) this.installPage(appended, undefined, undefined, undefined, true);
     const boundaryOccurrences = (observation.committed ?? []).filter(item => ['COMPACTION_ADOPTED', 'TURN_INTERRUPTED'].includes(item.event_type ?? '') && item.event_id);
     for (const occurrence of boundaryOccurrences) if (compareSequence(occurrence.event_sequence ?? this.eventSequenceCursor, this.presentationBoundaryEventSequence) > 0) this.presentationBoundaryEventSequence = decimal(occurrence.event_sequence ?? this.eventSequenceCursor);
@@ -4034,6 +4069,9 @@ class LocalRuntimeConnection extends CanonicalHistoryReader implements RuntimeCo
     this.presentationEpoch.abort();
     this.presentationEpoch = new AbortController();
     this.presentationWatermark = decimal(snapshot.event_sequence_cut ?? 0);
+    if (this.rootQueueReadCut || snapshot.entries?.some(entry => entry.scope_kind === 'ROOT')) {
+      this.rootQueueReadCut = {eventSequence: this.presentationWatermark};
+    }
     this.rememberQueueContent(this.control);
     this.installTail(snapshot);
     if (compareSequence(snapshot.event_sequence_cut ?? 0, this.controlReadSequence) >= 0) {
@@ -4518,6 +4556,7 @@ class LocalRuntimeConnection extends CanonicalHistoryReader implements RuntimeCo
       initialContextBase: this.control.initial_context_base,
       isRunning: !manualCommandId && (Boolean(this.liveControl.active_root_turn_id) || Boolean(activeTurn) || hasActiveDraft),
       pendingSteerPage: projectPendingSteerPage(this.control),
+      rootQueueReadCut: this.rootQueueReadCut,
       queuedCount: numeric(this.control.prompt_queue_total_count),
       queuedPrompts: projectQueuedPrompts(this.control).filter(item => !(item.sourceKind === 'command' && ['consumed', 'cancelled', 'rejected'].includes(this.promptTransitions.get(item.commandId)?.status ?? '')) && !canonical.some(entry => entry.input_source?.queue_item_id === item.queueItemId)),
       promptTransitions: this.projectPromptTransitions(),

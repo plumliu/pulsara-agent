@@ -11,6 +11,7 @@ import psycopg
 import pytest
 
 from pulsara_agent.conversation_kernel._repository.deletion import SessionDeletionBusy
+from pulsara_agent.conversation_kernel.contracts import SessionLifecycle
 from pulsara_agent.conversation_kernel.host import (
     KernelHostSession,
     _list_resumable_session_rows_across_workspaces,
@@ -38,6 +39,14 @@ def archive(repo, lease, **kwargs):
     )
 
 
+def archive_idle(repo, session_id, *, local_ids=()):
+    [summary] = _list_resumable_session_rows_across_workspaces(
+        repo, "u_local", SessionLifecycle.OPEN, monotonic() + 30,
+        session_id=session_id, local_session_ids=local_ids,
+    )
+    return summary["archive_idle"]
+
+
 def test_archive_restore_is_explicit_idempotent_and_keeps_history(repo):
     lease = new_session(repo)
     turn(repo, lease.guard, "keep this conversation")
@@ -53,7 +62,7 @@ def test_archive_restore_is_explicit_idempotent_and_keeps_history(repo):
     summary = next(
         r
         for r in _list_resumable_session_rows_across_workspaces(
-            repo, "u_local", True, monotonic() + 30
+            repo, "u_local", SessionLifecycle.ARCHIVED, monotonic() + 30
         )
         if r["id"] == sid
     )
@@ -66,7 +75,7 @@ def test_archive_restore_is_explicit_idempotent_and_keeps_history(repo):
     assert not any(
         r["id"] == sid
         for r in _list_resumable_session_rows_across_workspaces(
-            repo, "u_local", False, monotonic() + 30
+            repo, "u_local", SessionLifecycle.OPEN, monotonic() + 30
         )
     )
     assert (
@@ -116,6 +125,8 @@ def test_archive_restore_is_explicit_idempotent_and_keeps_history(repo):
 @pytest.mark.parametrize("work", ["turn", "queue"])
 def test_canonical_unfinished_work_rejects_archive_without_changes(repo, work):
     lease = new_session(repo)
+    sid = lease.guard.session_id
+    assert archive_idle(repo, sid, local_ids=(sid,))
     if work == "turn":
         turn(repo, lease.guard, "busy", finish=False)
     else:
@@ -132,6 +143,7 @@ def test_canonical_unfinished_work_rejects_archive_without_changes(repo, work):
             queue_item_id=identity("queue"),
             text=b"waiting",
         )
+    assert not archive_idle(repo, sid, local_ids=(sid,))
     with pytest.raises(SessionDeletionBusy, match="unfinished"):
         archive(repo, lease)
     assert (
@@ -187,13 +199,7 @@ def test_terminal_turn_can_archive_with_unresolved_native_and_cell_calls(repo, r
         current_tool_invocation.reset(token)
     sid = lease.guard.session_id
 
-    def eligible():
-        return sid in repo.idle_session_ids(
-            memory_domain_id="u_local", local_session_ids=(sid,),
-            deadline_monotonic=monotonic() + 30,
-        )
-
-    assert not eligible()
+    assert not archive_idle(repo, sid, local_ids=(sid,))
     with pytest.raises(SessionDeletionBusy, match="unfinished"):
         archive(repo, lease)
     repo.interrupt_turn(
@@ -204,7 +210,7 @@ def test_terminal_turn_can_archive_with_unresolved_native_and_cell_calls(repo, r
     transcript = rows(repo, "SELECT * FROM pulsara_v3.transcript_entries WHERE session_id=%s ORDER BY entry_sequence", (sid,))
     assert len(attempts) == 2
     assert rows(repo, "SELECT id FROM pulsara_v3.tool_results WHERE session_id=%s", (sid,)) == []
-    assert eligible()
+    assert archive_idle(repo, sid, local_ids=(sid,))
     assert archive(repo, lease, check_only=True) == "OPEN"
     assert archive(repo, lease) == "ARCHIVED"
     assert rows(repo, "SELECT * FROM pulsara_v3.tool_execution_attempts WHERE session_id=%s ORDER BY id", (sid,)) == attempts
@@ -232,21 +238,13 @@ def test_cold_archive_checks_domain_live_lease_and_exact_writer(
                 )
             ),
         )
-    assert sid not in repo.idle_session_ids(
-        memory_domain_id="u_local",
-        local_session_ids=(),
-        deadline_monotonic=monotonic() + 30,
-    )
+    assert not archive_idle(repo, sid)
     with psycopg.connect(stage2_migrated_postgres_database.admin_dsn) as c:
         c.execute(
             "UPDATE pulsara_v3.sessions SET writer_lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=%s",
             (sid,),
         )
-    assert sid in repo.idle_session_ids(
-        memory_domain_id="u_local",
-        local_session_ids=(),
-        deadline_monotonic=monotonic() + 30,
-    )
+    assert archive_idle(repo, sid)
     assert repo.archive_session(memory_domain_id="u_local", **params) == "ARCHIVED"
 
 

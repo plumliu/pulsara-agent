@@ -32,32 +32,19 @@ NOT EXISTS (
 """
 
 
-class _SessionArchiveOperations:
-    def idle_session_ids(
-        self,
-        *,
-        memory_domain_id: str,
-        local_session_ids: tuple[str, ...],
-        deadline_monotonic: float,
-    ) -> frozenset[str]:
-        with self._provider.connection(
-            lane=PostgresConnectionLane.INSPECTOR, deadline_monotonic=deadline_monotonic
-        ) as connection:
-            return frozenset(
-                r[0]
-                for r in connection.execute(
-                    f"SELECT s.id FROM pulsara_v3.sessions s WHERE s.memory_domain_id=%s "
-                    f"AND s.lifecycle='OPEN' AND {IDLE_SESSION_SQL} "
-                    "AND (s.id=ANY(%s) OR s.writer_lease_owner_id IS NULL "
-                    "OR s.writer_lease_expires_at <= clock_timestamp()) "
-                    "AND NOT EXISTS (SELECT 1 FROM pulsara_v3.sessions child "
-                    "WHERE child.root_session_id=s.id AND child.writer_lease_owner_id IS NOT NULL "
-                    "AND child.writer_lease_expires_at > clock_timestamp() "
-                    "AND NOT (child.id=ANY(%s)))",
-                    (memory_domain_id, list(local_session_ids), list(local_session_ids)),
-                ).fetchall()
-            )
+ARCHIVE_IDLE_HINT_SQL = f"""
+    {IDLE_SESSION_SQL}
+    AND (s.id=ANY(%s) OR s.writer_lease_owner_id IS NULL
+         OR s.writer_lease_expires_at <= clock_timestamp())
+    AND NOT EXISTS (
+        SELECT 1 FROM pulsara_v3.sessions child
+        WHERE child.root_session_id=s.id AND child.writer_lease_owner_id IS NOT NULL
+          AND child.writer_lease_expires_at > clock_timestamp() AND NOT (child.id=ANY(%s))
+    )
+"""
 
+
+class _SessionArchiveOperations:
     def read_session_lifecycle(
         self, *, session_id: str, memory_domain_id: str, deadline_monotonic: float
     ) -> str | None:

@@ -187,10 +187,11 @@ def test_exact_boundary_occurrences_locate_all_affected_pages_without_latest_con
     ([], ["one", "one"]), ([], [""]), ([], [1]), ([], "one"),
     ([f"entry-{index}" for index in range(256)], ["event-one"]),
 ])
-def test_boundary_request_shares_existing_entry_budget_and_validates_ids(entry_ids, event_ids):
-    reader = CanonicalProtocolReader(None)
+def test_boundary_request_shares_existing_entry_budget_and_validates_ids(repo, entry_ids, event_ids):
+    guard = new_session(repo).guard
+    reader = CanonicalProtocolReader(repo.connection_provider)
     with pytest.raises(ValueError):
-        context(reader, "session", entry_ids, boundary_event_ids=event_ids)
+        context(reader, guard.session_id, entry_ids, boundary_event_ids=event_ids)
 
 
 def test_imported_history_zero_event_cut_and_no_invented_tasks(repo):

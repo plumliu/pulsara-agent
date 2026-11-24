@@ -12,7 +12,7 @@ from pulsara_agent.conversation_kernel.blob import CanonicalContentPublisher
 from pulsara_agent.conversation_kernel.repository_errors import (
     ConversationKernelConflict,
 )
-from pulsara_agent.conversation_kernel.contracts import InlineContent
+from pulsara_agent.conversation_kernel.contracts import InlineContent, SessionLifecycle
 from pulsara_agent.conversation_kernel.content_parts import read_content_parts
 from pulsara_agent.conversation_kernel.repository import (
     ConversationKernelRepository,
@@ -215,7 +215,7 @@ def test_session_list_counts_subagent_sessions_once_when_work_is_reused(source):
     admit(first, second)
     admit(request(agent_id=first.agent_id, create=False))
     rows = _list_resumable_session_rows_across_workspaces(
-        repository, "u_local", False, deadline()
+        repository, "u_local", SessionLifecycle.OPEN, deadline()
     )
     summary = next(row for row in rows if row["id"] == root.guard.session_id)
     assert summary["subagent_count"] == 2
