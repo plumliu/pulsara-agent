@@ -1267,6 +1267,38 @@ describe('completed reply process disclosure', () => {
     expect(screen.getByText(final.body)).toBeTruthy();
   });
 
+  it('removes a split executing process when a new reading window installs the completed turn', () => {
+    const committed = { ...progress, historyGroupId: 'root-process', historyWindowId: 'running-band',
+      historyContextState: 'ready' as const, entryOwnerKind: 'EXECUTED_TURN' as const,
+      reasoning: [{ id: 'first-reasoning', kind: 'full' as const, body: '思考预览\n\n思考详情' }] };
+    const unsettled = { ...committed, id: 'unsettled', body: '下一步进展', traces: undefined, reasoning: undefined,
+      historyContextState: 'loading' as const };
+    const live: Message = { id: 'live-draft', turnId: progress.turnId, role: 'assistant', assistantKind: 'live',
+      status: 'running', time: '', body: '', reasoning: [{ id: 'live-reasoning', kind: 'full', body: '实时思考', active: true }] };
+    const history = (id: string) => ({ hasOlder: true, loading: false, windows: [{ id, hasOlder: true, hasNewer: false, loading: false }] });
+    const base = props({ activeTurnId: progress.turnId, history: history('running-band'), messages: [committed, unsettled, live] });
+    const view = render(<WorkbenchView {...base} />);
+    const running = view.container.querySelectorAll('.conversation-run');
+    expect(running).toHaveLength(2);
+
+    view.rerender(<WorkbenchView {...base} activeTurnId={undefined} isRunning={false} history={history('completed-band')}
+      messages={[committed, unsettled, final].map(message => ({ ...message,
+        historyGroupId: 'root-process', historyWindowId: 'completed-band', historyContextState: 'ready',
+      }))} />);
+
+    const pager = screen.getByRole('region', { name: '较早记录' });
+    const run = view.container.querySelector('.conversation-run')!;
+    expect(pager.nextElementSibling).toBe(run);
+    expect(view.container.querySelectorAll('.conversation-run')).toHaveLength(1);
+    expect(run).toBe(running[0]);
+    expect(screen.queryByText('正在执行')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }));
+    fireEvent.click(screen.getByRole('button', { name: '展开思考' }));
+    fireEvent.click(screen.getByRole('button', { name: '展开工具详情：read_file' }));
+    expect(screen.getByText('思考详情')).toBeTruthy();
+    expect(screen.getByText('文件内容')).toBeTruthy();
+  });
+
   it('renders the reader’s old band with only a bottom continuation boundary', () => {
     const view = render(<ConversationMessages activeTurnId="turn-one" isRunning
       messages={[{ ...progress, historyGroupId: 'root-process', historyWindowId: 'older' }]}
@@ -1791,6 +1823,36 @@ describe('bounded history reading and DOM locations', () => {
   const history = { hasOlder: true, loading: false,
     windows: [{ id: 'tail', firstEntryId: 'answer', lastEntryId: 'answer', hasOlder: true, hasNewer: false, loading: false }] };
 
+  it.each([1, 14])('shows the folded turn’s original prompt at entry %i and offers paging only for earlier conversation', async sequence => {
+    const prompt: Message = { id: 'original', role: 'user', userKind: 'prompt', entrySequence: sequence,
+      turnId: 'root-one', time: '', body: '识别图上的所有曲线，包含数值，导出csv表格' };
+    const readPrompt = vi.fn(async () => prompt);
+    const load = vi.fn(async () => {});
+    const final = { ...answer('answer'), historyInitialEntryId: prompt.id };
+    const view = render(<WorkbenchView {...props({ isRunning: false, messages: [final], history,
+      onLoadHistory: load, onReadProcessPrompt: readPrompt })} />);
+    const toggle = screen.getByRole('button', { name: '展开处理过程' });
+    const checkFolded = async () => {
+      const user = await screen.findByText(prompt.body);
+      expect(user.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(Boolean(screen.queryByRole('button', { name: '加载更早记录' }))).toBe(sequence > 1);
+    };
+    await checkFolded();
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: '收起处理过程' })).toBe(toggle);
+    expect(screen.getByRole('button', { name: '加载更早记录' })).toBeTruthy();
+    fireEvent.click(toggle);
+    await checkFolded();
+    const thread = view.container.querySelector<HTMLElement>('.thread-scroll')!;
+    Object.defineProperty(thread, 'clientHeight', {value: 500});
+    fireEvent.wheel(thread, {deltaY: -50});
+    fireEvent.scroll(thread);
+    await act(async () => {});
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    if (sequence === 1) expect(load).not.toHaveBeenCalled();
+    expect(screen.getAllByText(prompt.body)).toHaveLength(1);
+  });
+
   it('starts with the tail and merges repeated explicit page demands without walking older pages', async () => {
     let finish!: () => void;
     const read = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
@@ -1874,6 +1936,65 @@ describe('bounded history reading and DOM locations', () => {
     fireEvent.click(screen.getByRole('button', { name: '收起处理过程' }));
     expect(screen.queryByText('较早步骤')).toBeNull();
     expect(screen.queryByText('中间步骤')).toBeNull();
+  });
+
+  it('reads an older page on the first boundary click and keeps the resident process folded', async () => {
+    const read = vi.fn(async () => {});
+    const readProcessEnd = vi.fn(async () => {});
+    const process = { ...answer('middle'), assistantKind: 'tool-request' as const, rootFinal: false, body: '中间步骤' };
+    const final = { ...answer('answer'), historyInitialEntryId: 'first-input' };
+    const initial = { id: 'first-input', role: 'user' as const, userKind: 'prompt' as const, time: '', body: '请分析曲线' };
+    const base = props({ isRunning: false, messages: [process, final], history, onLoadHistory: read, onReadProcessEnd: readProcessEnd });
+    const view = render(<WorkbenchView {...base} />);
+    expect(screen.queryByText('中间步骤')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '加载更早记录' }));
+    await waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith('tail', 'older'));
+    expect(readProcessEnd).not.toHaveBeenCalled();
+    expect(screen.queryByText('中间步骤')).toBeNull();
+
+    view.rerender(<WorkbenchView {...base} messages={[initial, process, final]} history={{ ...history, hasOlder: false,
+      windows: [{ ...history.windows[0], firstEntryId: initial.id, hasOlder: false }] }} />);
+    expect(screen.getByText('请分析曲线')).toBeTruthy();
+    expect(screen.queryByText('中间步骤')).toBeNull();
+    expect(screen.queryByRole('region', { name: '较早记录' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }));
+    await screen.findByText('中间步骤');
+    expect(screen.getByText('请分析曲线').compareDocumentPosition(screen.getByText('中间步骤')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('pages a folded process once on a fresh upward gesture without reopening it or draining more pages', async () => {
+    const release: Array<() => void> = [];
+    const read = vi.fn(() => new Promise<void>(resolve => { release.push(resolve); }));
+    const process = { ...answer('middle'), assistantKind: 'tool-request' as const, rootFinal: false, body: '中间步骤' };
+    const final = { ...answer('answer'), historyInitialEntryId: 'first-input' };
+    const readProcessEnd = vi.fn(async () => {});
+    const base = props({ isRunning: false, messages: [process, final], history, onLoadHistory: read, onReadProcessEnd: readProcessEnd });
+    const view = render(<WorkbenchView {...base} />);
+    const thread = view.container.querySelector<HTMLElement>('.thread-scroll')!;
+    Object.defineProperties(thread, { scrollHeight: { value: 1500 }, clientHeight: { value: 400 }, scrollTop: { value: 0, writable: true } });
+    fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }));
+    await screen.findByText('中间步骤');
+    fireEvent.click(screen.getByRole('button', { name: '收起处理过程' }));
+    await screen.findByRole('button', { name: '展开处理过程' });
+    await waitFor(() => expect(screen.queryByText('中间步骤')).toBeNull());
+    const explicitProcessReads = readProcessEnd.mock.calls.length;
+
+    fireEvent.wheel(thread, { deltaY: -100 });
+    fireEvent.scroll(thread);
+    await waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith('tail', 'older'));
+    const earlier = { ...process, id: 'earlier', body: '更早步骤' };
+    view.rerender(<WorkbenchView {...base} messages={[earlier, process, final]} history={{ ...history,
+      windows: [{ ...history.windows[0], firstEntryId: earlier.id }] }} />);
+    await act(async () => release[0]());
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(readProcessEnd).toHaveBeenCalledTimes(explicitProcessReads);
+    expect(screen.queryByText('更早步骤')).toBeNull();
+    expect(screen.getByRole('button', { name: '展开处理过程' }).getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.wheel(thread, { deltaY: -100 });
+    fireEvent.scroll(thread);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await act(async () => release[1]());
   });
 
   it('waits for the annotation source after the reader completes, and cancels an older location', async () => {
@@ -2713,19 +2834,6 @@ describe('long turn process reading', () => {
     if (kind === 'duplicate-event') expect(separators[0].textContent).toBe('上下文已压缩');
     expect(view.container.querySelectorAll('.conversation-run')).toHaveLength(1);
     expect(screen.getByText('过程 500').compareDocumentPosition(separators[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it('reveals the resident clipped process at the top and loads older history without a manual click or a final-window jump', async () => {
-    const read = vi.fn(async () => {}), load = vi.fn(async () => {});
-    const history = { atLatest: true, hasOlder: true, loading: false, windows: [{ id: 'band', hasOlder: true, hasNewer: false, loading: false }] };
-    const view = render(<WorkbenchView {...props({ isRunning: false, messages: [{ ...step(999), historyInitialEntryId: 'initial' }, { ...final, historyInitialEntryId: 'initial' }], history, onLoadHistory: load, onReadProcessEnd: read })} />);
-    const thread = view.container.querySelector<HTMLElement>('.thread-scroll')!;
-    Object.defineProperties(thread, { scrollHeight: { value: 1500 }, clientHeight: { value: 400 }, scrollTop: { value: 0, writable: true } });
-    fireEvent.wheel(thread, { deltaY: -100 }); fireEvent.scroll(thread);
-    await waitFor(() => expect(screen.getByRole('button', { name: '收起处理过程' })).toBeTruthy());
-    expect(screen.getByText('过程 999')).toBeTruthy();
-    expect(read).not.toHaveBeenCalled();
-    await waitFor(() => expect(load).toHaveBeenCalledWith('band', 'older'));
   });
 });
 

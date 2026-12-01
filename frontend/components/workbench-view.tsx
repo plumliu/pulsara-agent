@@ -203,6 +203,7 @@ interface WorkbenchViewProps {
   onHydrateEntries?: (entryIds: string[], includeReasoning?: boolean) => Promise<void>;
   onReadLatestHistory?: (signal: AbortSignal) => Promise<void>;
   onReadProcessEnd?: (entryId: string, signal: AbortSignal) => Promise<void>;
+  onReadProcessPrompt?: (finalEntryId: string, signal: AbortSignal) => Promise<Message | undefined>;
   onRetainHistory?: (interest: import('../lib/runtime-adapter').HistoryResidence) => void;
   onLocateAnnotation?: (entryId: string, signal: AbortSignal) => Promise<void>;
   onCompletePaths?: import('../lib/file-reference').CompleteWorkspacePaths;
@@ -931,7 +932,6 @@ function UserMessage({
   deliveryStatus?: string;
   onNotify: WorkbenchViewProps['onNotify'];
   onReadPromptImage?: WorkbenchViewProps['onReadPromptImage'];
-  visible?: boolean;
 }) {
   const content = pendingContent ?? message.promptContent;
   const sourceTextStyle = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as const;
@@ -1218,7 +1218,6 @@ function HistoryMessageHost({ message, children, knownContent, contextLoadingSum
 }
 
 type ProcessReadingControls = {
-  revealEarlierProcess?: { key: string };
   canAutoCollapse?: () => boolean;
   onReadProcessEnd?: (entryId: string, signal: AbortSignal, automatic: boolean, disclosureKey?: string) => Promise<void>;
   onProcessLayout?: () => void;
@@ -1231,11 +1230,37 @@ function processIdentity(message: Message): string {
     ? JSON.stringify(['turn', message.turnId]) : message.historyGroupId ?? messageViewKey(message);
 }
 
-function ConversationRun({ messages, renderMessage, focusRequest, completed, active, assistantLabel,
-  compactions = [], compactionInProgress = false, tail = false, canAutoCollapse, onReadProcessEnd, onProcessLayout, onNotify, earlierProcess = false, revealEarlierProcess,
+function FoldedProcessStart({ finalId, readPrompt, boundary, renderPrompt }: {
+  finalId: string;
+  readPrompt: NonNullable<WorkbenchViewProps['onReadProcessPrompt']>;
+  boundary: ReactNode;
+  renderPrompt: (message: Message) => ReactNode;
+}) {
+  const [result, setResult] = useState<{ prompt?: Message; error?: string }>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    void readPrompt(finalId, request.signal).then(prompt => {
+      if (!request.signal.aborted) setResult({ prompt });
+    }).catch(error => {
+      if (!request.signal.aborted) setResult({ error: error instanceof Error ? error.message : '原始消息读取失败。' });
+    });
+    return () => request.abort();
+  }, [finalId, readPrompt, attempt]);
+  if (!result) return <div role="status" className="history-content-status">正在读取原始消息…</div>;
+  if (result.error) return <>{boundary}<div role="alert" className="history-content-status">
+    {result.error} <button onClick={() => { setResult(undefined); setAttempt(value => value + 1); }}>重试原始消息</button>
+  </div></>;
+  return <>{result.prompt?.entrySequence !== 1 && boundary}{result.prompt && renderPrompt(result.prompt)}</>;
+}
+
+function ConversationRun({ messages, choiceKey, leadingBoundary, renderMessage, focusRequest, completed, active, assistantLabel,
+  compactions = [], compactionInProgress = false, tail = false, canAutoCollapse, onReadProcessEnd, onProcessLayout, onNotify, earlierProcess = false,
 }: {
   messages: Message[];
-  renderMessage: (message: Message, startsRun: boolean, visible?: boolean) => ReactNode;
+  choiceKey: string;
+  leadingBoundary?: { folded: ReactNode; expanded: ReactNode };
+  renderMessage: (message: Message, startsRun: boolean) => ReactNode;
   focusRequest?: object | number;
   completed: boolean;
   tail?: boolean;
@@ -1251,11 +1276,9 @@ function ConversationRun({ messages, renderMessage, focusRequest, completed, act
   const answer = finalAnswer ?? (latest && isStreamingAnswerPreview(latest) ? latest : undefined);
   const complete = completed || Boolean(finalAnswer);
   const choices = useContext(HistoryDisclosureContext);
-  const choiceKey = `process:${processIdentity(messages[0])}`;
-  const revealRequest = revealEarlierProcess?.key === choiceKey ? revealEarlierProcess : undefined;
   const [disclosure, setDisclosure] = useState({
     motionEdge: 'bottom' as 'top' | 'bottom',
-    revealRequest, focusRequest, expanded: Boolean(focusRequest || revealRequest) || (choices?.get(choiceKey) ?? (active && !complete)),
+    focusRequest, expanded: Boolean(focusRequest) || (choices?.get(choiceKey) ?? (active && !complete)),
   });
   const [busy, setBusy] = useState(false);
   const runRef = useRef<HTMLElement>(null);
@@ -1274,10 +1297,6 @@ function ConversationRun({ messages, renderMessage, focusRequest, completed, act
   if (disclosure.focusRequest !== focusRequest) {
     setDisclosure(previous => ({ ...previous, focusRequest, expanded: focusRequest ? true : previous.expanded }));
   }
-  if (disclosure.revealRequest !== revealRequest) {
-    setDisclosure(previous => ({ ...previous, revealRequest, expanded: revealRequest ? true : previous.expanded }));
-  }
-  useEffect(() => { if (revealRequest) choices?.set(choiceKey, true); }, [revealRequest, choices, choiceKey]);
   const changeDisclosure = (expanded: boolean, automatic = false, edge: 'top' | 'bottom' = 'bottom') => {
     const cancelling = requestedExpansion.current !== undefined && expanded === disclosure.expanded;
     request.current?.abort();
@@ -1385,14 +1404,14 @@ function ConversationRun({ messages, renderMessage, focusRequest, completed, act
   if (compactSlots.has(process.length)) folding.push(<Fragment key="last-compaction">{compactAt(process.length)}</Fragment>);
   if (compactionInProgress) folding.push(<ContextCompactionDivider key="compacting" inProgress />);
   flushDrawer();
-  return <section ref={runRef} className="conversation-run" data-thread-tail={tail} data-process-expanded={disclosure.expanded} data-process-motion-edge={disclosure.motionEdge}>
+  return <>{disclosure.expanded ? leadingBoundary?.expanded : leadingBoundary?.folded}<section ref={runRef} className="conversation-run" data-thread-tail={tail} data-process-expanded={disclosure.expanded} data-process-motion-edge={disclosure.motionEdge}>
     <AssistantHeading message={messages[0]} response={false} running={active && !complete} label={assistantLabel} />
     {processRows}
     {toggle('bottom')}
     {answer && renderMessage({ ...answer, viewRole: 'final', historyIncludeReasoning: false, reasoning: undefined, traces: undefined,
       pendingAssistant: answer.pendingAssistant ? { body: answer.pendingAssistant.body } : undefined }, false)}
     {answer && compactAt(process.length + 1)}
-  </section>;
+  </section></>;
 }
 
 function previousBoundary(previous: Message, current: Message): boolean {
@@ -1426,7 +1445,7 @@ function findToolChainConnections(messages: Message[]): {
 }
 
 export const ConversationMessages = memo(function ConversationMessages({
-  history, onLoadHistory, localSubmissions = [], activeTurnId, canAutoCollapse, onReadProcessEnd, onProcessLayout, revealEarlierProcess,
+  history, onLoadHistory, localSubmissions = [], activeTurnId, canAutoCollapse, onReadProcessEnd, onReadProcessPrompt, onProcessLayout,
   messages,
   interruptionNotices = [],
   skills = [],
@@ -1446,9 +1465,9 @@ export const ConversationMessages = memo(function ConversationMessages({
   focusedEntry,
 }: {
   history?: WorkbenchHistory;
-  revealEarlierProcess?: ProcessReadingControls['revealEarlierProcess'];
   canAutoCollapse?: ProcessReadingControls['canAutoCollapse'];
   onReadProcessEnd?: ProcessReadingControls['onReadProcessEnd'];
+  onReadProcessPrompt?: WorkbenchViewProps['onReadProcessPrompt'];
   onProcessLayout?: ProcessReadingControls['onProcessLayout'];
   onLoadHistory?: WorkbenchViewProps['onLoadHistory'];
   localSubmissions?: LocalPromptSubmission[];
@@ -1478,11 +1497,12 @@ export const ConversationMessages = memo(function ConversationMessages({
     ? localSubmissions.find(item => item.commandId === message.inputSource?.commandId
       && (!item.queueItemId || item.queueItemId === message.inputSource?.queueItemId))?.content ?? message.pendingContent
     : undefined;
-  const renderMessage = (message: Message, startsRun: boolean, visible = true) => {
+  const renderUser = (message: Message, pendingContent?: LocalPromptSubmission['content']) =>
+    <UserMessage message={message} label={message.inputOrigin === 'AGENT_INSTRUCTION' ? 'ROOT' : userLabel}
+      senderKind={message.inputOrigin?.startsWith('AGENT_') ? 'agent' : userSenderKind} onNotify={onNotify}
+      onReadPromptImage={onReadPromptImage} pendingContent={pendingContent} deliveryStatus={pendingContent && '本地已知内容'} />;
+  const renderMessage = (message: Message, startsRun: boolean) => {
     const pendingContent = knownPromptContent(message);
-    const inputLabel = message.inputOrigin === 'AGENT_INSTRUCTION' ? 'ROOT'
-      : userLabel;
-    const inputSender = message.inputOrigin?.startsWith('AGENT_') ? 'agent' : userSenderKind;
     const assistant = (value: Message, preview = false) => <AssistantMessage message={value}
       responseActionEligible={!preview && isCompleteAnswer(value)} startsAssistantRun={startsRun}
       joinsPreviousToolChain={toolChainConnections.before.has(value.id)}
@@ -1498,9 +1518,9 @@ export const ConversationMessages = memo(function ConversationMessages({
     }, true);
     return <HistoryMessageHost key={messageViewKey(message)} message={message}
       contextLoadingSummarized={history?.windows.some(window => window.id === message.historyWindowId && window.contextState === 'loading')} knownContent={pendingContent
-      ? <UserMessage message={message} label={inputLabel} senderKind={inputSender} onNotify={onNotify} onReadPromptImage={onReadPromptImage} pendingContent={pendingContent} deliveryStatus="本地已知内容" /> : knownAssistant}>
+      ? renderUser(message, pendingContent) : knownAssistant}>
       {message.role === 'user'
-        ? <UserMessage message={message} label={inputLabel} senderKind={inputSender} onNotify={onNotify} onReadPromptImage={onReadPromptImage} visible={visible} />
+        ? renderUser(message)
         : assistant(message)}
     </HistoryMessageHost>;
   };
@@ -1514,10 +1534,19 @@ export const ConversationMessages = memo(function ConversationMessages({
       {onLoadHistory && <button type="button" disabled={history.loading} onClick={() => { void onLoadHistory().catch(() => {}); }}>重试历史上下文</button>}
     </div>);
   }
+  let olderBoundary: ReactNode;
   let run: Message[] = [];
   const interruptionBoundaries = new Map<string, string>();
+  const renderedProcesses = new Set<string>();
   const flush = () => {
     if (!run.length) return;
+    const first = run[0];
+    const process = processIdentity(first);
+    // A pending context row can split a turn into separate mounted drawers.
+    // Keep the first drawer stable across paging and live-to-canonical handoff.
+    const fragment = renderedProcesses.has(process) ? messageViewKey(first) : undefined;
+    const choiceKey = `process:${JSON.stringify([process, fragment])}`;
+    renderedProcesses.add(process);
     const sourceInProcess = focusedEntry && run.some(message => {
       // The accepted answer's body is always mounted outside the disclosure.
       // Its tool-result aliases still belong to the process.
@@ -1529,13 +1558,23 @@ export const ConversationMessages = memo(function ConversationMessages({
       ? focusedEntry
       : undefined;
     const runIds = history?.compactions?.length ? new Set(run.map(messageSourceEntryId)) : undefined;
-    content.push(<ConversationRun key={`${outputOwnerKey}:${processIdentity(run[0])}:${interruptionBoundaries.get(run[0].turnId ?? '') ?? 'start'}`} messages={run}
+    const clippedAnswer = run.find(message => isCompleteAnswer(message) && message.historyInitialEntryId && !loadedEntries.has(message.historyInitialEntryId));
+    let leadingBoundary;
+    if (clippedAnswer && onReadProcessPrompt && olderBoundary && content.at(-1) === olderBoundary) {
+      // In the folded view the original prompt is the visible beginning of
+      // this turn. Opening the drawer restores the actual earlier-page edge.
+      content.pop();
+      const finalId = messageSourceEntryId(clippedAnswer)!;
+      leadingBoundary = { expanded: olderBoundary, folded: <FoldedProcessStart key={finalId} finalId={finalId}
+        readPrompt={onReadProcessPrompt} boundary={olderBoundary} renderPrompt={renderUser} /> };
+    }
+    content.push(<ConversationRun key={JSON.stringify([outputOwnerKey, choiceKey, interruptionBoundaries.get(first.turnId ?? '')])}
+      messages={run} choiceKey={choiceKey} leadingBoundary={leadingBoundary}
       renderMessage={renderMessage} focusRequest={focused} assistantLabel={assistantLabel}
       tail={Boolean(latestMessage && run.includes(latestMessage))}
       completed={Boolean(run[0].turnId && completedTurns.has(run[0].turnId))}
-      revealEarlierProcess={revealEarlierProcess} canAutoCollapse={canAutoCollapse} onReadProcessEnd={onReadProcessEnd} onProcessLayout={onProcessLayout} onNotify={onNotify}
-      earlierProcess={Boolean(run.some(message => isCompleteAnswer(message)
-        && message.historyInitialEntryId && !loadedEntries.has(message.historyInitialEntryId)))}
+      canAutoCollapse={canAutoCollapse} onReadProcessEnd={onReadProcessEnd} onProcessLayout={onProcessLayout} onNotify={onNotify}
+      earlierProcess={Boolean(clippedAnswer)}
       compactions={runIds ? history?.compactions?.filter(marker => runIds.has(marker.displayBeforeEntryId ?? marker.displayAfterEntryId ?? '')) : undefined}
       compactionInProgress={contextCompactionInProgress && isRunning && run[0].turnId === activeTurnId}
       active={isRunning && run[0].turnId === activeTurnId} />);
@@ -1577,13 +1616,16 @@ export const ConversationMessages = memo(function ConversationMessages({
       && !candidate.message.pendingAssistant && !knownPromptContent(candidate.message));
     const olderError = window.boundaryDirection === 'newer' ? window.contextError : window.error;
     const olderLoading = window.loading && window.boundaryDirection !== 'newer';
-    if (window.hasOlder || olderError || olderLoading || unknownContext) content.push(<div key={`history:${window.id}`} className="history-boundary" role="region" aria-label="较早记录">
-      {olderLoading || window.contextState === 'loading' ? <span role="status">正在加载…</span> : <>
-        <span>更早的消息</span>
-        {olderError && <span role="alert">{olderError}</span>}
-        {onLoadHistory && (window.hasOlder || olderError) && <button type="button" disabled={window.loading} onClick={() => { void onLoadHistory(window.id, 'older').catch(() => {}); }}>{olderError ? '重试' : '加载更早记录'}</button>}
-      </>}
-    </div>);
+    if (window.hasOlder || olderError || olderLoading || unknownContext) {
+      olderBoundary = <div key={`history:${window.id}`} className="history-boundary" role="region" aria-label="较早记录" data-history-edge="older">
+        {olderLoading || window.contextState === 'loading' ? <span role="status">正在加载…</span> : <>
+          <span>更早的消息</span>
+          {olderError && <span role="alert">{olderError}</span>}
+          {onLoadHistory && (window.hasOlder || olderError) && <button type="button" disabled={window.loading} onClick={() => { void onLoadHistory(window.id, 'older').catch(() => {}); }}>{olderError ? '重试' : '加载更早记录'}</button>}
+        </>}
+      </div>;
+      content.push(olderBoundary);
+    }
   }
   timeline.forEach(item => {
     if ('notice' in item) emitNotice(item.notice, true);
@@ -1848,6 +1890,11 @@ interface ConversationReadingOptions extends Pick<WorkbenchViewProps,
   savedState?: AgentReadingState;
 }
 
+function olderHistoryEdge(history?: WorkbenchHistory) {
+  const window = history?.windows[0];
+  return { owner: history?.readingOwner, windowId: window?.id, firstEntryId: window?.entryIds?.[0] ?? window?.firstEntryId };
+}
+
 function useConversationReading({ sessionId, visible = true, minimized = false, history, onLoadHistory, onReadLatestHistory,
   onReadProcessEnd, onRetainHistory, onLocateAnnotation, onNotify, messages, activeTurnId,
   savedState }: ConversationReadingOptions) {
@@ -1871,9 +1918,8 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
   const locateRequest = useRef<AbortController | undefined>(undefined);
   const automaticProcessRead = useRef<{ request: AbortController; turnId?: string } | undefined>(undefined);
   const loadRequests = useRef(new Map<string, Promise<void>>());
-  const [revealEarlierProcess, setRevealEarlierProcess] = useState<{ key: string }>();
   const olderReadIntent = useRef(false);
-  const olderAutoRequest = useRef<{ owner?: object; windowId?: string; firstEntryId?: string } | undefined>(undefined);
+  const lastOlderRequest = useRef<ReturnType<typeof olderHistoryEdge> | undefined>(undefined);
   const checkOlderBoundary = useRef<() => void>(() => {});
   const follow = useMemo(() => new ThreadFollowController(
     () => currentSessionRef.current === sessionId && visibleRef.current ? threadRef.current : null,
@@ -1893,7 +1939,7 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
   }, [follow, sessionId]);
   const beginUserScroll = useCallback((towardLatest = false) => {
     olderReadIntent.current = !towardLatest;
-    olderAutoRequest.current = undefined;
+    lastOlderRequest.current = undefined;
     follow.input(towardLatest ? 'down' : 'up');
   }, [follow]);
   useLayoutEffect(() => {
@@ -1902,41 +1948,30 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
     locatingEntry.current = undefined;
     loadRequests.current.clear();
     olderReadIntent.current = false;
-    olderAutoRequest.current = undefined;
-    setRevealEarlierProcess(undefined);
+    lastOlderRequest.current = undefined;
     return () => { locateRequest.current?.abort(); follow.dispose(); };
   }, [sessionId, follow]);
   const loadHistory = useCallback((windowId?: string, direction: 'older' | 'newer' = 'older'): Promise<void> => {
     if (!onLoadHistory) return Promise.resolve();
     locateRequest.current?.abort();
     setJumpingToLatest(false);
-    // Reveal only the resident slice at the top, without navigating back to
-    // its final. Then normal paging exposes earlier steps instead of silently
-    // draining an arbitrarily long folded turn from the database.
-    const closed = threadRef.current?.querySelector<HTMLButtonElement>('[data-process-edge="bottom"][data-process-earlier="true"][aria-expanded="false"]');
-    if (direction === 'older' && closed?.dataset.processKey) {
-      olderReadIntent.current = true;
-      resetReading();
-      follow.anchor = undefined;
-      setRevealEarlierProcess({ key: closed.dataset.processKey });
-      return Promise.resolve();
-    }
     const key = `${sessionId}:${windowId ?? ''}:${direction}`;
     const existing = loadRequests.current.get(key);
     if (existing) return existing;
     resetReading();
-    const before = currentHistory.current?.windows[0]?.firstEntryId;
-    const owner = currentHistory.current?.readingOwner;
+    const edge = olderHistoryEdge(currentHistory.current);
+    if (direction === 'older') lastOlderRequest.current = edge;
     const request = Promise.resolve().then(() => onLoadHistory(windowId, direction)).finally(() => {
       if (loadRequests.current.get(key) === request) loadRequests.current.delete(key);
       // A synchronous page/context publication can precede promise settlement.
       // Resume only after actual edge progress; errors remain explicit retries.
-      if (currentSessionRef.current === sessionId && currentHistory.current?.readingOwner === owner && direction === 'older'
-        && currentHistory.current?.windows[0]?.firstEntryId !== before) checkOlderBoundary.current();
+      const current = olderHistoryEdge(currentHistory.current);
+      if (currentSessionRef.current === sessionId && current.owner === edge.owner && direction === 'older'
+        && current.firstEntryId !== edge.firstEntryId) checkOlderBoundary.current();
     });
     loadRequests.current.set(key, request);
     return request;
-  }, [onLoadHistory, resetReading, sessionId, follow]);
+  }, [onLoadHistory, resetReading, sessionId]);
   const locateAnnotation = useCallback(async (entryId: string, signal: AbortSignal) => {
     if (signal.aborted || currentSessionRef.current !== sessionId) throw new DOMException('定位已取消', 'AbortError');
     locateRequest.current?.abort();
@@ -1947,7 +1982,6 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
     if (signal.aborted) request.abort();
     const owner = sessionId;
     olderReadIntent.current = false;
-    setRevealEarlierProcess(undefined);
     locatingEntry.current = entryId;
     resetReading();
     try {
@@ -1971,15 +2005,23 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
   useLayoutEffect(restoreReadingPosition);
   const loadOlderAtBoundary = useCallback(() => {
     const thread = threadRef.current, current = currentHistory.current;
-    if (!visibleRef.current || !olderReadIntent.current || !thread || thread.clientHeight <= 0 || thread.scrollTop >= 160
-      || follow.intent === 'follow' || follow.hasViewProtection || locatingEntry.current || centeringEntryRef.current || loadRequests.current.size > 0
-      || !current?.hasOlder || current.loading || current.error || current.windows.some(window => window.contextState && window.contextState !== 'ready')) return;
-    const edge = { owner: current.readingOwner, windowId: current.windows[0]?.id, firstEntryId: current.windows[0]?.firstEntryId };
-    const previous = olderAutoRequest.current;
-    if (previous && previous.owner === edge.owner && previous.windowId === edge.windowId && previous.firstEntryId === edge.firstEntryId) return;
-    if (!thread.querySelector('[data-process-edge="bottom"][data-process-earlier="true"][aria-expanded="false"]')) olderAutoRequest.current = edge;
+    if (!onLoadHistory || !visibleRef.current || !thread || thread.clientHeight <= 0) return;
+    if (thread.scrollTop >= 160) {
+      lastOlderRequest.current = undefined;
+      return;
+    }
+    if (!olderReadIntent.current || follow.intent === 'follow' || follow.hasViewProtection || locatingEntry.current || centeringEntryRef.current || loadRequests.current.size > 0
+      || !current?.hasOlder || current.loading || current.error || current.windows.some(window => window.contextState && window.contextState !== 'ready')
+      || !thread.querySelector('[data-history-edge="older"] > button')) return;
+    const edge = olderHistoryEdge(current);
+    const previous = lastOlderRequest.current;
+    const foldedEarlierProcess = thread.querySelector('[data-process-edge="bottom"][data-process-earlier="true"][aria-expanded="false"]');
+    // Prepended rows in a folded process can advance the cursor without
+    // moving the viewport. Wait for fresh input before loading another page.
+    if (previous && previous.owner === edge.owner && (foldedEarlierProcess
+      || (previous.windowId === edge.windowId && previous.firstEntryId === edge.firstEntryId))) return;
     void loadHistory(edge.windowId).catch(() => {});
-  }, [loadHistory, follow]);
+  }, [loadHistory, onLoadHistory, follow]);
   useLayoutEffect(() => { checkOlderBoundary.current = loadOlderAtBoundary; loadOlderAtBoundary(); });
   useEffect(() => {
     const thread = threadRef.current;
@@ -1992,7 +2034,6 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
 
   const jumpToLatest = useCallback(async () => {
     olderReadIntent.current = false;
-    setRevealEarlierProcess(undefined);
     locateRequest.current?.abort();
     locatingEntry.current = undefined;
     const request = new AbortController(); locateRequest.current = request;
@@ -2096,7 +2137,7 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
         locateRequest.current?.abort();
         locatingEntry.current = undefined;
         olderReadIntent.current = false;
-        olderAutoRequest.current = undefined;
+        lastOlderRequest.current = undefined;
         touchPosition.current = undefined;
         follow.suspendBody();
         // An implicitly open running process can finish while minimized.
@@ -2231,14 +2272,14 @@ function useConversationReading({ sessionId, visible = true, minimized = false, 
   }, [sessionId, savedState]);
 
   return { mountTranscript: !minimized || !bodyReleased, latestVisible, centeringEntryRef, threadRef, touchPosition, locatedFocus,
-    currentSessionRef, atLatestHistory, jumpingToLatest, revealEarlierProcess,
-    setRevealEarlierProcess, olderReadIntent, checkOlderBoundary, follow, restoreReadingPosition,
+    currentSessionRef, atLatestHistory, jumpingToLatest,
+    olderReadIntent, checkOlderBoundary, follow, restoreReadingPosition,
     beginUserScroll, loadHistory, locateAnnotation, jumpToLatest, canAutoCollapse,
     readProcessEnd, disclosureChoices, restoreReconnectedReading };
 }
 
 function ConversationScroll({ reading, children }: { reading: ReturnType<typeof useConversationReading>; children: ReactNode }) {
-  const { threadRef, follow, olderReadIntent, setRevealEarlierProcess, beginUserScroll,
+  const { threadRef, follow, olderReadIntent, beginUserScroll,
     touchPosition, centeringEntryRef, checkOlderBoundary } = reading;
   return (
     <div
@@ -2252,7 +2293,6 @@ function ConversationScroll({ reading, children }: { reading: ReturnType<typeof 
           if (!button || !event.currentTarget.contains(button)) return;
           follow.disclose(button);
           olderReadIntent.current = false;
-          setRevealEarlierProcess(undefined);
         }}
         onWheel={event => {
           if (nestedScrollConsumes(event.target, event.currentTarget, event.deltaY)) return;
@@ -2314,6 +2354,7 @@ export function AgentConversationView({ sessionId, agentName, reader, contentRea
   const onHydrateEntries = useCallback(async (ids: string[], includeReasoning?: boolean) => { await reader.hydrateEntries(ids, undefined, includeReasoning); }, [reader]);
   const onReadLatestHistory = useCallback(async (signal: AbortSignal) => { await reader.readLatestHistory(signal); }, [reader]);
   const onReadProcessEnd = useCallback(async (entryId: string, signal: AbortSignal) => { await reader.readProcessEnd(entryId, signal); }, [reader]);
+  const onReadProcessPrompt = useCallback((id: string, signal: AbortSignal) => reader.readProcessPrompt(id, signal), [reader]);
   const onLocateAnnotation = useCallback(async (entryId: string, signal: AbortSignal) => { await reader.locateEntry(entryId, signal); }, [reader]);
   const onRetainHistory = useCallback((interest: import('../lib/runtime-adapter').HistoryResidence) => { reader.retainHistory(interest); }, [reader]);
   const reading = useConversationReading({ sessionId, history: projection.history, messages: projection.messages,
@@ -2350,8 +2391,8 @@ export function AgentConversationView({ sessionId, agentName, reader, contentRea
               onReadVisualization={contentReader.readVisualizationContent}
               onReadVisualizationThumbnail={contentReader.readVisualizationThumbnail}
               contextCompactionInProgress={reading.atLatestHistory && projection.liveControl?.compaction_in_progress === true}
-              revealEarlierProcess={reading.revealEarlierProcess} canAutoCollapse={reading.canAutoCollapse}
-              onReadProcessEnd={reading.readProcessEnd} onProcessLayout={reading.restoreReadingPosition}
+              canAutoCollapse={reading.canAutoCollapse}
+              onReadProcessEnd={reading.readProcessEnd} onReadProcessPrompt={onReadProcessPrompt} onProcessLayout={reading.restoreReadingPosition}
               focusedEntry={reading.locatedFocus} />
             {reading.atLatestHistory && <ProviderRetryStatus retry={projection.providerRetry} />}
             {reading.atLatestHistory && projection.isRunning && projection.activeTurnId
@@ -2392,7 +2433,7 @@ export function AgentConversationView({ sessionId, agentName, reader, contentRea
 }
 
 export function WorkbenchView({
-  history, readingPositionRef, retainedHistory, onLoadHistory, onReadLatestHistory, onReadProcessEnd, onHydrateEntries, onRetainHistory,
+  history, readingPositionRef, retainedHistory, onLoadHistory, onReadLatestHistory, onReadProcessEnd, onReadProcessPrompt, onHydrateEntries, onRetainHistory,
   workspace,
   session,
   messages,
@@ -2807,7 +2848,7 @@ export function WorkbenchView({
     restore: restoreReconnectedReading,
   }), [follow, history?.atLatest, threadRef, restoreReconnectedReading]);
   const { latestVisible, locatedFocus, atLatestHistory, jumpingToLatest,
-    revealEarlierProcess, restoreReadingPosition, loadHistory, locateAnnotation, jumpToLatest,
+    restoreReadingPosition, loadHistory, locateAnnotation, jumpToLatest,
     canAutoCollapse, readProcessEnd, disclosureChoices } = reading;
 
 
@@ -3120,7 +3161,7 @@ export function WorkbenchView({
             {onLoadHistory && !history.windows.length && (history.hasOlder || history.error) && <button type="button" disabled={history.loading} onClick={() => { void loadHistory(history.windows[0]?.id).catch(() => {}); }}>{history.error ? '重试' : '加载更早记录'}</button>}
           </div>}
           {reading.mountTranscript && <ConversationMessages key={session.id} history={history} onLoadHistory={retainedHistory ? undefined : loadHistory} localSubmissions={retainedHistory ? [] : localSubmissions} activeTurnId={retainedHistory ? undefined : activeTurnId} messages={messages} interruptionNotices={interruptionNotices} skills={skills} outputOwnerKey={outputOwnerKey} isRunning={!retainedHistory && isRunning}
-            revealEarlierProcess={revealEarlierProcess} canAutoCollapse={canAutoCollapse} onReadProcessEnd={onReadProcessEnd ? readProcessEnd : undefined} onProcessLayout={restoreReadingPosition}
+            canAutoCollapse={canAutoCollapse} onReadProcessEnd={onReadProcessEnd ? readProcessEnd : undefined} onReadProcessPrompt={onReadProcessPrompt} onProcessLayout={restoreReadingPosition}
             onReadToolOutput={onReadToolOutput} onReadPromptImage={onReadPromptImage}
             onReadVisualization={onReadVisualization}
             onReadVisualizationThumbnail={onReadVisualizationThumbnail}

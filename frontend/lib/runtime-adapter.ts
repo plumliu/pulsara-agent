@@ -767,6 +767,7 @@ export interface AgentConversationReader {
   hydrateEntries(ids: string[], signal?: AbortSignal, includeReasoning?: boolean): Promise<RuntimeProjection>;
   readLatestHistory(signal?: AbortSignal): Promise<RuntimeProjection>;
   readProcessEnd(entryId: string, signal: AbortSignal): Promise<RuntimeProjection>;
+  readProcessPrompt(finalEntryId: string, signal: AbortSignal): Promise<Message | undefined>;
   retainHistory(interest: HistoryResidence): RuntimeProjection | undefined;
   locateEntry(entryId: string, signal: AbortSignal): Promise<RuntimeProjection>;
   locateAnnotationSource(entryId: string, signal: AbortSignal): Promise<RuntimeProjection>;
@@ -792,6 +793,7 @@ export interface RuntimeConnection {
   hydrateEntries?: (ids: string[], signal?: AbortSignal, includeReasoning?: boolean) => Promise<RuntimeProjection>;
   readLatestHistory?: (signal?: AbortSignal) => Promise<RuntimeProjection>;
   readProcessEnd?: (entryId: string, signal: AbortSignal) => Promise<RuntimeProjection>;
+  readProcessPrompt?: (finalEntryId: string, signal: AbortSignal) => Promise<Message | undefined>;
   retainHistory?: (interest: HistoryResidence) => RuntimeProjection | undefined;
   setRetainedDisplay(retained: boolean): void;
   readEntry(entryId: string, signal: AbortSignal): Promise<void>;
@@ -2324,6 +2326,43 @@ abstract class CanonicalHistoryReader {
     } finally { this.locatingEntries.delete(navigation); }
   }
 
+  async readProcessPrompt(finalEntryId: string, signal: AbortSignal): Promise<Message | undefined> {
+    signal.throwIfAborted();
+    if (this.readerClosed) throw new DOMException('Reader closed', 'AbortError');
+    const final = this.entries.get(finalEntryId);
+    if (!final) return;
+    const group = this.readingCluster().flatMap(page => {
+      const context = page.context;
+      if (!context || !page.entryIds.includes(finalEntryId) || compareSequence(final.entry_sequence, context.cut_sequence) > 0) return [];
+      const end = context.entry_contexts.find(entry => entry.entry_id === finalEntryId);
+      return end?.owner_kind === final.entry_owner_kind && end?.owner_id === final.turn_id ? context.groups : [];
+    }).find(item => item.owner_kind === final.entry_owner_kind && item.owner_id === final.turn_id && item.final_entry_id === finalEntryId);
+    if (!group || group.initial_entry_id === finalEntryId) return;
+
+    // The prompt belongs to the folded process presentation. It does not
+    // add a disjoint entry to the canonical reading interval or its cursors.
+    const initialId = group.initial_entry_id;
+    const invalid = () => new RuntimeApiError('HISTORY_PROCESS_PROMPT_INVALID', '这轮处理过程的原始消息暂时无法读取。', true);
+    let entry = this.entries.get(initialId);
+    if (!entry) {
+      const window = await this.historyPost<BrowserWindow>('window', {
+        anchor_entry_id: initialId, maximum_entries: 1, maximum_serialized_bytes: 2 << 20,
+      }, signal);
+      signal.throwIfAborted();
+      const [initial] = window.entries;
+      if (window.session_id !== this.sessionId || window.entries.length !== 1 || initial.entry_id !== initialId
+        || compareSequence(initial.entry_sequence, window.cut_sequence) > 0) throw invalid();
+      entry = initial;
+    }
+    if (entry.turn_id !== group.owner_id || entry.entry_owner_kind !== group.owner_kind || entry.scope_kind !== final.scope_kind
+      || compareSequence(entry.entry_sequence, final.entry_sequence) >= 0) throw invalid();
+    if (!isUserEntry(entry)) return;
+    await this.hydrateContentReference(entry.content, { entry_id: initialId }, '这轮处理过程的原始消息暂时无法读取。', signal);
+    signal.throwIfAborted();
+    if (this.readerClosed) throw new DOMException('Reader closed', 'AbortError');
+    return projectEntries([entry], new Set())[0];
+  }
+
   protected transientHistoryEntries(): string[] { return []; }
   protected releaseSettledHistory(visible: ReadonlySet<string>): boolean { void visible; return false; }
   protected hasCanonicalContext(entryId: string): boolean {
@@ -2421,28 +2460,39 @@ abstract class CanonicalHistoryReader {
     changed ||= retained.length !== this.pages.length;
     const tailCut = this.pairedTailPage?.cut;
     const sequence = (page: BrowserHistoryPage, last = false) => decimal(this.entries.get(last ? page.entryIds.at(-1)! : page.entryIds[0])!.entry_sequence);
-    for (let index = 0; index < retained.length; index++) {
-      const page = retained[index], position = ordered.indexOf(page);
-      const first = sequence(page), last = sequence(page, true);
-      if (!page.older && position > 0 && (!index || BigInt(sequence(retained[index - 1], true)) + BigInt(1) < BigInt(first)) && page.cut) {
-        page.older = {session_id: this.sessionId, ...page.cut, entry_sequence: first, direction: 'older'};
-        changed = true;
-      }
-      if (!page.read && position + 1 < ordered.length && (index + 1 === retained.length || BigInt(last) + BigInt(1) < BigInt(sequence(retained[index + 1])))) {
-        // A live tail can be newer than this old page's cut. Use a complete
-        // server-admitted pair, never observation counters or a mixed pair.
-        const cut = page.cut && compareSequence(page.cut.cut_sequence, sequence(ordered.at(-1)!, true)) >= 0 ? page.cut : tailCut;
-        if (cut && compareSequence(last, cut.cut_sequence) < 0 && (!page.newer
-          || page.newer.cut_sequence !== cut.cut_sequence || page.newer.event_sequence_cut !== cut.event_sequence_cut
-          || page.newer.entry_sequence !== last)) {
-          page.newer = {session_id: this.sessionId, ...cut, entry_sequence: last, direction: 'newer'};
+    const restoreRetiredEdges = (before: BrowserHistoryPage[], after: BrowserHistoryPage[]) => {
+      for (let index = 0; index < after.length; index++) {
+        const page = after[index], position = before.indexOf(page);
+        const first = sequence(page), last = sequence(page, true);
+        if (!page.older && position > 0 && (!index || BigInt(sequence(after[index - 1], true)) + BigInt(1) < BigInt(first)) && page.cut) {
+          page.older = {session_id: this.sessionId, ...page.cut, entry_sequence: first, direction: 'older'};
           changed = true;
         }
+        if (!page.read && position + 1 < before.length && (index + 1 === after.length || BigInt(last) + BigInt(1) < BigInt(sequence(after[index + 1])))) {
+          // A live tail can be newer than this old page's cut. Use a complete
+          // server-admitted pair, never observation counters or a mixed pair.
+          const cut = page.cut && compareSequence(page.cut.cut_sequence, sequence(before.at(-1)!, true)) >= 0 ? page.cut : tailCut;
+          if (cut && compareSequence(last, cut.cut_sequence) < 0 && (!page.newer
+            || page.newer.cut_sequence !== cut.cut_sequence || page.newer.event_sequence_cut !== cut.event_sequence_cut
+            || page.newer.entry_sequence !== last)) {
+            page.newer = {session_id: this.sessionId, ...cut, entry_sequence: last, direction: 'newer'};
+            changed = true;
+          }
+        }
       }
+    };
+    restoreRetiredEdges(ordered, retained);
+    if (this.readingAperture) {
+      // Other cached pages can overlap a selected reading interval. Only its
+      // own surviving pages can cover an edge the user has just lost.
+      const selected = new Set(this.readingAperture);
+      const before = ordered.filter(page => selected.has(page));
+      const after = before.filter(page => keep.has(page));
+      if (after.length !== before.length) restoreRetiredEdges(before, after);
+      this.readingAperture = this.readingAperture.filter(page => keep.has(page));
     }
     const ids = new Set(retained.flatMap(page => page.entryIds));
     this.pages = this.pages.filter(page => keep.has(page));
-    if (this.readingAperture) this.readingAperture = this.readingAperture.filter(page => keep.has(page));
     for (const [id, entry] of this.entries) {
       if (!ids.has(id)) { this.entries.delete(id); changed = true; continue; }
       if (bodies.has(id)) continue;
@@ -5177,6 +5227,11 @@ function projectSessionSummary(value: Record<string, unknown>): SessionSummary {
   };
 }
 
+function isUserEntry(entry: ProtocolEntry): boolean {
+  return entry.entry_kind === 'USER_MESSAGE' || entry.entry_kind === 'USER_STEER'
+    || entry.entry_kind === 'PLAN_CONTINUATION' || entry.entry_kind === 'TERMINAL_OBSERVATION';
+}
+
 function projectEntries(
   entries: ProtocolEntry[],
   activeTurnIds: ReadonlySet<string>,
@@ -5186,12 +5241,7 @@ function projectEntries(
   const requests = new Map<string, Message>();
   const programResults: ProtocolEntry[] = [];
   for (const entry of entries) {
-    if (
-      entry.entry_kind === 'USER_MESSAGE'
-      || entry.entry_kind === 'USER_STEER'
-      || entry.entry_kind === 'PLAN_CONTINUATION'
-      || entry.entry_kind === 'TERMINAL_OBSERVATION'
-    ) {
+    if (isUserEntry(entry)) {
       const continuationBody = entry.entry_kind === 'PLAN_CONTINUATION'
         ? projectPlanContinuation(decodeContent(entry.content)) : undefined;
       if (entry.entry_kind === 'PLAN_CONTINUATION' && continuationBody === undefined) continue;

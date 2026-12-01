@@ -2101,6 +2101,16 @@ export function SessionWorkbench({
     publishProjection(next, active instanceof CanonicalHistoryView ? undefined : active);
   }, [ownsHistoryReader, publishProjection]);
 
+  const readProcessPrompt = useCallback(async (finalId: string, signal: AbortSignal) => {
+    const active = connectionRef.current ?? historyRef.current;
+    if (!active?.readProcessPrompt) throw new Error('本地服务未连接。');
+    const readSignal = AbortSignal.any([historyReadAbort.current.signal, signal]);
+    const message = await active.readProcessPrompt(finalId, readSignal);
+    readSignal.throwIfAborted();
+    if (!ownsHistoryReader(active)) throw new Error('会话已经切换。');
+    return message;
+  }, [ownsHistoryReader]);
+
   const hydrateEntries = useCallback(async (ids: string[], includeReasoning = false) => {
     const active = connectionRef.current ?? historyRef.current;
     if (!active?.hydrateEntries) throw new Error('本地服务未连接。');
@@ -2228,6 +2238,7 @@ export function SessionWorkbench({
           onLoadHistory={reading ? undefined : loadHistory}
           onReadLatestHistory={readLatestHistory}
           onReadProcessEnd={reading ? undefined : readProcessEnd}
+          onReadProcessPrompt={reading ? undefined : readProcessPrompt}
           onHydrateEntries={reading ? undefined : hydrateEntries}
           onRetainHistory={reading ? undefined : retainHistory}
           interruptionNotices={reading ? reading.presentation.interruptionNotices : mergedProjection.interruptionNotices}

@@ -310,6 +310,84 @@ it.each(['enter_plan', 'exit_plan'])(
   },
 );
 
+it.each(['cached', 'cold'] as const)('reads the %s original prompt without changing the completed process window', async mode => {
+  const prompt = JSON.stringify({parts:[{type:'text',text:'请识别图表曲线数值'}]});
+  const content = {...blob(prompt),media_type:'application/vnd.pulsara.prompt+json'};
+  const initial = entry('initial',1,{entry_owner_kind:'EXECUTED_TURN',entry_kind:'USER_MESSAGE',root_final:false,
+    fork_eligible:false,blocks:[],content});
+  const final = entry('final',mode==='cached'?2:300,{entry_owner_kind:'EXECUTED_TURN'});
+  const calls = fixture((url,body)=>{
+    if(url.endsWith('/context')) return context(body,{groups:[{
+      owner_kind:'EXECUTED_TURN',owner_id:'turn:root',initial_entry_id:'initial',final_entry_id:'final',
+    }]});
+    if(url.endsWith('/window')) return {session_id:'session:test',cut_sequence:'300',event_sequence_cut:'30',entries:[initial]};
+    if(url.endsWith('/read-content')) return {content:{...content,complete_size:content.size,offset_bytes:'0',complete:true,
+      content:inline(prompt).inline_content}};
+    throw Error(url);
+  });
+  const reader = new CanonicalHistoryView('session:test',{path:'/missing',outcome:'MISSING',reason:null},
+    snapshot(mode==='cached'?[initial,final]:[final],undefined,`${final.entry_sequence}`));
+  await reader.initialize();await flush();
+  const before = reader.current();
+  const original = await reader.readProcessPrompt('final',new AbortController().signal);
+  expect(original).toMatchObject({id:'initial',entrySequence:1,role:'user',body:'请识别图表曲线数值',
+    promptContent:{parts:[{type:'text',text:'请识别图表曲线数值'}]}});
+  expect(calls.filter(call=>call.url.endsWith('/window')).map(call=>call.body)).toEqual(mode==='cached'?[]:[{
+    anchor_entry_id:'initial',maximum_entries:1,maximum_serialized_bytes:2<<20,
+  }]);
+  expect(calls.filter(call=>call.url.endsWith('/read-content')).map(call=>call.body.entry_id)).toEqual(['initial']);
+  const after = reader.current();
+  expect(after.history!.readingOwner).toBe(before.history!.readingOwner);
+  expect(after.history!.windows).toEqual(before.history!.windows);
+  expect(after.messages.map(message=>message.id)).toEqual(before.messages.map(message=>message.id));
+});
+
+it.each(['owner', 'session', 'cut'] as const)('rejects a prompt with incorrect %s and allows a fresh exact read', async mismatch => {
+  const initial = entry('initial',1,{entry_owner_kind:'EXECUTED_TURN',entry_kind:'USER_MESSAGE',root_final:false,
+    fork_eligible:false,blocks:[],content:{media_type:'application/vnd.pulsara.prompt+json',...inline(JSON.stringify({parts:[{type:'text',text:'原始提示'}]}))}});
+  const final = entry('final',300,{entry_owner_kind:'EXECUTED_TURN'});
+  let retry = false;
+  fixture((url,body)=>{
+    if(url.endsWith('/context')) return context(body,{groups:[{
+      owner_kind:'EXECUTED_TURN',owner_id:'turn:root',initial_entry_id:'initial',final_entry_id:'final',
+    }]});
+    if(url.endsWith('/window')) return {session_id:!retry&&mismatch==='session'?'session:other':'session:test',
+      cut_sequence:!retry&&mismatch==='cut'?'0':'300',event_sequence_cut:'30',
+      entries:[{...initial,turn_id:!retry&&mismatch==='owner'?'turn:other':initial.turn_id}]};
+    throw Error(url);
+  });
+  const reader = new CanonicalHistoryView('session:test',{path:'/missing',outcome:'MISSING',reason:null},snapshot([final],undefined,'300'));
+  await reader.initialize();await flush();
+  const owner = reader.current().history!.readingOwner;
+  await expect(reader.readProcessPrompt('final',new AbortController().signal)).rejects.toMatchObject({code:'HISTORY_PROCESS_PROMPT_INVALID'});
+  retry = true;
+  await expect(reader.readProcessPrompt('final',new AbortController().signal)).resolves.toMatchObject({body:'原始提示'});
+  expect(reader.current().history!.readingOwner).toBe(owner);
+});
+
+it('discards an exact prompt read that settles after cancellation', async () => {
+  const pending = deferred<unknown>();
+  const initial = entry('initial',1,{entry_owner_kind:'EXECUTED_TURN',entry_kind:'USER_MESSAGE',blocks:[],content:blob('prompt')});
+  const final = entry('final',300,{entry_owner_kind:'EXECUTED_TURN'});
+  const calls = fixture((url,body)=>{
+    if(url.endsWith('/context')) return context(body,{groups:[{
+      owner_kind:'EXECUTED_TURN',owner_id:'turn:root',initial_entry_id:'initial',final_entry_id:'final',
+    }]});
+    if(url.endsWith('/window')) return pending.promise;
+    throw Error(url);
+  });
+  const reader = new CanonicalHistoryView('session:test',{path:'/missing',outcome:'MISSING',reason:null},snapshot([final],undefined,'300'));
+  await reader.initialize();await flush();
+  const controller = new AbortController();
+  const cancelled = expect(reader.readProcessPrompt('final',controller.signal)).rejects.toMatchObject({name:'AbortError'});
+  expect(calls.filter(call=>call.url.endsWith('/window'))).toHaveLength(1);
+  controller.abort();
+  pending.resolve({session_id:'session:test',cut_sequence:'300',event_sequence_cut:'30',entries:[initial]});
+  await cancelled;
+  expect(calls.some(call=>call.url.endsWith('/read-content'))).toBe(false);
+  expect(reader.current().messages.map(message=>message.id)).toEqual(['final']);
+});
+
 it('selects a bounded process-end aperture even with 10,000 adjacent cached entries, then pages continuously', async () => {
   const range = (a: number, b: number) => Array.from({length:b-a+1}, (_,i) => entry(`e:${a+i}`, a+i,
     {root_final:a+i===10000,fork_eligible:a+i===10000}));
@@ -360,6 +438,54 @@ it('selects a bounded process-end aperture even with 10,000 adjacent cached entr
   await reader.readHistory(middle.history!.windows[0].id,'newer');await flush();
   expect(reader.current().messages.map(message=>message.id)).toEqual(range(first,last+128).map(item=>item.entry_id));
 }, 20_000);
+
+it('restores the older edge of a selected process after eviction even when a duplicate tail stays cached', async () => {
+  const last = 277;
+  const firstOfTail = 150;
+  const initial = entry('e:1', 1, {entry_kind:'USER_MESSAGE',root_final:false,fork_eligible:false,blocks:[],
+    content:{media_type:'application/vnd.pulsara.prompt+json',
+      ...inline(JSON.stringify({parts:[{type:'text',text:'请识别图表曲线数值'}]}))}});
+  // The 128-entry tail fits in the byte window, but the preceding entry does not fit its buffer.
+  const tailContent = inline('x'.repeat(12_000));
+  const precedingContent = inline('x'.repeat(96_000));
+  const range = (first: number, end: number) => Array.from({length:end-first+1}, (_,index) => {
+    const sequence = first+index;
+    if (sequence === 1) return initial;
+    const content = sequence >= firstOfTail ? tailContent : sequence === firstOfTail-1 ? precedingContent : inline(`e:${sequence}`);
+    return entry(`e:${sequence}`,sequence,{root_final:sequence===last,fork_eligible:sequence===last,
+      blocks:[{block_id:`block:${sequence}`,block_kind:'TEXT',content}]});
+  });
+  const edge = (first: number) => ({...cursor,cut_sequence:String(last),entry_sequence:String(first)});
+  const calls = fixture((url,body) => {
+    if (url.endsWith('/context')) return context(body,{groups:[
+      {owner_kind:'EXECUTED_TURN',owner_id:'turn:root',initial_entry_id:initial.entry_id,final_entry_id:`e:${last}`},
+    ]});
+    if (url.endsWith('/window')) {
+      const end = body.cursor ? Number(body.cursor.entry_sequence)-1 : last;
+      const first = Math.max(1,end-127);
+      return {session_id:'session:test',cut_sequence:String(last),event_sequence_cut:'30',entries:range(first,end),
+        older_cursor:first>1 ? {...edge(first),direction:'older'} : undefined};
+    }
+    throw Error(url);
+  });
+  const reader = new CanonicalHistoryView('session:test',{path:'/missing',outcome:'MISSING',reason:null},
+    snapshot(range(firstOfTail,last),edge(firstOfTail),String(last)));
+  await reader.initialize();
+  await reader.readProcessEnd(`e:${last}`,new AbortController().signal);
+  await reader.readHistory(undefined,'older'); await flush();
+  expect(reader.current().history!.windows[0].entryIds[0]).toBe('e:22');
+
+  reader.retainHistory({visibleEntryIds:[`e:${last}`],pinnedEntryIds:[],anchorEntryId:`e:${last}`});
+  const trimmed = reader.current().history!;
+  expect(trimmed.windows[0].entryIds[0]).toBe(`e:${firstOfTail}`);
+  expect(trimmed.hasOlder).toBe(true);
+
+  await reader.readHistory(trimmed.windows[0].id,'older'); await flush();
+  await reader.readHistory(undefined,'older'); await flush();
+  expect(calls.filter(call=>call.body.cursor).map(call=>call.body.cursor.entry_sequence)).toEqual(['150','150','22']);
+  expect(reader.current().messages[0]).toMatchObject({id:initial.entry_id,role:'user',body:'请识别图表曲线数值'});
+  expect(reader.current().history!.hasOlder).toBe(false);
+});
 
 it.each(['cancel','superseded','context failure','not final'] as const)('keeps the old aperture when process-end navigation ends in %s', async mode => {
   const pending = deferred<unknown>(); let contextBody:any;
