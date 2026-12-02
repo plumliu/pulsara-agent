@@ -23,7 +23,7 @@ from urllib.parse import quote, unquote, urlsplit
 from pulsara_agent.media_types import AUDIO_TYPES, MEDIA_TYPES, VIDEO_TYPES
 from pulsara_agent.conversation_kernel.limits import STAGE2_LIMITS
 from pulsara_agent.local_source_binding import (
-    DIRECTORY_NOFOLLOW_FLAGS,
+    DIRECTORY_SEARCH_FLAGS,
     open_absolute_directory_nofollow,
     prepare_local_source_path,
 )
@@ -235,7 +235,7 @@ class Preview:
             if self.root_fd is None:
                 raise expired()
             try:
-                current = open_absolute_directory_nofollow(self.reading_root)
+                current = open_absolute_directory_nofollow(self.reading_root, search_only=True)
                 try:
                     before, after = os.fstat(self.root_fd), os.fstat(current)
                     if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
@@ -250,7 +250,7 @@ class Preview:
         # fstat alone misses unlink and atomic rename: verify the current path
         # through the same no-follow owner at every read boundary.
         try:
-            parent = open_absolute_directory_nofollow(self.path.parent)
+            parent = open_absolute_directory_nofollow(self.path.parent, search_only=True)
             try:
                 current = os.stat(self.path.name, dir_fd=parent, follow_symlinks=False)
             finally:
@@ -443,7 +443,7 @@ class Preview:
         directory = os.dup(self.root_fd)
         try:
             for part in parts[:-1]:
-                next_fd = os.open(part, DIRECTORY_NOFOLLOW_FLAGS, dir_fd=directory)
+                next_fd = os.open(part, DIRECTORY_SEARCH_FLAGS, dir_fd=directory)
                 os.close(directory)
                 directory = next_fd
             fd = os.open(
@@ -506,13 +506,13 @@ def open_preview(
         )
     item = Preview(connection_id, path, reading_root=root)
     try:
-        item.root_fd = open_absolute_directory_nofollow(root)
+        item.root_fd = open_absolute_directory_nofollow(root, search_only=True)
         if resources_only:
             if path.suffix.lower() not in HTML:
                 raise FilePreviewError("FILE_PREVIEW_UNSUPPORTED", "资源引用只用于 HTML 快照。", 415)
             item.kind, item.mime, item.resources_only = "html", "text/html", True
             return item
-        parent_fd = open_absolute_directory_nofollow(path.parent)
+        parent_fd = open_absolute_directory_nofollow(path.parent, search_only=True)
         try:
             item.fd = os.open(
                 path.name or ".",

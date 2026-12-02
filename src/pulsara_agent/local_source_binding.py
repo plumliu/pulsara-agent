@@ -14,6 +14,12 @@ DIRECTORY_NOFOLLOW_FLAGS = (
     | getattr(os, "O_NOFOLLOW", 0)
 )
 
+# A directory descriptor used only as an openat/fstatat base needs search
+# permission, even when its contents cannot be listed.
+DIRECTORY_SEARCH_FLAGS = DIRECTORY_NOFOLLOW_FLAGS | getattr(
+    os, "O_SEARCH", getattr(os, "O_PATH", 0)
+)
+
 # Darwin exposes these OS-owned top-level aliases as symlinks.  This is the
 # only alias policy shared by local package/Skill source owners; arbitrary
 # source parents and every source-tree member remain strictly no-follow.
@@ -39,15 +45,19 @@ def prepare_local_source_path(path: Path) -> Path:
     return Path(os.sep).joinpath(*alias, *prepared.parts[2:])
 
 
-def open_absolute_directory_nofollow(path: Path) -> int:
+def open_absolute_directory_nofollow(path: Path, *, search_only: bool = False) -> int:
     """Open an absolute directory through an all-components no-follow walk."""
 
     if not path.is_absolute():
         raise ValueError("absolute directory path required")
-    current = os.open(os.sep, DIRECTORY_NOFOLLOW_FLAGS)
+    flags = DIRECTORY_SEARCH_FLAGS if search_only else DIRECTORY_NOFOLLOW_FLAGS
+    if search_only and hasattr(os, "O_NOFOLLOW_ANY"):
+        # Darwin can check every component during a single pathname lookup.
+        return os.open(path, (flags & ~os.O_NOFOLLOW) | os.O_NOFOLLOW_ANY)
+    current = os.open(os.sep, flags)
     try:
         for component in path.parts[1:]:
-            next_fd = os.open(component, DIRECTORY_NOFOLLOW_FLAGS, dir_fd=current)
+            next_fd = os.open(component, flags, dir_fd=current)
             os.close(current)
             current = next_fd
         return current
@@ -84,6 +94,7 @@ def open_or_create_absolute_directory_nofollow(
 
 __all__ = [
     "DIRECTORY_NOFOLLOW_FLAGS",
+    "DIRECTORY_SEARCH_FLAGS",
     "open_absolute_directory_nofollow",
     "open_or_create_absolute_directory_nofollow",
     "prepare_local_source_path",

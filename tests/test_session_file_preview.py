@@ -406,6 +406,30 @@ def test_failed_csv_does_not_resume_after_the_bad_record(tmp_path):
             item.close()
 
 
+def test_preview_reads_known_files_inside_search_only_directories(tmp_path):
+    root = tmp_path.resolve() / "root"
+    assets = root / "assets"
+    assets.mkdir(parents=True)
+    page = root / "index.html"
+    page.write_text("<img src='assets/chart.jpg'>")
+    (assets / "chart.jpg").write_bytes(b"chart")
+    root.chmod(0o111)
+    assets.chmod(0o111)
+    try:
+        item = open_preview("one", page)
+        try:
+            item.check()
+            fd, mime = item.resource("assets/chart.jpg", images=False)
+            with os.fdopen(fd, "rb") as stream:
+                assert mime == "image/jpeg"
+                assert stream.read() == b"chart"
+        finally:
+            item.close()
+    finally:
+        root.chmod(0o700)
+        assets.chmod(0o700)
+
+
 def test_directory_root_and_ancestor_symlink_notice(tmp_path):
     item = open_preview("one", local_path("/", tmp_path.resolve()))
     try:
