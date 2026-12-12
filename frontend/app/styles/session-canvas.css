@@ -5,9 +5,22 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
-  background: var(--paper-deep);
+  background-color: var(--rail);
+  background-image: url("/assets/canvas-wave.svg"), radial-gradient(color-mix(in srgb, var(--blue) 15%, transparent) .7px, transparent .8px);
+  background-size: min(580px, 58%) auto, 16px 16px;
+  background-position: left bottom, center;
+  background-repeat: no-repeat, repeat;
 }
-.desktop-shell > .session-canvas { grid-area: 2 / 2; }
+.desktop-shell > .session-canvas,
+.desktop-shell > .session-canvas__drop-layer { grid-area: 2 / 2; }
+.session-canvas__drop-layer {
+  position: relative;
+  z-index: 75;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+  pointer-events: none;
+}
 .session-canvas[hidden],
 .session-canvas-window[hidden] {
   display: none;
@@ -61,8 +74,8 @@
 .session-canvas__tab[data-placed] { color: var(--ink); }
 .session-canvas__tab:hover { background: var(--paper); }
 .session-canvas__tab[data-selected] {
-  border-color: var(--line);
-  color: var(--ink);
+  border-color: color-mix(in srgb, var(--blue) 50%, var(--line));
+  color: var(--blue);
   background: var(--paper-solid);
 }
 .session-canvas__tab-select {
@@ -120,7 +133,7 @@
   width: max-content;
   min-width: 0;
   max-width: min(360px, calc(100vw - 16px));
-  padding: 10px;
+  padding: 15px 16px 13px;
   color: var(--ink);
   -webkit-app-region: no-drag;
 }
@@ -137,12 +150,13 @@
   gap: 6px;
 }
 .session-tab-close-menu__actions > button {
-  padding: 5px 8px;
-  border-radius: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--paper-solid);
   font-size: var(--type-small);
 }
-.session-tab-close-menu__actions > button:last-child { color: var(--red); }
-.session-tab-close-menu__actions > button:hover { background: var(--paper-deep); }
+.session-tab-close-menu__actions > button:last-child { color: var(--red); border-color: var(--red-soft); background: var(--red-soft); }
+.session-tab-close-menu__actions > button:first-child:hover { background: var(--paper-deep); }
+.session-tab-close-menu__actions > button:last-child:hover { border-color: var(--red); }
 .session-tab-close-menu__actions > button:focus-visible { outline: 1px solid var(--blue); }
 .session-tab-close-menu__actions > button:disabled { opacity: .55; }
 .session-canvas__tab-close:hover,
@@ -224,7 +238,7 @@
   color: var(--faint);
 }
 .session-required-composer__copy { display: grid; gap: 3px; }
-.session-required-composer__copy strong { color: var(--ink-soft); font: 650 var(--type-small) var(--serif); }
+.session-required-composer__copy strong { color: var(--ink-soft); font: 650 var(--type-small) var(--sans); }
 .session-required-composer__copy small { color: var(--faint); font-size: var(--type-label); line-height: 1.45; }
 .session-canvas-window {
   position: absolute;
@@ -234,9 +248,9 @@
   min-height: 0;
   container: session-canvas-window / inline-size;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: 13px;
   background: var(--paper-solid);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-sm), var(--shadow-md);
   outline: none;
 }
 .session-canvas-window[data-mode="maximized"] {
@@ -245,8 +259,26 @@
   box-shadow: none;
 }
 .session-canvas-window[data-mode="docked"] {
-  border-radius: 2px;
-  box-shadow: var(--shadow-sm);
+  border-radius: 0;
+  border-color: var(--line);
+  box-shadow: none;
+}
+.session-canvas-window[data-mode="floating"][data-focused] {
+  border-color: var(--blue);
+  box-shadow: 0 9px 32px color-mix(in srgb, var(--blue) 13%, transparent), var(--shadow-lg);
+}
+.session-canvas-window[data-mode="docked"][data-focused] > .session-canvas-window__title {
+  box-shadow: inset 3px 0 var(--blue);
+}
+.session-canvas-window[data-focused] .session-title h2 { color: var(--ink); }
+.session-canvas-window__identity > svg { flex: none; margin-right: 8px; color: var(--muted); }
+.session-canvas-window[data-focused] .session-canvas-window__identity > svg { color: var(--blue); }
+@container session-canvas-window (max-width: 420px) {
+  .session-canvas-window__identity > svg { display: none; }
+}
+/* Round the painted surfaces without clipping composer menus or tooltips. */
+.session-canvas-window[data-mode="floating"] :is(.workbench, .composer-wrap, .desktop-workspace) {
+  border-radius: 0 0 12px 12px;
 }
 .session-canvas-window[data-dock-conflict] {
   outline: 2px solid var(--amber);
@@ -262,7 +294,7 @@
   height: 36px;
   padding: 0 4px 0 10px;
   border-bottom: 1px solid var(--line);
-  border-radius: 8px 8px 0 0;
+  border-radius: 12px 12px 0 0;
   background: var(--paper-raised);
   cursor: grab;
   user-select: none;
@@ -355,6 +387,18 @@
   border: 2px solid color-mix(in srgb, var(--blue) 70%, var(--line));
   background: color-mix(in srgb, var(--blue) 11%, transparent);
   box-shadow: none;
+}
+.session-canvas__drop-layer .session-canvas__preview {
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  border-color: var(--blue);
+  padding: 0;
+}
+.session-canvas__drop-layer .session-canvas__preview > strong {
+  max-width: 100%;
+  padding: 8px 12px;
+  border-radius: 7px 0 8px;
+  background: var(--paper-raised);
+  color: var(--blue);
 }
 .session-canvas__drag-card,
 .session-canvas__flight {

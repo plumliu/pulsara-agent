@@ -22,27 +22,51 @@ def browser():
 
 def desktop_page(browser, *, width, platform, sidebar, surface=False):
     page = browser.new_page(viewport={"width": width, "height": 800})
-    classes = "pulsara-shell desktop-shell " + ("is-surface" if surface else "is-workbench")
+    classes = "pulsara-shell desktop-shell"
     if sidebar:
         classes += " sidebar-visible"
+    title = "Pulsara" if surface else '<div class="desktop-titlebar__session-tabs"></div>'
     controls = "" if platform == "darwin" else '''<div class="desktop-window-controls">
         <button aria-label="最小化">−</button><button aria-label="最大化或还原">□</button><button aria-label="关闭窗口">×</button></div>'''
-    page.set_content(f'''<main data-platform="{platform}" class="{classes}">
+    css = "\n".join((STYLES / f"{name}.css").read_text()
+                    for name in ("scheduled", "session-canvas", "base", "shell", "workbench",
+                                 "memory", "responsive", "desktop"))
+    page.set_content(f'''<style>* {{ box-sizing: border-box; }} body {{ margin: 0; }} button {{ border: 0; }}
+    {css}</style><main data-platform="{platform}" class="{classes}">
         <header class="desktop-titlebar">
             <button aria-label="切换会话侧栏">☰</button>
-            {controls}
+            {title}{controls}
         </header>
-        <div class="desktop-navigation"></div>
+        <div class="desktop-navigation"><aside class="session-sidebar">会话</aside></div>
     </main>''')
-    page.add_style_tag(content="* { box-sizing: border-box; } body { margin: 0; } button { border: 0; }")
-    for name in ("base", "shell", "workbench", "responsive", "desktop"):
-        page.add_style_tag(content=(STYLES / f"{name}.css").read_text())
     return page
+
+
+@pytest.mark.parametrize("width,sidebar", [(1000, False), (1440, False), (1440, True)])
+@pytest.mark.parametrize("view", ["memory-view", "scheduled-view"])
+def test_page_and_drag_preview_share_the_area_beside_navigation(browser, width, sidebar, view):
+    page = desktop_page(browser, width=width, platform="darwin", sidebar=sidebar, surface=True)
+    try:
+        page.locator(".desktop-shell").evaluate("""(shell, view) => {
+            shell.insertAdjacentHTML('beforeend', `
+                <div class="session-canvas__drop-layer"></div>
+                <div class="session-canvas" hidden></div>
+                <section class="surface-view ${view}"><div style="height: 1200px"></div></section>`);
+        }""", view)
+        navigation = page.locator(".desktop-navigation").bounding_box()
+        content = page.locator(".surface-view")
+        assert content.bounding_box() == page.locator(".session-canvas__drop-layer").bounding_box()
+        assert content.bounding_box() == {
+            "x": navigation["width"], "y": 44, "width": width - navigation["width"], "height": 756,
+        }
+        assert content.evaluate("node => getComputedStyle(node).overflowY") == "auto"
+    finally:
+        page.close()
 
 
 @pytest.mark.parametrize("width", [1000, 1440])
 @pytest.mark.parametrize("sidebar", [False, True])
-def test_entering_conversation_restores_sidebar_without_replaying_motion(browser, width, sidebar):
+def test_switching_pages_keeps_sidebar_without_replaying_motion(browser, width, sidebar):
     page = desktop_page(browser, width=width, platform="darwin", sidebar=sidebar,
                         surface=True)
     try:
@@ -53,19 +77,20 @@ def test_entering_conversation_restores_sidebar_without_replaying_motion(browser
             const samples = [];
             for (let visit = 0; visit < 2; visit++) {
                 await frame(); await frame();
-                shell.classList.replace('is-surface', 'is-workbench');
-                navigation.innerHTML = '<aside class="session-sidebar">会话</aside>';
+                const title = document.querySelector('.desktop-titlebar');
+                const tabs = document.createElement('div');
+                tabs.className = 'desktop-titlebar__session-tabs';
+                title.replaceChildren(title.firstElementChild, tabs);
                 for (let i = 0; i < 4; i++) {
                     samples.push({ width: navigation.getBoundingClientRect().width,
                         animations: shell.getAnimations({subtree: true}).length });
                     await frame();
                 }
-                shell.classList.replace('is-workbench', 'is-surface');
-                navigation.replaceChildren();
+                tabs.replaceWith('Pulsara');
             }
             return samples;
         }''')
-        expected = 314 if width > 1150 and sidebar else 62
+        expected = 226 if width > 1150 and sidebar else 62
         assert all(sample["width"] == expected for sample in result), result
         assert all(sample["animations"] == 0 for sample in result), result
     finally:
@@ -79,7 +104,6 @@ def test_manual_sidebar_toggles_keep_their_transition(browser, width):
         result = page.evaluate('''async () => {
             const shell = document.querySelector('.desktop-shell');
             const navigation = document.querySelector('.desktop-navigation');
-            navigation.innerHTML = '<aside class="session-sidebar">会话</aside>';
             const sidebar = navigation.firstElementChild;
             const frame = () => new Promise(requestAnimationFrame);
             await frame(); await frame();
@@ -100,7 +124,7 @@ def test_manual_sidebar_toggles_keep_their_transition(browser, width):
             }
             return samples;
         }''')
-        lower, upper = (62, 314) if width > 1150 else (-252, 0)
+        lower, upper = (62, 226) if width > 1150 else (-252, 0)
         assert all(lower < value < upper for value in result), result
     finally:
         page.close()

@@ -1,3 +1,4 @@
+import { DialogHeader } from './dialog-header';
 import { LoaderCircle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import Cropper, { type Area } from 'react-easy-crop';
@@ -34,7 +35,7 @@ export function AvatarCropDialog({ file, onSave, onClose }: {
   };
   return <dialog ref={dialog} className="model-config-dialog avatar-crop-dialog" aria-labelledby="avatar-crop-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <header><h2 id="avatar-crop-title">裁剪头像</h2></header>
+    <DialogHeader id="avatar-crop-title" title="裁剪头像" closeLabel="关闭头像裁剪" busy={Boolean(busy)} onClose={onClose} />
     <div className="avatar-crop-stage" aria-busy={busy || (!source && !error)} inert={busy}>
       {source ? <Cropper image={source.url} crop={crop} zoom={zoom} aspect={1} minZoom={1} maxZoom={3}
         onCropChange={setCrop} onZoomChange={setZoom} onCropAreaChange={(_, pixels) => setArea(pixels)}

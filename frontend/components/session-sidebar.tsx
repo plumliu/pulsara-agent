@@ -1,12 +1,10 @@
-import { Archive, ChevronRight, Ellipsis, Pencil, Folder, FolderOpen, LoaderCircle, Plus, Search, SquarePen, Trash2 } from 'lucide-react';
+import { Archive, ChevronRight, Ellipsis, Pencil, Folder, FolderOpen, LoaderCircle, Search, SquarePen, Trash2 } from 'lucide-react';
 import {
   useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type { RuntimeStatus, SessionSummary, SessionWorkspaceSelection, Workspace } from '../lib/pulsara-types';
 import type { LocalScheduledTasksApi, ScheduledTask } from '../lib/scheduled-tasks-api';
-import { desktopHost } from '../lib/desktop-host';
-import { BrandMark } from './brand-mark';
 import { isContextMenuKey, useContextMenu, type MenuItem } from './context-menu';
 import {
   getSessionPresence,
@@ -14,15 +12,14 @@ import {
   sessionPresenceLabels,
 } from './session-presence';
 
-const connectionLabels: Record<RuntimeStatus, string> = {
+const connectionLabels: Record<Exclude<RuntimeStatus, 'online'>, string> = {
   starting: '正在连接',
-  online: '已连接本地服务',
   reconnecting: '正在重新连接',
   offline: '连接已中断',
   failed: '连接失败',
 };
 
-interface SessionSidebarProps {
+interface SessionListProps {
   workspace: Workspace;
   sessions: SessionSummary[];
   activeSessionId: string;
@@ -30,8 +27,6 @@ interface SessionSidebarProps {
   sessionOpenErrors?: Readonly<Record<string, string | undefined>>;
   onSessionPointerDown?: (event: ReactPointerEvent, session: SessionSummary) => void;
   runtimeStatus: RuntimeStatus;
-  isOpen: boolean;
-  onClose: () => void;
   onSelectSession: (id: string) => void;
   onDeleteSession: (session: SessionSummary) => void;
   onArchiveSession: (session: SessionSummary) => void;
@@ -103,14 +98,14 @@ function SessionItem({
   activeSessionId: string;
   opening: boolean;
   openError?: string;
-  onSessionPointerDown?: SessionSidebarProps['onSessionPointerDown'];
+  onSessionPointerDown?: SessionListProps['onSessionPointerDown'];
   onSelectSession: (id: string) => void;
   onDeleteSession: (session: SessionSummary) => void;
   onArchiveSession: (session: SessionSummary) => void;
   onRenameSession: (session: SessionSummary) => void;
-  onRefreshSessions: SessionSidebarProps['onRefreshSessions'];
+  onRefreshSessions: SessionListProps['onRefreshSessions'];
   scheduledApi: LocalScheduledTasksApi;
-  onTaskNotice: SessionSidebarProps['onTaskNotice'];
+  onTaskNotice: SessionListProps['onTaskNotice'];
 }) {
   const presence = getSessionPresence(session, activeSessionId);
   const { open } = useContextMenu();
@@ -180,7 +175,32 @@ function SessionItem({
   );
 }
 
-export function SessionSidebar({
+export function SessionSidebar({ isOpen, onClose, databaseBlocked, ...props }: SessionListProps & {
+  isOpen: boolean;
+  onClose: () => void;
+  databaseBlocked: boolean;
+}) {
+  return (
+    <>
+      <button
+        className={`mobile-scrim${isOpen ? ' is-visible' : ''}`}
+        onClick={onClose}
+        aria-label="关闭会话侧栏"
+        tabIndex={isOpen ? 0 : -1}
+      />
+      <aside className="session-sidebar" inert={!isOpen}>
+        {databaseBlocked ? (
+          <>
+            <header className="sidebar-actions"><h2>会话列表</h2></header>
+            <p className="session-group-empty">本地数据服务暂不可用</p>
+          </>
+        ) : <SessionList {...props} />}
+      </aside>
+    </>
+  );
+}
+
+function SessionList({
   workspace,
   sessions,
   activeSessionId,
@@ -188,8 +208,6 @@ export function SessionSidebar({
   sessionOpenErrors,
   onSessionPointerDown,
   runtimeStatus,
-  isOpen,
-  onClose,
   onSelectSession,
   onDeleteSession,
   onArchiveSession,
@@ -203,8 +221,7 @@ export function SessionSidebar({
   onNotify,
   canCreateSession,
   onOpenSearch,
-}: SessionSidebarProps) {
-  const shortcutModifier = desktopHost()?.platform === 'darwin' ? '⌘' : 'Ctrl';
+}: SessionListProps) {
   const [scrollbarNearby, setScrollbarNearby] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [creatingGroup, setCreatingGroup] = useState<string | null>(null);
@@ -280,141 +297,121 @@ export function SessionSidebar({
 
   return (
     <>
-      <button
-        className={`mobile-scrim${isOpen ? ' is-visible' : ''}`}
-        onClick={onClose}
-        aria-label="关闭会话侧栏"
-        tabIndex={isOpen ? 0 : -1}
-      />
-      <aside className="session-sidebar" inert={!isOpen}>
-        <header className="brand-row">
-          <div className="brand-lockup">
-            <BrandMark compact />
-            <h1>Pulsara</h1>
-          </div>
-          <span className={`runtime-dot runtime-dot--${runtimeStatus}`} title={connectionLabels[runtimeStatus]} />
-        </header>
-
-        <button className="sidebar-search" onClick={onOpenSearch}>
-          <Search size={14} />
-          <span>搜索会话</span>
-          <kbd>{shortcutModifier} K</kbd>
+      <header className="sidebar-actions">
+        <h2>会话列表</h2>
+        <button type="button" aria-label="搜索会话" title="搜索会话" onClick={onOpenSearch}>
+          <Search size={16} aria-hidden="true" />
         </button>
-
-        <button className="new-session" disabled={!canCreateSession || creatingGroup !== null} onClick={onNewSession}>
-          <Plus size={14} />
-          <span>新建会话</span>
-          <kbd>{shortcutModifier} N</kbd>
+        <button type="button" aria-label="新建会话" title="新建会话" disabled={!canCreateSession || creatingGroup !== null} onClick={onNewSession}>
+          <SquarePen size={16} aria-hidden="true" />
         </button>
+      </header>
 
-        <section className="session-list" aria-label="会话目录">
-          <div className="session-list__scroll" data-scrollbar-visible={scrollbarNearby || undefined}
-            onPointerMove={event => {
-              if (event.pointerType === 'touch') return;
-              const edge = event.currentTarget.getBoundingClientRect().right;
-              setScrollbarNearby(event.clientX >= edge - 24);
-            }}
-            onPointerLeave={() => setScrollbarNearby(false)}>
-            <section className="session-section" aria-label="从目录中打开">
-              <div className="session-group-heading">
-              <button
-                className={`session-section__toggle${projectsCollapsed ? '' : ' is-expanded'}`}
-                type="button"
-                aria-expanded={!projectsCollapsed}
-                onClick={() => toggleGroup('section:projects')}
-              >
-                <strong>从目录中打开</strong><ChevronRight size={12} />
-              </button>
-              {addButton('section:projects', '选择目录并创建会话')}
-              </div>
-              {!projectsCollapsed && (
-                <div className="session-projects">
-                  {groupedSessions.projects.length === 0 && <span className="session-group-empty">还没有从目录中打开的会话</span>}
-                  {groupedSessions.projects.map((project, index) => {
-                    const collapsed = collapsedGroups.has(project.key);
-                    const sessionListId = `project-session-list-${index}`;
-                    const ProjectIcon = collapsed ? Folder : FolderOpen;
-                    return (
-                      <section className="session-project" key={project.key} aria-label={`${project.label} 会话`}>
-                        <div className="session-group-heading">
-                        <button
-                          className={`session-project__toggle${collapsed ? '' : ' is-expanded'}`}
-                          type="button"
-                          title={project.path || project.label}
-                          aria-expanded={!collapsed}
-                          aria-controls={sessionListId}
-                          onClick={() => toggleGroup(project.key)}
-                        >
-                          <ProjectIcon size={13} /><strong>{project.label}</strong><ChevronRight size={12} />
-                        </button>
-                        {addButton(project.key, `在 ${project.label} 中创建会话`, { kind: 'project', path: project.path })}
+      <section className="session-list" aria-label="会话目录">
+        <div className="session-list__scroll" data-scrollbar-visible={scrollbarNearby || undefined}
+          onPointerMove={event => {
+            if (event.pointerType === 'touch') return;
+            const edge = event.currentTarget.getBoundingClientRect().right;
+            setScrollbarNearby(event.clientX >= edge - 24);
+          }}
+          onPointerLeave={() => setScrollbarNearby(false)}>
+          <section className="session-section" aria-label="从目录中打开">
+            <div className="session-group-heading">
+            <button
+              className={`session-section__toggle${projectsCollapsed ? '' : ' is-expanded'}`}
+              type="button"
+              aria-expanded={!projectsCollapsed}
+              onClick={() => toggleGroup('section:projects')}
+            >
+              <strong>从目录中打开</strong><ChevronRight size={12} />
+            </button>
+            {addButton('section:projects', '选择目录并创建会话')}
+            </div>
+            {!projectsCollapsed && (
+              <div className="session-projects">
+                {groupedSessions.projects.length === 0 && <span className="session-group-empty">还没有从目录中打开的会话</span>}
+                {groupedSessions.projects.map((project, index) => {
+                  const collapsed = collapsedGroups.has(project.key);
+                  const sessionListId = `project-session-list-${index}`;
+                  const ProjectIcon = collapsed ? Folder : FolderOpen;
+                  return (
+                    <section className="session-project" key={project.key} aria-label={`${project.label} 会话`}>
+                      <div className="session-group-heading">
+                      <button
+                        className={`session-project__toggle${collapsed ? '' : ' is-expanded'}`}
+                        type="button"
+                        title={project.path || project.label}
+                        aria-expanded={!collapsed}
+                        aria-controls={sessionListId}
+                        onClick={() => toggleGroup(project.key)}
+                      >
+                        <ProjectIcon size={13} /><strong>{project.label}</strong><ChevronRight size={12} />
+                      </button>
+                      {addButton(project.key, `在 ${project.label} 中创建会话`, { kind: 'project', path: project.path })}
+                      </div>
+                      {!collapsed && (
+                        <div className="session-project__sessions" id={sessionListId}>
+                          {project.sessions.map((session) => (
+                            <SessionItem
+                              key={session.id}
+                              session={session}
+                              activeSessionId={activeSessionId}
+                              opening={openingSessionId === session.id}
+                              openError={sessionOpenErrors?.[session.id]}
+                              onSessionPointerDown={onSessionPointerDown}
+                              onSelectSession={onSelectSession}
+                              onDeleteSession={onDeleteSession} onArchiveSession={onArchiveSession} onRenameSession={onRenameSession} onRefreshSessions={onRefreshSessions}
+                              scheduledApi={scheduledApi} onTaskNotice={onTaskNotice}
+                            />
+                          ))}
                         </div>
-                        {!collapsed && (
-                          <div className="session-project__sessions" id={sessionListId}>
-                            {project.sessions.map((session) => (
-                              <SessionItem
-                                key={session.id}
-                                session={session}
-                                activeSessionId={activeSessionId}
-                                opening={openingSessionId === session.id}
-                                openError={sessionOpenErrors?.[session.id]}
-                                onSessionPointerDown={onSessionPointerDown}
-                                onSelectSession={onSelectSession}
-                                onDeleteSession={onDeleteSession} onArchiveSession={onArchiveSession} onRenameSession={onRenameSession} onRefreshSessions={onRefreshSessions}
-                                scheduledApi={scheduledApi} onTaskNotice={onTaskNotice}
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </section>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            <section className="session-section session-section--quick" aria-label="快速开始">
-              <div className="session-group-heading">
-              <button
-                className={`session-section__toggle${quickCollapsed ? '' : ' is-expanded'}`}
-                type="button"
-                aria-expanded={!quickCollapsed}
-                onClick={() => toggleGroup('section:quick')}
-              >
-                <strong>快速开始</strong><ChevronRight size={12} />
-              </button>
-              {addButton('section:quick', '创建快速开始会话', { kind: 'quick' })}
+                      )}
+                    </section>
+                  );
+                })}
               </div>
-              {!quickCollapsed && (
-                <div className="session-section__sessions">
-                  {groupedSessions.quick.length === 0 && <span className="session-group-empty">还没有快速开始会话</span>}
-                  {groupedSessions.quick.map((session) => (
-                    <SessionItem
-                      key={session.id}
-                      session={session}
-                      activeSessionId={activeSessionId}
-                      opening={openingSessionId === session.id}
-                      openError={sessionOpenErrors?.[session.id]}
-                      onSessionPointerDown={onSessionPointerDown}
-                      onSelectSession={onSelectSession}
-                      onDeleteSession={onDeleteSession} onArchiveSession={onArchiveSession} onRenameSession={onRenameSession} onRefreshSessions={onRefreshSessions}
-                      scheduledApi={scheduledApi} onTaskNotice={onTaskNotice}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
-        </section>
+            )}
+          </section>
 
-        <div className="sidebar-footer">
-          <div className="connection-line">
-            <span className={`runtime-dot runtime-dot--${runtimeStatus}`} />
-            <span>{connectionLabels[runtimeStatus]}</span>
-          </div>
-
+          <section className="session-section session-section--quick" aria-label="快速开始">
+            <div className="session-group-heading">
+            <button
+              className={`session-section__toggle${quickCollapsed ? '' : ' is-expanded'}`}
+              type="button"
+              aria-expanded={!quickCollapsed}
+              onClick={() => toggleGroup('section:quick')}
+            >
+              <strong>快速开始</strong><ChevronRight size={12} />
+            </button>
+            {addButton('section:quick', '创建快速开始会话', { kind: 'quick' })}
+            </div>
+            {!quickCollapsed && (
+              <div className="session-section__sessions">
+                {groupedSessions.quick.length === 0 && <span className="session-group-empty">还没有快速开始会话</span>}
+                {groupedSessions.quick.map((session) => (
+                  <SessionItem
+                    key={session.id}
+                    session={session}
+                    activeSessionId={activeSessionId}
+                    opening={openingSessionId === session.id}
+                    openError={sessionOpenErrors?.[session.id]}
+                    onSessionPointerDown={onSessionPointerDown}
+                    onSelectSession={onSelectSession}
+                    onDeleteSession={onDeleteSession} onArchiveSession={onArchiveSession} onRenameSession={onRenameSession} onRefreshSessions={onRefreshSessions}
+                    scheduledApi={scheduledApi} onTaskNotice={onTaskNotice}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
         </div>
-      </aside>
+      </section>
+
+      {runtimeStatus !== 'online' && (
+        <div className="connection-line" role="status" data-state={runtimeStatus}>
+          {connectionLabels[runtimeStatus]}
+        </div>
+      )}
     </>
   );
 }

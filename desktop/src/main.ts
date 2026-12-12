@@ -154,10 +154,10 @@ async function destroyWindow() {
 
 function windowsControlsOverlay() {
   const dark = uiPreferences.read()['pulsara-theme'] === 'dark';
-  return {height:44, color:dark ? '#202228' : '#faf8f2', symbolColor:dark ? '#dad5cb' : '#32343d'};
+  return {height:44, color:dark ? '#202228' : '#f6f8fc', symbolColor:dark ? '#d8dfec' : '#35425c'};
 }
 function createWindow(session?: Electron.Session) {
-  window = new BrowserWindow({width:1440, height:920, minWidth:760, minHeight:520, backgroundColor:'#f3f0e7', title:'Pulsara',
+  window = new BrowserWindow({width:1440, height:920, minWidth:760, minHeight:520, backgroundColor:'#f4f7fc', title:'Pulsara',
     ...(process.platform !== 'darwin' ? {icon:desktopIcon} : {}),
     titleBarStyle:process.platform === 'darwin' ? 'hiddenInset' : 'hidden', trafficLightPosition:{x:16,y:16},
     ...(windowsHost ? {titleBarOverlay:windowsControlsOverlay(), autoHideMenuBar:true} : {}),

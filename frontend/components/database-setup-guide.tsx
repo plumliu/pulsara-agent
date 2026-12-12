@@ -60,7 +60,7 @@ export function DatabaseSetupGuide({
         <p>{copy.detail}</p>
       </div>
       <button className="primary-action" onClick={onOpenSettings}>
-        前往通用设置 <ArrowRight size={14} />
+        前往本地服务 <ArrowRight size={14} />
       </button>
     </section>
   );

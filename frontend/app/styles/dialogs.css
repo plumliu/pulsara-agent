@@ -1,0 +1,81 @@
+/* Native settings dialogs and portal dialogs use the same surface and controls. */
+.overlay-root, .session-dialog-overlay, .scheduled-overlay, .capability-add-panel {
+  position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
+  grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); padding: 20px;
+}
+.session-dialog-overlay { z-index: 120; }
+.overlay-scrim, .capability-add-panel__backdrop { position: absolute; inset: 0; }
+.overlay-scrim, .session-dialog-overlay, .session-search-overlay, .scheduled-overlay,
+.capability-add-panel__backdrop, .model-config-dialog::backdrop, .database-reset-dialog::backdrop {
+  background: rgb(17 32 64 / 24%); backdrop-filter: blur(4px);
+}
+.model-config-dialog, .database-reset-dialog, .new-session-dialog, .session-dialog,
+.session-search-dialog, .scheduled-dialog, .capability-add-panel > section {
+  --dialog-pad: 26px;
+  color: var(--ink);
+  background: var(--paper-solid); border: 1px solid var(--line); border-radius: 18px;
+  box-shadow: 0 6px 20px #1024480d, 0 24px 76px #1024482e;
+}
+.new-session-dialog, .scheduled-dialog, .capability-add-panel > section, .session-dialog {
+  position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  max-height: calc(100dvh - 48px); overflow: hidden; animation: dialog-in .16s ease-out;
+}
+.dialog-header {
+  display: flex; align-items: center; flex: none; gap: 10px;
+  padding: 20px var(--dialog-pad) 18px; background: var(--paper-solid);
+}
+.dialog-header h2 { margin: 0; overflow-wrap: anywhere; font: 650 var(--type-heading-small)/1.4 var(--sans); letter-spacing: -.03em; }
+.dialog-close {
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+  margin: 0 -6px 0 auto; padding: 0; border-radius: 8px; color: var(--muted); background: transparent;
+}
+.dialog-close:hover { color: var(--ink); background: var(--paper-deep); }
+.dialog-badge {
+  min-width: 0; padding: 3px 8px; border-radius: 6px; background: var(--blue-soft);
+  color: var(--blue); font-size: var(--type-label); line-height: 1.5; overflow-wrap: anywhere;
+}
+.dialog-body, .capability-add-panel .capability-dialog-body {
+  min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 4px var(--dialog-pad) 24px;
+}
+.dialog-field-label, .workspace-path-field > label, .capability-add-panel .capability-field > :is(span,label),
+.scheduled-form-body > label, .scheduled-fields > label, .scheduled-form-body legend {
+  color: var(--ink-soft); font-size: var(--type-small); font-weight: 550;
+}
+.dialog-field-label { display: block; margin-bottom: 8px; }
+.dialog-actions {
+  flex: none; padding: 16px var(--dialog-pad); border-top: 1px solid var(--line); background: var(--paper-solid);
+}
+.dialog-status { margin-right: auto; color: var(--muted); font-size: var(--type-small); }
+.form-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.form-actions button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 35px;
+  padding: 7px 15px; font-size: var(--type-small); font-weight: 550; white-space: nowrap;
+  border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink-soft);
+}
+.form-actions button:hover:not(:disabled) { border-color: var(--line-strong); background: var(--paper-raised); color: var(--ink); }
+.form-actions .primary-action { border-color: var(--blue); background: var(--blue); color: var(--paper); }
+.form-actions .primary-action:hover:not(:disabled) { background: var(--blue); color: var(--paper); border-color: var(--blue); filter: brightness(.94); }
+.form-actions :is(.database-reset-confirm, .scheduled-delete-action, .is-danger), .form-actions :is(.database-reset-confirm, .scheduled-delete-action, .is-danger):hover:not(:disabled) { background: var(--red); border-color: var(--red); color: white; }
+
+:is(.settings-form-grid, .dialog-body, .capability-add-panel .capability-dialog-body, .interaction-mcp-editor .capability-dialog-body, .interaction-text-answer) {
+  & :is(input:where(:not([type=checkbox], [type=radio], [type=file])), select, textarea) {
+    min-width: 0; width: 100%; height: 39px; padding: 0 var(--field-end-padding, 12px) 0 12px; font-size: var(--type-control); font-weight: 400;
+    background-color: var(--paper-solid); border: 1px solid var(--line-strong); color: var(--ink);
+    border-radius: 8px; text-overflow: ellipsis;
+    &:disabled { color: var(--faint); background-color: var(--paper-raised); border-color: var(--line); opacity: 1; }
+    &:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
+    &::placeholder { color: var(--faint); }
+  }
+  & textarea { height: auto; padding: 9px 12px; line-height: 1.55; resize: vertical; }
+}
+@media (max-width: 620px) {
+  .overlay-root, .session-dialog-overlay, .scheduled-overlay, .capability-add-panel { padding: 12px; }
+  .model-config-dialog, .database-reset-dialog, .new-session-dialog, .session-dialog,
+  .session-search-dialog, .scheduled-dialog, .capability-add-panel > section { --dialog-pad: 18px; }
+  .new-session-dialog, .scheduled-dialog, .capability-add-panel > section, .session-dialog { max-height: calc(100dvh - 24px); }
+  .dialog-header { padding-block: 14px; }
+  .dialog-actions { padding-block: 12px max(12px, env(safe-area-inset-bottom)); }
+  .form-actions button { padding-inline: 10px; }
+  .form-actions { gap: 7px; }
+}

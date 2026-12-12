@@ -1,5 +1,6 @@
+import { DialogHeader } from './dialog-header';
 import { useEffect, useState } from 'react';
-import { FileInput, LoaderCircle, X } from 'lucide-react';
+import { FileInput, LoaderCircle } from 'lucide-react';
 import type { McpImportPreview, McpImportSelection, McpImportSource } from '../lib/pulsara-types';
 
 export function McpImporter({ onPreview, onImport, onClose }: {
@@ -54,7 +55,10 @@ export function McpImporter({ onPreview, onImport, onClose }: {
   const classified = item?.fields.every((field) => field.private || field.target === 'endpoint' || field.target.startsWith('oauth:') || classifications[field.target]);
   return <div className="capability-add-panel" role="dialog" aria-modal="true" aria-label="导入 MCP 配置">
     <div className="capability-add-panel__backdrop" onClick={busy ? undefined : onClose} />
-    <section><header><div><span>从 JSON / JSONC 导入 MCP</span><h2>导入 MCP 配置</h2></div><button aria-label="关闭" disabled={busy} onClick={onClose}><X size={16} /></button></header>
+    <section>
+      <DialogHeader title="导入 MCP 配置" closeLabel="关闭" busy={busy} onClose={onClose}>
+        <span className="dialog-badge">JSON / JSONC</span>
+      </DialogHeader>
       <div className="capability-dialog-body">
       <label className="capability-field"><span>读取配置文件</span><input type="file" accept=".json,.jsonc,application/json" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 1024 * 1024) { setError('文件超过 MCP 配置的 1 MiB 上限。'); return; } setBusy(true); void file.text().then((content) => changeSource({content}), () => setError('无法读取所选文件。')).finally(() => setBusy(false)); }} /></label>
       <label className="capability-field"><span>或粘贴 JSON / JSONC</span><textarea aria-label="配置内容" value={source.content} disabled={busy} rows={7} onChange={(event) => changeSource({content: event.target.value})} spellCheck={false} /></label>
@@ -84,7 +88,7 @@ export function McpImporter({ onPreview, onImport, onClose }: {
       </div>}
       {error && <p role="alert">{error}</p>}
       </div>
-      <footer><button className="secondary-action" disabled={busy} onClick={onClose}>关闭</button><button className="capability-primary" disabled={busy || !item || Boolean(item.issues.length) || !classified || installed.has(selected)} onClick={() => void submit()}>{busy ? <LoaderCircle size={14} /> : <FileInput size={14} />}{installed.has(selected) ? '已导入' : '确认导入此服务'}</button></footer>
+      <footer className="dialog-actions form-actions"><button className="secondary-action" disabled={busy} onClick={onClose}>关闭</button><button className="primary-action" disabled={busy || !item || Boolean(item.issues.length) || !classified || installed.has(selected)} onClick={() => void submit()}>{busy ? <LoaderCircle size={14} /> : <FileInput size={14} />}{installed.has(selected) ? '已导入' : '确认导入此服务'}</button></footer>
     </section>
   </div>;
 }

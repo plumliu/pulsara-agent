@@ -1767,9 +1767,11 @@ function InteractionCard({
       {!capabilityLoaded && <InteractionCardHeader
         icon={interactionKind === 'tool-confirmation' ? ShieldCheck : interactionKind === 'plan-question' ? FileQuestion : ListChecks}
         title={interactionKind === 'tool-confirmation' ? '允许本次操作？' : interactionKind === 'plan-question' ? '先确认一个选择' : interactionKind === 'capability-form' ? '需要你的配置' : '方案已准备好'}
-        tone={interactionKind === 'tool-confirmation' ? 'amber' : interactionKind === 'plan-question' ? 'violet' : 'blue'}
-        subtitle={interactionKind === 'tool-confirmation' ? '仅本次操作' : undefined}
-      />}
+        tone={interactionKind === 'tool-confirmation' ? 'amber' : 'blue'}
+        scope={interactionKind === 'tool-confirmation' ? '仅本次操作' : undefined}
+      >
+        {(interaction.kind === 'plan-question' || interaction.kind === 'plan-draft') && expiresAtUtc && <p className="interaction-plan-deadline" aria-live="off"><Clock3 size={13} aria-hidden="true" /><span>{expired ? '等待已到期，正在更新状态…' : `剩余 ${Math.floor(secondsLeft / 60)} 分 ${secondsLeft % 60} 秒`}</span></p>}
+      </InteractionCardHeader>}
       {!content && !loadError && <div className="interaction-loading" role="status"><LoaderCircle size={18} /> <div>正在准备内容…<span className="interaction-skeleton" /><span className="interaction-skeleton is-short" /></div></div>}
       {loadError && <div className="interaction-error" role="alert"><CircleAlert size={18} /><span>{loadError}</span></div>}
       {content?.kind === 'capability-form' && <CapabilityInteractionEditor form={content.form} onResolve={resolution => onResolve(interaction, resolution)} />}
@@ -1783,26 +1785,25 @@ function InteractionCard({
               <small>{toolBusy ? '确认后会继续更新' : expired ? '正在等待确认状态更新' : <time dateTime={expiresAtUtc} aria-live="off">截至 {new Date(expiresAtUtc).toLocaleTimeString('zh-CN')}</time>}</small>
             </div>
           </div>
-          <div className="interaction-actions">
+          <div className="form-actions">
             <button disabled={toolDisabled} onClick={() => void resolve({ kind: 'tool', decision: 'deny' })}>拒绝</button>
-            <button className="is-primary" disabled={toolDisabled} onClick={() => void resolve({ kind: 'tool', decision: 'allow' })}>{toolBusy ? <LoaderCircle size={13} /> : <Check size={13} />} 允许本次操作</button>
+            <button className="primary-action" disabled={toolDisabled} onClick={() => void resolve({ kind: 'tool', decision: 'allow' })}>{toolBusy ? <LoaderCircle size={13} /> : <Check size={13} />} 允许本次操作</button>
           </div>
         </div>
       </>}
-      {(interaction.kind === 'plan-question' || interaction.kind === 'plan-draft') && expiresAtUtc && <p className="interaction-plan-deadline" aria-live="off"><Clock3 size={13} aria-hidden="true" /><span>{expired ? '等待已到期，正在更新状态…' : `等待答复 · 剩余 ${Math.floor(secondsLeft / 60)} 分 ${secondsLeft % 60} 秒`}</span></p>}
       {content?.kind === 'plan-question' && <>
         <p className="interaction-question">{content.question}</p>
         <div className="plan-options">
           {content.options.map((option, index) => <button key={option.ordinal} className={option.recommended ? 'is-recommended' : undefined} disabled={busy || expired} onClick={() => void resolve({ kind: 'plan-question-option', optionOrdinal: option.ordinal })}>
             <span className="plan-option-number" aria-hidden="true">{index + 1}</span>
             <span className="plan-option-content"><span><strong>{option.label}</strong>{option.recommended && <em>建议</em>}</span>{option.description && <small>{option.description}</small>}</span>
-            <ArrowUpRight size={15} aria-hidden="true" />
+            <ArrowRight size={15} aria-hidden="true" />
           </button>)}
         </div>
-        <div className="interaction-text-answer">
-          <label htmlFor={answerId}>也可以写下你的想法</label>
-          <textarea id={answerId} value={freeText} onChange={event => setFreeText(event.target.value)} placeholder="写下你的想法…" disabled={busy} rows={2} />
-          <button className="is-primary" disabled={busy || expired || !freeText.trim()} onClick={() => void resolve({ kind: 'plan-question-text', text: freeText })}>{busy && <LoaderCircle size={13} />}提交回答<ArrowRight size={14} /></button>
+        <div className="interaction-text-answer form-actions">
+          <label className="sr-only" htmlFor={answerId}>也可以写下你的想法</label>
+          <textarea id={answerId} value={freeText} onChange={event => setFreeText(event.target.value)} placeholder="写下你的想法…" disabled={busy} rows={1} />
+          <button className="primary-action" disabled={busy || expired || !freeText.trim()} onClick={() => void resolve({ kind: 'plan-question-text', text: freeText })}>{busy && <LoaderCircle size={13} />}提交回答<ArrowRight size={14} /></button>
         </div>
       </>}
       {content?.kind === 'plan-draft' && <>
@@ -1810,14 +1811,14 @@ function InteractionCard({
         {revisionOpen ? <div className="interaction-text-answer interaction-text-answer--revision">
           <label htmlFor={feedbackId}><Pencil size={15} />你想调整哪里？</label>
           <textarea id={feedbackId} value={feedback} onChange={event => setFeedback(event.target.value)} placeholder="说说你想调整的地方…" disabled={busy} rows={3} autoFocus />
-          <div className="interaction-actions">
+          <div className="form-actions">
             <button disabled={busy} onClick={() => setRevisionOpen(false)}><RotateCcw size={13} />返回方案</button>
-            <button className="is-primary" disabled={busy || expired || !feedback.trim()} onClick={() => void resolve({ kind: 'plan-draft', decision: 'revise', revisionPrompt: { parts: [{ type: 'text', text: feedback }] } })}>{busy && <LoaderCircle size={13} />}提交修改意见<ArrowRight size={14} /></button>
+            <button className="primary-action" disabled={busy || expired || !feedback.trim()} onClick={() => void resolve({ kind: 'plan-draft', decision: 'revise', revisionPrompt: { parts: [{ type: 'text', text: feedback }] } })}>{busy && <LoaderCircle size={13} />}提交修改意见<ArrowRight size={14} /></button>
           </div>
-        </div> : <div className="interaction-actions interaction-actions--plan">
+        </div> : <div className="dialog-actions form-actions interaction-actions--plan">
           <button className="interaction-quiet" disabled={busy || expired} onClick={() => void resolve({ kind: 'plan-draft', decision: 'cancel' })}>取消本次审批</button>
           <button disabled={busy || expired} onClick={() => setRevisionOpen(true)}><Pencil size={13} />提出修改</button>
-          <button className="is-primary" disabled={busy || expired} onClick={() => void resolve({ kind: 'plan-draft', decision: 'approve' })}>{busy ? <LoaderCircle size={13} /> : <Check size={13} />} 批准并继续</button>
+          <button className="primary-action" disabled={busy || expired} onClick={() => void resolve({ kind: 'plan-draft', decision: 'approve' })}>{busy ? <LoaderCircle size={13} /> : <Check size={13} />} 批准并继续</button>
         </div>}
       </>}
     </section>

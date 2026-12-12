@@ -15,11 +15,11 @@ it('keeps every desktop destination directly accessible', () => {
   expect(navigate).toHaveBeenLastCalledWith('workbench');
 });
 
-it('opens settings from the profile and marks the settings gear as current', () => {
+it('uses one settings entry and marks it as current after navigation', () => {
   const navigate = vi.fn();
   const view = render(<ActivityRail activeView="memory" onNavigate={navigate} />);
   expect(screen.getByRole('button', { name: '记忆', exact: true }).getAttribute('aria-current')).toBe('page');
-  fireEvent.click(screen.getByRole('button', { name: '用户设置', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: /设置/ }));
   expect(navigate).toHaveBeenCalledExactlyOnceWith('settings');
   view.rerender(<ActivityRail activeView="settings" onNavigate={navigate} />);
   expect(screen.getByRole('button', { name: '设置', exact: true }).getAttribute('aria-current')).toBe('page');

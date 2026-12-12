@@ -200,13 +200,32 @@ it('reports a removed direct target while keeping the ordinary task list usable'
  expect(await screen.findByRole('heading',{name:task.name})).toBeTruthy();
 });
 
+it('positions recurring tasks by wall time and separates timezones in the filtered list', async () => {
+ const api = setup();
+ const daily = { ...task, schedule: { kind: 'daily' as const, start_date: '2026-10-01', time: '06:00' } };
+ vi.mocked(api.list).mockResolvedValue({ tasks: [
+   daily, { ...daily, id: 'scheduled:b', timezone: 'UTC', status: 'PAUSED' },
+   { ...task, id: 'scheduled:c' },
+ ], next_cursor: 'more' });
+ show(api);
+ const shanghai = await screen.findByRole('region', { name: '每日计划 · Asia/Shanghai' });
+ expect(shanghai.querySelectorAll('.daily-mark')).toHaveLength(1);
+ expect(shanghai.querySelector<HTMLElement>('.daily-mark')?.style.left).toBe('25%');
+ expect(shanghai.textContent).toContain('仅含已加载任务');
+ expect(screen.getByRole('region', { name: '每日计划 · UTC' }).querySelector('[data-paused]')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button', { name: '已启用' }));
+ await waitFor(() => expect(api.list).toHaveBeenLastCalledWith('ACTIVE', undefined, expect.any(AbortSignal), undefined));
+});
+
 it('keeps all task sessions available while combining session and status filters',async()=>{
  const api=setup();show(api);
+ fireEvent.click(screen.getByRole('button',{name:'搜索会话'}));
  const filters=screen.getByRole('navigation',{name:'按会话筛选'});
  fireEvent.click(await within(filters).findByRole('button',{name:'任务会话'}));
  await waitFor(()=>expect(api.list).toHaveBeenLastCalledWith('',undefined,expect.any(AbortSignal),'session:a'));
  fireEvent.change(screen.getByRole('combobox',{name:'任务状态'}),{target:{value:'PAUSED'}});
  await waitFor(()=>expect(api.list).toHaveBeenLastCalledWith('PAUSED',undefined,expect.any(AbortSignal),'session:a'));
+ fireEvent.click(screen.getByRole('button',{name:'筛选会话：任务会话'}));
  expect(within(filters).getByRole('button',{name:'任务会话'}).getAttribute('aria-pressed')).toBe('true');
  fireEvent.change(screen.getByRole('searchbox',{name:'搜索任务会话'}),{target:{value:'另一会话'}});
  await waitFor(()=>expect(api.listSessions).toHaveBeenLastCalledWith('另一会话',undefined,expect.any(AbortSignal)));
@@ -287,6 +306,7 @@ it('toasts a session-filter read failure and preserves its existing retry action
  show(api);
  await waitFor(()=>expect(notify).toHaveBeenCalledWith('无法读取任务会话','会话读取失败','warning'));
  expect(screen.queryByText('会话读取失败')).toBeNull();expect(screen.queryByText('暂无会话')).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'搜索会话'}));
  fireEvent.click(screen.getByRole('button',{name:'重试'}));
  expect(await screen.findByRole('button',{name:'任务会话'})).toBeTruthy();
  expect(screen.queryByRole('button',{name:'重试'})).toBeNull();
@@ -296,6 +316,7 @@ it('ignores a stale session search failure after a newer query succeeds',async()
  const api=setup();let reject!:(error:Error)=>void;
  vi.mocked(api.listSessions).mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
  show(api);await waitFor(()=>expect(api.listSessions).toHaveBeenCalledTimes(1));
+ fireEvent.click(screen.getByRole('button',{name:'搜索会话'}));
  fireEvent.change(screen.getByRole('searchbox',{name:'搜索任务会话'}),{target:{value:'新查询'}});
  await screen.findByRole('button',{name:'任务会话'});
  await act(async()=>{reject(new Error('过期会话错误'));});
@@ -407,4 +428,18 @@ it('reports a new scheduled steer without borrowing the old execution state', as
  const api=setup();vi.mocked(api.runNow).mockResolvedValue({queue_item_id:'queue:new',delivery_mode:'STEER_ACTIVE_TURN',target_turn_id:'turn:active',execution:null});
  show(api);fireEvent.click(await screen.findByRole('button',{name:'运行一次'}));
  await waitFor(()=>expect(notify).toHaveBeenCalledWith('已作为补充发送到当前任务','可在会话中查看','success'));
+});
+
+it('directs database setup and missing model links to their own settings sections', async () => {
+  const onOpenSettings = vi.fn();
+  const props = { api: setup(), sessions: [], modelConfigurations: [], onNotify: notify,
+    onCreateSession: vi.fn(), onOpenSession: vi.fn(), onOpenSettings };
+  const { rerender } = render(<ScheduledTasksView {...props} ready={false} />);
+  fireEvent.click(screen.getByRole('button', { name: '打开设置' }));
+  expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith('local');
+  rerender(<ScheduledTasksView {...props} ready />);
+  fireEvent.click(await screen.findByRole('button', { name: '新建任务' }));
+  fireEvent.click(await screen.findByRole('button', { name: '配置模型' }));
+  expect(onOpenSettings).toHaveBeenNthCalledWith(2, 'models');
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

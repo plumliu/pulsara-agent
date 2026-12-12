@@ -1,5 +1,6 @@
+import { DialogHeader } from './dialog-header';
 import { useState } from 'react';
-import { FileInput, LoaderCircle, PackageOpen, X } from 'lucide-react';
+import { FileInput, LoaderCircle, PackageOpen } from 'lucide-react';
 import type { PluginImportOptions, PluginImportDiscovery } from '../lib/pulsara-types';
 
 const formatLabels = {native: 'Agent Plugins 1.0（原生）', claude: 'Claude', codex: 'Codex', cursor: 'Cursor'};
@@ -59,7 +60,10 @@ export function PluginImporter({onClose, onPreview, onInstall}: {
   };
   return <div className="capability-add-panel" role="dialog" aria-modal="true" aria-label="安装插件">
     <div className="capability-add-panel__backdrop" onClick={busy ? undefined : onClose} />
-    <section><header><div><span>添加到这台设备 · 安装后保持关闭</span><h2>安装插件</h2></div><button aria-label="关闭" disabled={busy} onClick={onClose}><X size={16} /></button></header>
+    <section>
+      <DialogHeader title="安装插件" closeLabel="关闭" busy={busy} onClose={onClose}>
+        <span className="dialog-badge">安装后保持关闭</span>
+      </DialogHeader>
       <div className="capability-dialog-body">
       <label className="capability-field"><span>本地目录</span><input autoFocus value={path} disabled={busy} onChange={(event) => {setPath(event.target.value); reset();}} placeholder="/绝对路径/到/目录" /></label>
       <p className="capability-detail-note">自动识别目录中的插件发行版；不执行脚本，不支持 JS / TS 宿主插件。</p>
@@ -93,7 +97,7 @@ export function PluginImporter({onClose, onPreview, onInstall}: {
       {error && <p role="alert">{error}</p>}
       <p className="capability-detail-note">安装会保留技能资源，不执行脚本、不连接 MCP。之后请核对插件组件与连接凭据，再明确启用。</p>
       </div>
-      <footer><button className="secondary-action" disabled={busy} onClick={onClose}>取消</button><button className="capability-primary" disabled={busy || !path.trim() || !ready} onClick={() => void install()}>{busy ? <LoaderCircle size={14} /> : <PackageOpen size={14} />}安装</button></footer>
+      <footer className="dialog-actions form-actions"><button className="secondary-action" disabled={busy} onClick={onClose}>取消</button><button className="primary-action" disabled={busy || !path.trim() || !ready} onClick={() => void install()}>{busy ? <LoaderCircle size={14} /> : <PackageOpen size={14} />}安装</button></footer>
     </section>
   </div>;
 }

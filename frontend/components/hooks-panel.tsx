@@ -1,6 +1,7 @@
+import { DialogHeader } from './dialog-header';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, CircleAlert, FileCode2, LoaderCircle, Pencil, Plus, Save, ShieldCheck, Workflow, X } from 'lucide-react';
+import { ChevronRight, CircleAlert, FileCode2, LoaderCircle, Pencil, Plus, Save, ShieldCheck, Workflow } from 'lucide-react';
 import type { HookConfigText, HookMutation, HookSource, UserHooksApi } from '../lib/hooks-api';
 import type { MarkdownNotify } from './markdown-body';
 import { HookSourceReview } from './hook-source-review';
@@ -201,7 +202,8 @@ function HookDialog({api, initial, onClose, onSaved}: {api: UserHooksApi; initia
       else if (!event.shiftKey && document.activeElement === last) {event.preventDefault(); first.focus();}
     }}>
     <div className="capability-add-panel__backdrop" onClick={() => {if (!active.current) onClose();}}/>
-    <section><header className="hook-dialog-header"><h2>{title}</h2><button aria-label="关闭" disabled={busy} onClick={onClose}><X size={16}/></button></header>
+    <section>
+      <DialogHeader title={title} closeLabel="关闭" busy={busy} onClose={onClose} />
       <div className="capability-dialog-body">
         {config ? <>
           <p className="capability-detail-note">{config.path}</p>
@@ -220,7 +222,7 @@ function HookDialog({api, initial, onClose, onSaved}: {api: UserHooksApi; initia
           finally {active.current = false; setBusy(false);}
         })()}>重新读取，替换草稿</button>}
       </div>
-      <footer><button className="secondary-action" disabled={busy} onClick={onClose}>取消</button><button className="capability-primary" disabled={busy || (!config && !reviewed)} onClick={() => void submit()}>{busy ? <LoaderCircle size={14}/> : <Save size={14}/>} {config ? '保存配置' : '确认并信任'}</button></footer>
+      <footer className="dialog-actions form-actions"><button className="secondary-action" disabled={busy} onClick={onClose}>取消</button><button className="primary-action" disabled={busy || (!config && !reviewed)} onClick={() => void submit()}>{busy ? <LoaderCircle size={14}/> : <Save size={14}/>} {config ? '保存配置' : '确认并信任'}</button></footer>
     </section>
   </div>, document.body);
 }

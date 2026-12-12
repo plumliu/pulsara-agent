@@ -1,0 +1,133 @@
+:root {
+  --menu-shadow: 0 3px 10px #1024480a, 0 14px 38px #10244821;
+  --menu-hover: color-mix(in srgb, var(--blue-soft) 47%, var(--paper-solid));
+  --menu-padding: 5px;
+  --menu-radius: 13px;
+  --menu-row-radius: 8px;
+  --menu-row-padding: 7px 10px;
+  --menu-font: 500 var(--type-small)/1.5 var(--sans);
+}
+
+.menu-popover, .context-menu-popup, .capability-menu__popover, .scheduled-sessions,
+.prompt-candidates, .model-id-options {
+  padding: var(--menu-padding); border: 1px solid var(--line); border-radius: var(--menu-radius);
+  background: var(--paper-solid); box-shadow: var(--menu-shadow); color: var(--ink);
+  font: var(--menu-font); overscroll-behavior: contain;
+}
+.model-id-options { box-shadow: var(--shadow-sm); }
+.menu-label {
+  display: block; padding: 6px 10px; font: 550 var(--type-label)/1.5 var(--sans);
+  color: var(--muted);
+}
+.menu-popover button + .menu-label { margin-top: 5px; padding-top: 10px; border-top: 1px solid var(--line); }
+.reasoning-budget .menu-label { padding-inline: 0; }
+:is(.menu-popover, .capability-menu__popover) strong { font-weight: 550; }
+:where(.menu-popover, .capability-menu__popover) small {
+  display: block; margin-top: 2px; color: var(--muted); font: 400 var(--type-label)/1.45 var(--sans);
+}
+
+:is(.menu-popover, .context-menu-popup, .capability-menu__popover, .model-menu__list, .skill-menu__list) > button,
+.scheduled-session-option, .model-id-options :where([role="option"]), .prompt-candidates__row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px;
+  padding: var(--menu-row-padding); border-radius: var(--menu-row-radius);
+  font: var(--menu-font); text-align: start; color: var(--ink-soft); background: transparent;
+  & > span { min-width: 0; }
+  & > svg { flex: none; color: var(--muted); }
+  &:where(:not(:disabled)):is(:hover, .is-current, :focus-visible) { color: var(--ink); background: var(--menu-hover); }
+  &:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+  &:is(.is-selected, .is-active, [aria-pressed=true], [aria-selected=true]) {
+    background: var(--blue-soft); color: var(--blue);
+  }
+  &:where(:not(:disabled)):is(:hover, .is-current, :focus-visible, .is-selected, .is-active, [aria-pressed=true]) > svg {
+    color: var(--blue);
+  }
+  &:disabled { opacity: .48; cursor: default; }
+}
+:is(.permission-menu, .model-menu__list, .skill-menu__list, .reasoning-menu, .session-search-scope-menu) > button {
+  justify-content: space-between;
+}
+:is(.permission-menu, .model-menu__list, .skill-menu__list, .reasoning-menu, .session-search-scope-menu) > button > svg {
+  width: 15px; height: 15px; stroke-width: 2.3;
+}
+.prompt-candidates__row { padding: 0; gap: 0; }
+.model-id-options [role="option"] { font-family: var(--mono); font-size: var(--type-label); }
+
+.context-menu-popup {
+  position: fixed; z-index: 1300; inset: auto; margin: 0; outline: none; user-select: none;
+  min-inline-size: min(176px, 100vw - 16px); max-inline-size: min(400px, 100vw - 16px);
+  max-block-size: calc(100dvh - 16px); overflow-y: auto;
+}
+.context-menu-popup > button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-menu-popup > button:not([data-danger]) + [data-danger] { position: relative; margin-top: 9px; }
+.context-menu-popup > button:not([data-danger]) + [data-danger]::before {
+  content: ""; position: absolute; inset: -5px 7px auto; height: 1px; background: var(--line);
+}
+.context-menu-popup > button[data-danger], .permission-menu > button.permission-option--danger {
+  color: var(--red);
+  & > svg { color: inherit; }
+  &:not(:disabled):is(:hover, .is-current, :focus-visible, .is-selected) {
+    color: var(--red); background: var(--red-soft);
+    & > svg { color: inherit; }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .menu-popover, .capability-menu__popover.is-open, .scheduled-session-filter[open] .scheduled-sessions,
+  .prompt-candidates, .model-id-options { animation: fade-in .12s ease-out; }
+}
+
+/* Use the browser's picker so focus, validation and option values remain native. */
+select:enabled { cursor: pointer; }
+@supports not (appearance: base-select) {
+  :is(.memory-project, .scheduled-filter) select { appearance: none; }
+}
+:is(.memory-editor, .capability-field) select:focus-visible {
+  outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft);
+}
+:is(.scheduled-filter, .memory-project):focus-within, .scheduled-session-filter[open] .scheduled-search {
+  border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); background: var(--paper-solid);
+}
+:is(.scheduled-session-filter[open] .scheduled-search, .capability-menu > button[aria-expanded=true]) > svg:last-child {
+  transform: rotate(180deg);
+}
+:is(.composer-add-trigger, .mode-chip:not(.is-danger), .session-actions > .icon-button, .capability-menu > .secondary-action)[aria-expanded=true],
+.session-row[data-context-menu-open] .session-row__menu > button {
+  color: var(--blue); background: var(--blue-soft);
+}
+@supports (appearance: base-select) {
+  select, select::picker(select) { appearance: base-select; }
+  select {
+    align-items: center; gap: 9px; white-space: nowrap; text-overflow: ellipsis;
+  }
+  select::picker-icon {
+    content: ""; flex: none; width: 7px; height: 7px; margin-inline: auto 3px;
+    border: solid currentColor; border-width: 0 1.5px 1.5px 0; color: var(--muted);
+    transform: translateY(-2px) rotate(45deg);
+  }
+  select:open::picker-icon { transform: translateY(2px) rotate(225deg); color: var(--blue); }
+  :is(.memory-project, .scheduled-filter) select::picker-icon { display: none; }
+  :is(.memory-project, .scheduled-filter):has(select:open) > svg:last-child { transform: rotate(180deg); color: var(--blue); }
+  select::picker(select) {
+    min-inline-size: min(100vw - 24px, max(144px, anchor-size(width)));
+    max-inline-size: min(100vw - 24px, max(380px, anchor-size(width)));
+    max-block-size: min(340px, 50dvh); margin-block: 5px; overflow-y: auto; overscroll-behavior: contain;
+    padding: var(--menu-padding); border: 1px solid var(--line); border-radius: var(--menu-radius);
+    box-shadow: var(--menu-shadow); background: var(--paper-solid); color: var(--ink-soft);
+    font: var(--menu-font);
+  }
+  select option {
+    display: flex; align-items: center; gap: 12px; padding: var(--menu-row-padding);
+    min-height: 34px; border-radius: var(--menu-row-radius); cursor: pointer;
+    white-space: normal; overflow-wrap: anywhere; text-align: start; font: var(--menu-font);
+    background: transparent; color: var(--ink-soft);
+  }
+  select option:where(:enabled):hover { background: var(--menu-hover); color: var(--ink); }
+  select option:checked { background: var(--blue-soft); color: var(--blue); }
+  select option:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+  select option:disabled { color: var(--faint); cursor: default; }
+  select option:not(:checked)::checkmark { visibility: hidden; }
+  select option::checkmark {
+    content: ""; order: 1; flex: none; width: 6px; height: 11px; margin-inline: auto 4px;
+    border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg);
+  }
+}

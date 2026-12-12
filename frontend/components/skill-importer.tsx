@@ -1,5 +1,6 @@
+import { DialogHeader } from './dialog-header';
 import { useEffect, useId, useState } from 'react';
-import { Check, FolderOpen, LoaderCircle, X } from 'lucide-react';
+import { Check, FileSearch, FolderOpen, LoaderCircle } from 'lucide-react';
 import type { SkillImportCandidate, SkillImportInput } from '../lib/pulsara-types';
 
 export function SkillImporter({ onPreview, onInstall, onPickDirectory, onClose, scopeLabel = '添加到这台设备' }: {
@@ -64,10 +65,23 @@ export function SkillImporter({ onPreview, onInstall, onPickDirectory, onClose, 
   const ready = items?.some((item) => selected.has(item.sourcePath) && !installed.has(item.sourcePath));
   return <div className="capability-add-panel capability-add-panel--skill" role="dialog" aria-modal="true" aria-label="导入技能" aria-busy={busy}>
     <div className="capability-add-panel__backdrop" onClick={busy ? undefined : onClose} />
-    <section><header><div><span>{scopeLabel}</span><h2>导入技能</h2></div><button aria-label="关闭" disabled={busy} onClick={onClose}><X size={16} /></button></header>
+    <section>
+      <DialogHeader title="导入技能" closeLabel="关闭" busy={busy} onClose={onClose}>
+        <span className="dialog-badge">{scopeLabel}</span>
+      </DialogHeader>
       <div className="capability-dialog-body">
-      <div className="capability-field"><span id={`${sourceId}-label`}>来源目录</span><button className="capability-directory-picker" type="button" autoFocus aria-labelledby={`${sourceId}-label ${sourceId}-path`} disabled={busy} onClick={() => void pickDirectory()}><FolderOpen size={16} /><span id={`${sourceId}-path`}>{path || '选择目录'}</span></button></div>
-      <button className="secondary-action" disabled={busy || !path.trim()} onClick={() => void preview()}><FolderOpen size={14} />读取预览</button>
+        <div className="capability-field">
+          <span id={`${sourceId}-label`}>来源目录</span>
+          <div className="import-source">
+            <button className="capability-directory-picker" type="button" autoFocus aria-labelledby={`${sourceId}-label ${sourceId}-path`}
+              disabled={busy} onClick={() => void pickDirectory()} title={path || undefined}>
+              <FolderOpen size={17} /><span id={`${sourceId}-path`}>{path || '选择目录'}</span>
+            </button>
+            <button className="secondary-action" disabled={busy || !path.trim()} onClick={() => void preview()}>
+              <FileSearch size={15} />读取预览
+            </button>
+          </div>
+        </div>
       {error && <p role="alert">{error}</p>}
       {items?.map((item) => <div className="skill-import-candidate" key={item.sourcePath}>
         <label className="capability-choice"><input type="checkbox" checked={selected.has(item.sourcePath)} disabled={busy || installed.has(item.sourcePath)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(item.sourcePath); else next.delete(item.sourcePath); return next; })} /><span className="capability-source-path">{item.sourcePath}</span></label>
@@ -79,7 +93,9 @@ export function SkillImporter({ onPreview, onInstall, onPickDirectory, onClose, 
         </>}
       </div>)}
       </div>
-      <footer><button className="secondary-action" disabled={busy} onClick={onClose}>关闭</button><button className="capability-primary" disabled={busy || !ready} onClick={() => void install()}>{busy ? <LoaderCircle size={14} /> : <Check size={14} />}安装所选技能</button></footer>
+      <footer className="dialog-actions form-actions">
+        {items && items.length > 0 && <span className="dialog-status" role="status">已选 {items.filter(item => selected.has(item.sourcePath) && !installed.has(item.sourcePath)).length} / {items.length}</span>}
+        <button className="secondary-action" disabled={busy} onClick={onClose}>关闭</button><button className="primary-action" disabled={busy || !ready} onClick={() => void install()}>{busy ? <LoaderCircle size={14} /> : <Check size={14} />}安装所选技能</button></footer>
     </section>
   </div>;
 }

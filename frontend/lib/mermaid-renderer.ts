@@ -42,14 +42,14 @@ export function renderMermaid(source: string, dark: boolean, signal: AbortSignal
       secure: [...(mermaid.mermaidAPI.defaultConfig.secure ?? []), 'htmlLabels', 'themeCSS', 'theme', 'themeVariables', 'fontFamily'],
       themeVariables: {
         darkMode: dark,
-        background: color('--paper-raised', dark ? '#202228' : '#faf8f2'),
-        primaryColor: color('--paper-deep', dark ? '#2b2d34' : '#e9e5db'),
-        primaryTextColor: color('--ink-soft', dark ? '#dad5cb' : '#32343d'),
-        primaryBorderColor: color('--muted', dark ? '#aaa79f' : '#7d7b74'),
-        secondaryColor: color('--blue-soft', dark ? '#29324f' : '#e4e9fa'),
-        tertiaryColor: color('--amber-soft', dark ? '#41351f' : '#f5e6ca'),
-        lineColor: color('--muted', dark ? '#aaa79f' : '#7d7b74'),
-        textColor: color('--ink-soft', dark ? '#dad5cb' : '#32343d'),
+        background: color('--paper-raised', dark ? '#202228' : '#f6f8fc'),
+        primaryColor: color('--paper-deep', dark ? '#2b2d34' : '#eef2f9'),
+        primaryTextColor: color('--ink-soft', dark ? '#d8dfec' : '#35425c'),
+        primaryBorderColor: color('--muted', dark ? '#adb8ce' : '#586780'),
+        secondaryColor: color('--blue-soft', dark ? '#25375e' : '#e8eeff'),
+        tertiaryColor: color('--violet-soft', dark ? '#382f4d' : '#efeaff'),
+        lineColor: color('--muted', dark ? '#adb8ce' : '#586780'),
+        textColor: color('--ink-soft', dark ? '#d8dfec' : '#35425c'),
         fontSize: '14px',
       },
     });
@@ -66,7 +66,7 @@ export function renderMermaid(source: string, dark: boolean, signal: AbortSignal
       if (root.localName !== 'svg') throw new Error('Mermaid did not return an SVG image');
       // The same image is shown over the dark Lightbox backdrop. Keep labels
       // outside nodes readable there as well as in the inline paper card.
-      root.style.backgroundColor = color('--paper-raised', dark ? '#202228' : '#faf8f2');
+      root.style.backgroundColor = color('--paper-raised', dark ? '#202228' : '#f6f8fc');
       const viewBox = root.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
       const width = viewBox?.[2];
       const height = viewBox?.[3];

@@ -88,7 +88,7 @@ export function CapabilityInteractionEditor({form, onResolve}: {
   const isHook = action.includes('HOOK');
   const isSkill = action.includes('SKILL');
   const isPlugin = action.includes('PLUGIN');
-  const tone: InteractionTone = removing ? 'red' : isHook ? 'amber' : isSkill ? 'green' : isPlugin ? 'violet' : 'blue';
+  const tone: InteractionTone = removing ? 'red' : isHook || enableReview ? 'amber' : 'blue';
   const Icon = removing ? Trash2 : isHook ? ShieldCheck : isSkill ? FileText : isPlugin ? Box : action === 'AUTHORIZE_MCP' ? Globe2 : PlugZap;
   const title = action === 'AUTHORIZE_MCP' ? `登录 ${name}` : removing ? `移除 ${name}？`
     : action === 'SET_PLUGIN_ENABLED' ? `${prefill.enabled ? '启用' : '关闭'} ${name}`
@@ -97,24 +97,26 @@ export function CapabilityInteractionEditor({form, onResolve}: {
     : actions[action] ?? '确认能力配置';
   const primary = action === 'AUTHORIZE_MCP' ? '前往登录' : removing ? '移除并继续'
     : hookReview ? '信任并继续' : enableReview ? '启用插件' : action === 'INSTALL_LOOSE_SKILL' || action === 'INSTALL_PLUGIN' ? '安装并继续' : '确认并继续';
-  return <div className="capability-interaction" data-tone={tone} aria-busy={busy}>
+  const showName = !removing && action !== 'AUTHORIZE_MCP' && action !== 'SET_PLUGIN_ENABLED';
+  const showIdentity = identity && identity !== name;
+  return <div className="capability-interaction" aria-busy={busy}>
     <InteractionCardHeader icon={Icon} title={title} tone={tone} scope={scope} />
     <div className="capability-form-review">
-      {!hookReview && <div className="capability-review-target">
-        <span className="capability-review-icon"><Icon size={20} /></span>
-        <div><strong>{name || actions[action]}</strong>{identity && identity !== name && <code>{identity}</code>}{prefill.description != null && <p>{String(prefill.description)}</p>}
-          {transport.endpoint != null && <code>{String(transport.endpoint)}</code>}
-        </div>
+      {!hookReview && (showName || showIdentity || prefill.description != null || transport.endpoint != null) && <div className="capability-review-target">
+        {showName && <strong>{name || actions[action]}</strong>}
+        {showIdentity && <code>{identity}</code>}
+        {prefill.description != null && <p>{String(prefill.description)}</p>}
+        {transport.endpoint != null && <code>{String(transport.endpoint)}</code>}
       </div>}
       {enableReview && <>
         <div className="capability-review-components">
-          {Array.isArray(plugin.skills) && plugin.skills.map((item, index) => {const skill = record(item); return <div className="capability-review-component" key={`skill-${index}`} data-tone="green">
+          {Array.isArray(plugin.skills) && plugin.skills.map((item, index) => {const skill = record(item); return <div className="capability-review-component" key={`skill-${index}`}>
             <span className="capability-review-icon"><FileText size={17} /></span><div><strong>{String(skill.name)}</strong><p>{String(skill.description ?? '')}</p></div><span className="capability-review-kind">技能</span>
           </div>;})}
           {Array.isArray(plugin.mcp) && plugin.mcp.map((item, index) => {
             const connection = record(item); const config = record(connection.config);
             const transport = record(config.transport); const auth = record(config.auth);
-            return <div className="capability-review-component" key={`mcp-${index}`} data-tone="blue">
+            return <div className="capability-review-component" key={`mcp-${index}`}>
               <span className="capability-review-icon"><PlugZap size={17} /></span><div><strong>{String(connection.server_id)}</strong>
                 <code>{String(transport.endpoint ?? transport.command ?? '')}</code>
                 {transport.type === 'stdio' && <><p>参数：{JSON.stringify(transport.args ?? [])}</p><p>目录：{String(transport.cwd ?? '')}</p></>}
@@ -123,7 +125,7 @@ export function CapabilityInteractionEditor({form, onResolve}: {
               </div><span className="capability-review-kind">MCP</span>
             </div>;
           })}
-          {Array.isArray(plugin.hooks) && plugin.hooks.map((item, index) => {const hook = record(item);return <div className="capability-review-component" key={`hook-${index}`} data-tone="amber"><span className="capability-review-icon"><Workflow size={17} /></span><div><strong>{String(hook.event)}</strong><code>{String(hook.command)}</code></div><span className="capability-review-kind">Hook</span></div>;})}
+          {Array.isArray(plugin.hooks) && plugin.hooks.map((item, index) => {const hook = record(item);return <div className="capability-review-component" key={`hook-${index}`}><span className="capability-review-icon"><Workflow size={17} /></span><div><strong>{String(hook.event)}</strong><code>{String(hook.command)}</code></div><span className="capability-review-kind">Hook</span></div>;})}
         </div>
         <label className="capability-choice"><input type="checkbox" checked={reviewed} disabled={busy} onChange={event => setReviewed(event.target.checked)} /><span>我已查看这些能力，并信任插件来源。</span></label>
       </>}
@@ -133,9 +135,9 @@ export function CapabilityInteractionEditor({form, onResolve}: {
       </>}
       {(action === 'REMOVE_LOCAL_MCP' || action === 'REMOVE_PLUGIN') && <div className="capability-review-consequence"><Trash2 size={15} /><p>已保存的连接凭据也会清除。对话记录会保留。</p></div>}
     </div>
-    <div className="interaction-actions capability-interaction-actions">
+    <div className="dialog-actions form-actions">
       <button disabled={busy} onClick={cancel}>取消</button>
-      <button className={`is-primary${removing ? ' is-danger' : ''}`} disabled={busy || ((enableReview || hookReview) && !reviewed)} onClick={() => void submit(enableReview ? {enable_review_accepted: true} : hookReview ? {hook_review_accepted: true} : {})}>{primary}{!removing && <ArrowRight size={14} />}</button>
+      <button className={removing ? 'is-danger' : 'primary-action'} disabled={busy || ((enableReview || hookReview) && !reviewed)} onClick={() => void submit(enableReview ? {enable_review_accepted: true} : hookReview ? {hook_review_accepted: true} : {})}>{primary}{!removing && <ArrowRight size={14} />}</button>
     </div>
   </div>;
 }

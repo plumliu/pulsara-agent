@@ -4,11 +4,12 @@ import { desktopHost } from '../lib/desktop-host';
 
 interface DesktopTitlebarProps {
   conversation?: boolean;
-  onToggleSidebar?: () => void;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   onTabsHost?: (host: HTMLDivElement | null) => void;
 }
 
-export function DesktopTitlebar({ conversation = false, onToggleSidebar, onTabsHost }: DesktopTitlebarProps) {
+export function DesktopTitlebar({ conversation = false, sidebarOpen, onToggleSidebar, onTabsHost }: DesktopTitlebarProps) {
   const host = desktopHost();
   const header = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -26,7 +27,7 @@ export function DesktopTitlebar({ conversation = false, onToggleSidebar, onTabsH
 
   return (
     <header className="desktop-titlebar" ref={header}>
-      {onToggleSidebar && <button type="button" title="切换会话侧栏" aria-label="切换会话侧栏" onClick={onToggleSidebar}><PanelLeft size={15} /></button>}
+      <button type="button" aria-expanded={sidebarOpen} title={sidebarOpen ? '收起侧栏' : '展开侧栏'} aria-label="切换会话侧栏" onClick={onToggleSidebar}><PanelLeft size={15} /></button>
       {conversation
         ? <div className="desktop-titlebar__session-tabs" ref={onTabsHost} />
         : <span className="desktop-titlebar__title">Pulsara</span>}

@@ -6,7 +6,7 @@ import { remarkVisualizationMarkers } from '../lib/visualization-markers';
 import type { Element as HastElement, Parent as HastParent, Root as HastRoot } from 'hast';
 import type { Root as MdastRoot } from 'mdast';
 import { toText } from 'hast-util-to-text';
-import { Image as ImageIcon } from 'lucide-react';
+import { ArrowUpRight, FileText, Image as ImageIcon } from 'lucide-react';
 import rehypeKatex from 'rehype-katex';
 import rehypeSlug from 'rehype-slug';
 import { createContext, memo, useCallback, useContext, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
@@ -67,6 +67,22 @@ function remarkSvgBlocks() {
       const index = parent.children.indexOf(node);
       if (index >= 0) parent.children[index] = { type: 'code', lang: 'svg', value: node.value, position: node.position };
     });
+  };
+}
+
+// Only a standalone link in assistant prose is a file card. Leave the
+// Markdown text and source offsets intact for selection and annotations.
+function rehypeFileCards() {
+  return (tree: HastRoot) => {
+    for (const block of tree.children) {
+      if (block.type !== 'element' || block.tagName !== 'p' || block.children.length !== 1) continue;
+      const link = block.children[0];
+      if (link.type !== 'element' || link.tagName !== 'a' || link.children.some(child => child.type === 'element' && child.tagName === 'img')) continue;
+      const href = link.properties.href;
+      if (typeof href !== 'string' || classifyFileLink(href) !== 'local') continue;
+      const name = decodeURIComponent(href.split(/[?#]/)[0]).split('/').pop();
+      if (name && name !== '.' && name !== '..') link.properties['data-file-name'] = name;
+    }
   };
 }
 
@@ -262,7 +278,7 @@ function ImageReference({ reference, title, children }: { reference: string; tit
   return <SavedImage key={context?.imageOwnerKey} read={read} title={title}>{children}</SavedImage>;
 }
 
-export function MarkdownLink({ href = '', children, onNotify }: { href?: string; children?: ReactNode; onNotify: MarkdownNotify }) {
+export function MarkdownLink({ href = '', children, onNotify, fileName }: { href?: string; children?: ReactNode; onNotify: MarkdownNotify; fileName?: string }) {
   const context = useContext(FileLinkContext);
   const assistantChat = useContext(AssistantChatContext);
   const workspace = useDesktopWorkspace();
@@ -280,6 +296,7 @@ export function MarkdownLink({ href = '', children, onNotify }: { href?: string;
   }}>{content}</a>;
   if (kind === 'anchor') return <a href={href} onClick={event=>{if(context?.basePreview){event.preventDefault();context.open(href,event.currentTarget,context.basePreview);}}}>{content}</a>;
   return <a href={kind === 'local' ? href : undefined} role="link" tabIndex={0}
+    className={fileName ? 'assistant-file-card' : undefined} title={fileName ? href : undefined}
     onClick={event => {
       event.preventDefault();
       if (kind === 'local' && context) {
@@ -290,7 +307,11 @@ export function MarkdownLink({ href = '', children, onNotify }: { href?: string;
       }
       else onNotify('无法打开文件', kind === 'invalid' ? '无法识别这个文件地址。' : '此内容没有可用的会话文件连接。', 'warning');
     }} onKeyDown={event => { if (event.key === 'Enter' && !event.currentTarget.hasAttribute('href')) event.currentTarget.click(); }}>
-    {content}
+    {fileName ? <>
+      <FileText size={19} aria-hidden="true" />
+      <span className="assistant-file-card__copy" data-name={children === fileName ? undefined : fileName}>{content}</span>
+      <ArrowUpRight size={16} aria-hidden="true" />
+    </> : content}
   </a>;
 }
 
@@ -333,7 +354,10 @@ const MarkdownContent = memo(function MarkdownContent({ body, onNotify, streamin
   const normalized = useMemo(() => normalizeMarkdownWithSource(body), [body]);
   const sourceMapping = useMemo(() => () => annotationSource ? rehypeSourceMapping(normalized) : () => {}, [normalized, annotationSource]);
   const components = useMemo<Components>(() => ({
-    a: ({ children, href }) => <MarkdownLink href={href} onNotify={onNotify}>{children}</MarkdownLink>,
+    a: ({ children, href, node }) => {
+      const name = node?.properties['data-file-name'];
+      return <MarkdownLink href={href} onNotify={onNotify} fileName={typeof name === 'string' ? name : undefined}>{children}</MarkdownLink>;
+    },
     img: ({ src, alt, node }) => <span data-source-atom={node?.properties['data-source-atom']}><MarkdownImage src={src} alt={alt} onNotify={onNotify} selectable={annotationSource} /></span>,
     pre: function MarkdownPre({ node, children, ...props }) {
       const visualization = useContext(VisualizationContext);
@@ -373,7 +397,7 @@ const MarkdownContent = memo(function MarkdownContent({ body, onNotify, streamin
       <ReactMarkdown
         urlTransform={(url, key, node) => assistantChat && isCanonicalIdentity(url, 'image') ? url : markdownUrl(url, key, node)}
         remarkPlugins={[remarkGfm, remarkCjkFriendly, remarkCjkStrikethrough, remarkSvgBlocks, [remarkMath, { singleDollarTextMath: true }], remarkVisualizationMarkers]}
-        rehypePlugins={[rehypeSlug, rehypeCopyableMath, sourceMapping, [rehypeKatex, { strict: false }]]}
+        rehypePlugins={[rehypeSlug, rehypeCopyableMath, ...(assistantChat ? [rehypeFileCards] : []), sourceMapping, [rehypeKatex, { strict: false }]]}
         components={components}
       >
         {normalized.text}

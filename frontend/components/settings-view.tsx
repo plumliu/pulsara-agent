@@ -1,9 +1,10 @@
+import { DialogHeader } from './dialog-header';
 import { ModelIdInput } from './model-id-input';
 import { CliSettings } from './cli-settings';
 import {
-  Archive, Bot, Check, ChevronLeft, ChevronRight, CircleAlert, Database, HardDrive, House,
-  LoaderCircle, MessageSquare, Moon, Palette, Pencil, Plus, RefreshCw,
-  SlidersHorizontal, Sun, Trash2, X,
+  Archive, Bot, Check, ChevronLeft, ChevronRight, CircleAlert, Boxes, Brain, Globe, HardDrive,
+  LoaderCircle, Pencil, Plus, RefreshCw,
+  SlidersHorizontal, Trash2,
 } from 'lucide-react';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -17,12 +18,13 @@ import { AsrSettingsPanel } from './asr-settings';
 import { WebSettingsPanel } from './web-settings';
 import { MemoryRetrievalSettingsPanel } from './memory-retrieval-settings';
 import { ArchivedSessions } from './archived-sessions';
-import { AvatarSetting, UserAvatar } from './user-avatar';
+import { SettingsDisclosure, SettingsHint } from './settings-controls';
+import { AvatarSetting } from './user-avatar';
 import { RuntimeApiError } from '../lib/runtime-adapter';
 
 import { ToolResultDisplayContext } from '../lib/tool-result-display';
 
-export type SettingsSection = 'general' | 'models' | 'archived';
+export type SettingsSection = typeof navItems[number]['id'];
 type ModelConfigurationSource = 'models_dev' | 'user_declared';
 type CustomReasoningKind = CustomReasoningProfile;
 
@@ -45,10 +47,24 @@ interface SettingsViewProps {
 }
 
 const navItems = [
-  { id: 'general' as const, label: '通用', icon: SlidersHorizontal },
-  { id: 'models' as const, label: '模型', icon: Bot },
-  { id: 'archived' as const, label: '已归档会话', icon: Archive },
-];
+  { id: 'general', label: '通用', icon: SlidersHorizontal },
+  { id: 'models', label: '模型连接', icon: Boxes },
+  { id: 'services', label: '搜索与转写', icon: Globe },
+  { id: 'memory', label: '记忆检索', icon: Brain },
+  { id: 'local', label: '本地服务', icon: HardDrive },
+  { id: 'archived', label: '已归档会话', icon: Archive },
+] as const;
+
+const databaseLabels = {
+  database_not_configured: '未配置',
+  database_configured_unverified: '待检查',
+  database_unavailable: '暂不可用',
+  database_schema_action_required: '需要检查',
+  database_reset_required: '需要重置',
+  database_resetting: '正在重置',
+  database_restart_required: '需要重启',
+  ready: '已连接',
+};
 
 const minimumContextTokens = 256_000;
 // Presentation batch only; every saved connection remains available across pages.
@@ -59,10 +75,15 @@ const alphabeticalCollator = new Intl.Collator('en', {
   sensitivity: 'base',
 });
 
-function SettingRow({ icon: Icon, title, detail, children }: {
-  icon: typeof Sun; title: string; detail?: string; children: React.ReactNode;
+function PreferenceRow({ title, help, experimental, children }: {
+  title: string; help: string; experimental?: boolean; children: React.ReactNode;
 }) {
-  return <div className="setting-row"><span className="setting-row__icon"><Icon size={15} /></span><span className="setting-row__copy"><strong>{title}</strong>{detail && <small>{detail}</small>}</span><div className="setting-row__control">{children}</div></div>;
+  return <div className="setting-row">
+    <span className="setting-name">{title}<SettingsHint label={`${title}说明`}>{help}</SettingsHint>
+      {experimental && <span className="settings-badge">实验性</span>}
+    </span>
+    <div className="setting-value">{children}</div>
+  </div>;
 }
 
 function formatTokens(value?: number | null): string {
@@ -165,27 +186,28 @@ function DatabaseResetDialog({ busy, error, onClose, onConfirm }: {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="database-reset-dialog" aria-labelledby="database-reset-title" onClose={onClose} onCancel={(event) => { if (busy) event.preventDefault(); }}>
-    <h2 id="database-reset-title">重置 Pulsara 数据？</h2>
-    <p>将永久删除目标数据库中的 Pulsara 会话、图片、任务和记忆，并重新初始化。此操作无法撤销。</p>
+    <DialogHeader id="database-reset-title" title="重置 Pulsara 数据？" busy={busy} onClose={onClose} />
+    <p className="database-reset-impact">将永久删除目标数据库中的 Pulsara 会话、图片、任务和记忆，并重新初始化。此操作无法撤销。</p>
     <p>目标：此应用管理的专用 PostgreSQL 数据库。</p>
-    <p>模型配置、API key 和工作目录中的文件会保留。正在运行的数据服务将先关闭；若内核已经启动，完成后需要重启 Pulsara。</p>
+    <p>模型配置、API key 和工作目录中的文件会保留。重置前会关闭数据服务。若内核已启动，完成后需要重启 Pulsara。</p>
     {error && <p role="alert" className="database-reset-error">{error}</p>}
-    <footer><button autoFocus disabled={busy} onClick={onClose}>取消</button><button className="database-reset-confirm" disabled={busy} onClick={onConfirm}>{busy ? '正在重置…' : '确认清空并初始化'}</button></footer>
+    <footer className="form-actions"><button autoFocus disabled={busy} onClick={onClose}>取消</button><button className="database-reset-confirm" disabled={busy} onClick={onConfirm}>{busy ? '正在重置…' : '确认清空并初始化'}</button></footer>
   </dialog>;
 }
 
-function ModelFormContainer({ editing, busy, onClose, children }: {
-  editing: boolean; busy: boolean; onClose: () => void; children: React.ReactNode;
+function ModelFormContainer({ busy, onClose, children }: {
+  busy: boolean; onClose: () => void; children: React.ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   const content = <fieldset className="model-editor-fields" disabled={busy}>{children}</fieldset>;
-  return <dialog ref={dialog} className="model-config-dialog" aria-label={editing ? '修改模型配置' : '添加模型配置'} onClose={onClose} onCancel={(event) => { if (busy) event.preventDefault(); else onClose(); }}>{content}</dialog>;
+  return <dialog ref={dialog} className="model-config-dialog" aria-labelledby="connection-dialog-title" onClose={onClose} onCancel={(event) => { if (busy) event.preventDefault(); else onClose(); }}>{content}</dialog>;
 }
 
 export function SettingsView({ initialSection, highlightHome, theme, bootstrap, runtimeStatus, adapter, onThemeChange, onConfigurationChanged, onDatabaseReset, onNotify, sessionRevision, onSessionsChanged, onDeleteSession, onDeleteArchivedSessions, sessionDeletionBusy }: SettingsViewProps) {
   const { showBuiltinToolResults, onChange: onToolResultDisplayChange } = useContext(ToolResultDisplayContext);
   const [section, setSection] = useState<SettingsSection>(initialSection ?? 'general');
+  const settingsView = useRef<HTMLElement>(null);
   const homeSetting = useRef<HTMLElement>(null);
   const homeLocated = useRef(false);
   const [homeHighlighted, setHomeHighlighted] = useState(Boolean(highlightHome));
@@ -196,7 +218,7 @@ export function SettingsView({ initialSection, highlightHome, theme, bootstrap, 
     return () => clearTimeout(timer);
   }, [highlightHome]);
   useEffect(() => {
-    if (!highlightHome || section !== 'general' || homeLocated.current) return;
+    if (!highlightHome || section !== 'local' || homeLocated.current) return;
     homeLocated.current = true;
     homeSetting.current?.scrollIntoView?.({ block: 'center' });
     homeSetting.current?.focus({ preventScroll: true });
@@ -554,51 +576,101 @@ export function SettingsView({ initialSection, highlightHome, theme, bootstrap, 
       && selectedWire.reasoning_wire_profiles?.includes(catalogReasoningProfile))
     : customDeclarationReady && !incompatibleCustomProfile && (authentication === 'none' || keyPresent || canKeepModelKey);
 
-  return <section className="surface-view settings-view">
+  return <section ref={settingsView} className="surface-view settings-view">
     {resetTarget && <DatabaseResetDialog busy={databaseBusy === 'reset'} error={resetError} onClose={() => { if (!databaseBusy) setResetTarget(false); }} onConfirm={() => void resetDatabase()} />}
-    <header className="page-header"><div><span className="page-kicker">本机设置</span><h1>设置</h1><p>配置模型、记忆检索与应用管理的数据服务。</p></div></header>
-    <div className="settings-layout">
-      <aside className="settings-nav">
-        <div className="settings-profile"><UserAvatar /><div><strong>用户</strong><small>偏好与设置</small></div></div>
-        {navItems.map(({ id, label, icon: Icon }) => <button className={section === id ? 'is-active' : ''} key={id} onClick={() => setSection(id)}><Icon size={14} /><span>{label}</span><ChevronRight size={12} /></button>)}
-        <div className="settings-version"><strong>Pulsara</strong><span>{bootstrap?.application.version ?? '本地版本'}</span></div>
-      </aside>
+    <header className="page-header"><h1>设置</h1></header>
+    <div className="page-content settings-layout">
+      <nav className="settings-nav" aria-label="设置分类">
+        {navItems.map(({ id, label, icon: Icon }) => <button key={id} type="button"
+          aria-current={section === id ? 'page' : undefined} className={section === id ? 'is-active' : ''}
+          onClick={() => {
+            if (id !== section) {
+              setDeleteCandidateId(undefined);
+              setSection(id);
+            }
+            if (settingsView.current) settingsView.current.scrollTop = 0;
+          }}><Icon size={17} aria-hidden="true" />{label}</button>)}
+      </nav>
       <div className="settings-content">
         {section === 'archived' && <ArchivedSessions adapter={adapter} revision={sessionRevision} onRestored={onSessionsChanged} onDelete={onDeleteSession} onDeleteAll={onDeleteArchivedSessions} deletionBusy={sessionDeletionBusy} />}
         {error && <div className="settings-alert"><CircleAlert size={15} /><span>{error}</span><button onClick={() => void load()}>重试</button></div>}
         {loading && <div className="settings-loading"><LoaderCircle size={15} />正在读取本机设置…</div>}
-        {section === 'general' && <><section className="settings-group"><header><Palette size={16} /><div><h2>外观</h2><p>控制 Pulsara 在本机的呈现方式。</p></div></header>
-          <SettingRow icon={theme === 'light' ? Sun : Moon} title="主题" detail="切换明暗外观"><div className="theme-picker"><button className={theme === 'light' ? 'is-active' : ''} onClick={() => onThemeChange('light')}><Sun size={12} /> 浅色</button><button className={theme === 'dark' ? 'is-active' : ''} onClick={() => onThemeChange('dark')}><Moon size={12} /> 深色</button></div></SettingRow>
-          <SettingRow icon={SlidersHorizontal} title="显示内置工具结果详情" detail="允许展开能力目录、运行状态等内置工具的结果详情。">
-            <button type="button" role="switch" className="settings-switch" aria-label="显示内置工具结果详情" aria-checked={showBuiltinToolResults} onClick={() => onToolResultDisplayChange(!showBuiltinToolResults)}><span /></button>
-          </SettingRow>
+        {section === 'general' && <><section className="settings-group settings-appearance">
+          <header><h2>外观</h2></header>
+          <div className="theme-picker" role="group" aria-label="主题">
+            {(['light', 'dark'] as const).map(mode => <button key={mode} data-theme-preview={mode}
+              aria-pressed={theme === mode} onClick={() => onThemeChange(mode)}>
+              <span className="theme-preview" aria-hidden="true"><i /><i /></span>
+              <span className="theme-choice">{theme === mode && <Check size={13} strokeWidth={3} />}</span>
+              {mode === 'light' ? '浅色' : '深色'}
+            </button>)}
+          </div>
           <AvatarSetting onNotify={onNotify} />
         </section>
-        <section className="settings-group settings-local-service" aria-label="本地服务"><header><HardDrive size={16} /><div><h2>本地服务</h2><p>Pulsara 的设置与任务都由这台设备上的进程管理。</p></div></header>
-          <SettingRow icon={Database} title="PostgreSQL" detail="保存会话、记忆与任务数据。"><div className="settings-service-actions">
-            <button disabled={Boolean(databaseBusy)} onClick={() => void databaseAction()}>{databaseBusy === 'check' ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}检查数据</button>
-            <button className="subtle-danger" disabled={Boolean(databaseBusy) || runtimeStatus !== 'online' || databaseState === 'database_resetting'} onClick={() => { setResetError(undefined); setResetTarget(true); }}><Trash2 size={13} />重置数据</button>
-          </div></SettingRow>
-            <section ref={homeSetting} id="pulsara-home" tabIndex={-1} aria-labelledby="pulsara-home-title"
-              className={`database-form settings-home${homeHighlighted ? ' is-highlighted' : ''}`} onAnimationEnd={() => setHomeHighlighted(false)}>
-              <div className="settings-home-heading"><span className="setting-row__icon"><House size={15} aria-hidden="true" /></span>
-                <div className="setting-row__copy"><strong id="pulsara-home-title">Pulsara 家目录</strong><small>保存用户级技能、MCP、插件和模型连接。</small></div>
-              </div>
-              <input className="settings-readonly-path" aria-label="Pulsara 家目录" disabled value={settings?.local_settings.pulsara_home ?? ''} placeholder={loading ? '正在读取…' : '暂时无法读取目录'} />
-            </section>
-          <CliSettings />
+        <section className="settings-group">
+          <header><h2>会话</h2></header>
+          <PreferenceRow title="显示内置工具结果" help="开启后，可在处理过程中展开能力目录、运行状态等内置工具的返回内容。">
+            <button type="button" role="switch" className="settings-switch" aria-label="显示内置工具结果详情" aria-checked={showBuiltinToolResults} onClick={() => onToolResultDisplayChange(!showBuiltinToolResults)}><span /></button>
+          </PreferenceRow>
+          <PreferenceRow title="输入框建议" help="回答结束后，当前模型会生成一条建议，供你继续提问。">
+            <button type="button" role="switch" className="settings-switch" aria-label="输入框建议"
+                aria-checked={settings?.local_settings.input_suggestions_enabled ?? false} aria-busy={savingSuggestions || runtimeStatus === 'reconnecting'}
+                disabled={loading || !settings || settings.local_settings.state === 'unavailable' || savingSuggestions || runtimeStatus !== 'online'}
+                onClick={() => void setInputSuggestions(!settings?.local_settings.input_suggestions_enabled)}><span /></button>
+          </PreferenceRow>
+          <PreferenceRow title="缓存保温" experimental help="已载入的会话进入空闲后，Pulsara 会在 20 分钟内每 4 分钟尝试保活。效果取决于模型供应商。">
+            <span className="settings-caution" id="cache-warming-cost">会增加模型请求</span>
+            <button type="button" role="switch" className="settings-switch" aria-label="缓存保温（实验性）" aria-describedby="cache-warming-cost"
+                aria-checked={settings?.local_settings.cache_warming_enabled ?? false} aria-busy={savingWarming || runtimeStatus === 'reconnecting'}
+                disabled={loading || !settings || settings.local_settings.state === 'unavailable' || savingWarming || runtimeStatus !== 'online'}
+                onClick={() => void setCacheWarming(!settings?.local_settings.cache_warming_enabled)}><span /></button>
+          </PreferenceRow>
         </section></>}
+        {section === 'local' && <>
+          <section className="settings-group" aria-label="本地服务">
+            <header><h2>本地服务</h2></header>
+            <section ref={homeSetting} id="pulsara-home" tabIndex={-1} aria-labelledby="pulsara-home-title"
+              className={`setting-row settings-home${homeHighlighted ? ' is-highlighted' : ''}`} onAnimationEnd={() => setHomeHighlighted(false)}>
+              <span className="setting-name"><span id="pulsara-home-title">Pulsara 家目录</span>
+                <SettingsHint label="家目录说明">这里保存用户级技能、MCP、插件和模型连接。</SettingsHint>
+              </span>
+              <input className="settings-readonly-path" aria-label="Pulsara 家目录" disabled title={settings?.local_settings.pulsara_home ?? undefined} value={settings?.local_settings.pulsara_home ?? ''} placeholder={loading ? '正在读取…' : '暂时无法读取目录'} />
+            </section>
+            <CliSettings />
+            <SettingsDisclosure title="数据库" initiallyOpen={databaseState !== 'ready' && !highlightHome}
+              status={<><span>PostgreSQL</span><span className={databaseState === 'ready' && runtimeStatus === 'online' ? 'settings-ready' : 'settings-caution'}>
+                {runtimeStatus !== 'online' ? '本地服务未连接' : databaseLabels[databaseState]}
+              </span></>}>
+              <div className="setting-row"><span className="setting-name">数据检查<SettingsHint label="数据库说明">Pulsara 使用 PostgreSQL 保存会话、记忆和任务。</SettingsHint></span>
+                <button disabled={Boolean(databaseBusy)} onClick={() => void databaseAction()}>{databaseBusy === 'check' ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}检查数据</button>
+              </div>
+              <div className="setting-row"><span className="settings-caution">重置会永久删除数据库中的会话、图片、任务和记忆</span>
+                <button className="subtle-danger" disabled={Boolean(databaseBusy) || runtimeStatus !== 'online' || databaseState === 'database_resetting'} onClick={() => { setResetError(undefined); setResetTarget(true); }}><Trash2 size={13} />重置数据</button>
+              </div>
+            </SettingsDisclosure>
+          </section>
+          <section className="settings-group"><header><h2>关于</h2></header>
+            <div className="setting-row"><span className="setting-name">Pulsara</span><span className="setting-value">{bootstrap?.application.version ?? '本地版本'}</span></div>
+          </section>
+        </>}
         {section === 'models' && <>
-          <section className="settings-group model-settings-group"><header><Bot size={16} /><div><h2>模型配置</h2><p>每张卡片是一条可在会话中选择的独立连接。</p></div><button className="settings-header-action" disabled={catalogRefreshing} onClick={() => void refreshCatalog()}><RefreshCw size={13} />{catalogRefreshing ? '正在刷新目录…' : '刷新目录'}</button><button className="settings-header-action" disabled={Boolean(loadingModelId) || savingModel || testingModel} onClick={() => { if (adding) closeModelForm(); else { resetModelDraft(); setEditingConfiguration(undefined); setAdding(true); } }}><Plus size={13} />添加配置</button></header>
+          <section className="settings-group model-settings-group"><header><h2>模型连接</h2><button className="settings-header-action" disabled={catalogRefreshing} onClick={() => void refreshCatalog()}><RefreshCw size={13} />{catalogRefreshing ? '正在刷新目录…' : '刷新目录'}</button><button className="primary-action" disabled={Boolean(loadingModelId) || savingModel || testingModel} onClick={() => { if (adding) closeModelForm(); else { resetModelDraft(); setEditingConfiguration(undefined); setAdding(true); } }}><Plus size={15} />添加连接</button></header>
             {bootstrap?.model_catalog_error && <p className="inline-warning">模型目录加载失败：{catalogErrorLabel(bootstrap.model_catalog_error)}{bootstrap.model_catalog_recovering ? '，正在后台重试。' : '；继续使用已加载的目录（如有）。'}</p>}
             {modelConfigurations.length ? <>
-              <div className="model-card-list">{visibleModelConfigurations.map((connection) => <article className="model-config-card" key={connection.id}>
-                <span className="model-config-card__icon"><Bot size={15} /></span>
-                <span><strong title={connectionTitle(connection)}>{connectionTitle(connection)}</strong><small>{wireLabel(connection.wire_api)} · {formatTokens(connection.context_window_tokens ?? connection.context_tokens)} 上下文</small><code title={connection.model_id}>{connection.model_id}</code></span>
-                <div className="model-config-card__actions">
-                  <span className={`credential-state credential-state--${connection.status === 'ready' ? 'present' : 'missing'}`}><i />{connection.status === 'ready' ? connectionCredentialLabel(connection) : bootstrap?.model_catalog_loading && connection.source === 'models_dev' ? '模型目录正在载入' : connection.unavailable_reason ?? '配置不可用'}</span>
-                  {deleteCandidateId === connection.id ? <div className="model-delete-confirmation"><button disabled={deletingModelId === connection.id} onClick={() => setDeleteCandidateId(undefined)}>取消</button><button className="subtle-danger" disabled={deletingModelId === connection.id} onClick={() => void deleteModel(connection)}>{deletingModelId === connection.id ? <LoaderCircle size={13} /> : <Trash2 size={13} />}确认删除</button></div> : <div className="model-config-card__buttons"><button className="model-edit-trigger" aria-label={`修改模型配置 ${connectionTitle(connection)}`} disabled={Boolean(deletingModelId || loadingModelId) || savingModel || testingModel} onClick={() => void editModel(connection)}>{loadingModelId === connection.id ? <LoaderCircle size={13} /> : <Pencil size={13} />}修改</button><button className="model-delete-trigger subtle-danger" aria-label={`删除模型配置 ${connectionTitle(connection)}`} disabled={Boolean(deletingModelId || loadingModelId) || savingModel || testingModel} onClick={() => setDeleteCandidateId(connection.id)}><Trash2 size={13} />删除</button></div>}
-                </div>
+              <div className="model-card-list">{visibleModelConfigurations.map(connection => <article key={connection.id}>
+                <SettingsDisclosure title={connectionTitle(connection)}
+                  onCollapse={() => { if (deleteCandidateId === connection.id) setDeleteCandidateId(undefined); }}
+                  status={<span className={`credential-state credential-state--${connection.status === 'ready' ? 'present' : 'missing'}`}><i />{connection.status === 'ready' ? connectionCredentialLabel(connection) : bootstrap?.model_catalog_loading && connection.source === 'models_dev' ? '模型目录正在载入' : connection.unavailable_reason ?? '配置不可用'}</span>}>
+                  <dl className="settings-fields">
+                    <div><dt>供应商</dt><dd>{connection.route_name ?? connection.route_id}</dd></div>
+                    <div><dt>模型 ID</dt><dd><code>{connection.model_id}</code></dd></div>
+                    <div><dt>协议</dt><dd>{wireLabel(connection.wire_api)}</dd></div>
+                    <div><dt>上下文长度</dt><dd>{formatTokens(connection.context_window_tokens ?? connection.context_tokens)} tokens</dd></div>
+                  </dl>
+                  <div className="settings-detail-actions">
+                    {deleteCandidateId === connection.id ? <div className="model-delete-confirmation"><button disabled={deletingModelId === connection.id} onClick={() => setDeleteCandidateId(undefined)}>取消</button><button className="subtle-danger" disabled={deletingModelId === connection.id} onClick={() => void deleteModel(connection)}>{deletingModelId === connection.id ? <LoaderCircle size={13} /> : <Trash2 size={13} />}确认删除</button></div> : <div className="settings-actions"><button aria-label={`修改模型配置 ${connectionTitle(connection)}`} disabled={Boolean(deletingModelId || loadingModelId) || savingModel || testingModel} onClick={() => void editModel(connection)}>{loadingModelId === connection.id ? <LoaderCircle size={13} /> : <Pencil size={13} />}修改</button><button className="subtle-danger" aria-label={`删除模型配置 ${connectionTitle(connection)}`} disabled={Boolean(deletingModelId || loadingModelId) || savingModel || testingModel} onClick={() => setDeleteCandidateId(connection.id)}><Trash2 size={13} />删除</button></div>}
+                  </div>
+                </SettingsDisclosure>
               </article>)}</div>
               {modelPageCount > 1 && <nav className="model-pagination" aria-label="模型配置分页">
                 <span aria-live="polite">{modelPageStart + 1}–{modelPageStart + visibleModelConfigurations.length} / 共 {modelConfigurations.length} 项</span>
@@ -607,66 +679,126 @@ export function SettingsView({ initialSection, highlightHome, theme, bootstrap, 
             </>
               : <div className="settings-empty"><Bot size={18} /><strong>还没有模型配置</strong><span>添加后，在每个会话的输入框下方显式选择要使用的连接。</span></div>}
           </section>
-          {adding && <ModelFormContainer editing={Boolean(editingConfiguration)} busy={savingModel || testingModel} onClose={closeModelForm}><section className="settings-group model-add-panel"><header>{editingConfiguration ? <Pencil size={16} /> : <Plus size={16} />}<div><h2>{editingConfiguration ? '修改模型配置' : '添加模型配置'}</h2><p>保存与测试相互独立；只有测试会发送一次极短模型请求。</p></div>{configurationSource === 'models_dev' && <button className="settings-header-action" disabled={catalogRefreshing} onClick={() => void refreshCatalog()}><RefreshCw size={13} />刷新目录</button>}<button className="settings-header-action" aria-label={editingConfiguration ? '关闭修改模型配置' : '关闭添加模型配置'} onClick={closeModelForm}><X size={15} /></button></header>
-            {editingConfiguration ? <div className="model-edit-notice"><strong>{configurationSource === 'models_dev' ? 'Models.dev 目录' : '自定义服务'}</strong><p>修改后会保留这条配置。更改模型、地址、协议、能力或推理请求形状后，请在相关会话空闲时重新载入运行时；已有会话不会自动切换，后续请求可能因配置不匹配而停止。</p></div> : <div className="model-source-picker" role="group" aria-label="模型配置来源"><button className={configurationSource === 'models_dev' ? 'is-active' : ''} onClick={() => { resetModelDraft(); setConfigurationSource('models_dev'); }}>Models.dev 目录</button><button className={configurationSource === 'user_declared' ? 'is-active' : ''} onClick={() => { resetModelDraft(); setConfigurationSource('user_declared'); }}>自定义服务</button></div>}
-            {modelFormError && <p role="alert" className="settings-alert settings-alert--inside">{modelFormError}</p>}
-            {configurationSource === 'models_dev' ? <>
-              <div className="settings-form-grid">
-                <label><span>提供方</span><select value={routeId} onChange={(event) => { setCatalogContextTokens(undefined); setRouteId(event.target.value); setModelId(''); setWireApi(''); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择 Provider</option>{routeId && !selectedRoute && <option value={routeId}>{routeId} · 当前目录不可用</option>}{selectableRoutes.map((route) => <option key={route.route_id} value={route.route_id}>{route.display_name}</option>)}</select></label>
-                <label><span>模型</span><select value={modelId} disabled={!selectedRoute} onChange={(event) => { setCatalogContextTokens(undefined); setModelId(event.target.value); setWireApi(''); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择 Model ID</option>{modelId && !selectedModel && <option value={modelId}>{modelId} · 当前目录不可用</option>}{selectableModels.map((model) => <option key={model.model_id} value={model.model_id}>{model.display_name} · {model.model_id}</option>)}</select></label>
-                <label><span>API 协议</span><select value={wireApi} disabled={!selectedModel || !hasExecutableWire} onChange={(event) => { setWireApi(event.target.value as typeof wireApi); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择 Chat 或 Responses</option>{selectedModel?.wire_apis.map((wire) => <option key={wire.wire_api} value={wire.wire_api} disabled={!wire.executable}>{wireLabel(wire.wire_api)}{wire.recommended ? ' · models.dev 建议' : ''}{wire.executable ? '' : ' · 暂不支持'}</option>)}</select></label>
-                <label><span className="model-reasoning-heading"><span>Reasoning 请求形状</span>{catalogReasoningProfile !== 'catalog_standard' && <small className="model-reasoning-warning">其他映射可能导致调用失败，风险自负。</small>}</span><select aria-label="Reasoning 请求形状" value={catalogReasoningProfile} disabled={!selectedWire} onChange={(event) => setCatalogReasoningProfile(event.target.value as ReasoningWireProfile)}>{!selectedWire?.reasoning_wire_profiles?.includes(catalogReasoningProfile) && <option value={catalogReasoningProfile}>{wireApi ? `${reasoningProfileLabel(catalogReasoningProfile)} · 当前不可用` : '请先选择API协议'}</option>}{selectedWire?.reasoning_wire_profiles?.map((profile) => <option key={profile} value={profile}>{reasoningProfileLabel(profile)}</option>)}</select><small>{catalogReasoningProfileDescription(catalogReasoningProfile, selectedWire?.reasoning?.kind)}</small></label>
-                <label><span>上下文窗口大小</span><input aria-label="上下文窗口大小" type="number" min={minimumContextTokens} max={selectedModel?.context_tokens ?? undefined} step="1" disabled={!selectedModel} value={catalogContextTokens ?? (selectedModel?.context_tokens == null ? '' : String(selectedModel.context_tokens))} placeholder={String(selectedModel?.context_tokens ?? '')} onChange={(event) => setCatalogContextTokens(event.target.value)} /><small>256,000–{selectedModel?.context_tokens?.toLocaleString('zh-CN') ?? '目录上限'}；留空使用最大值。</small></label>
-                <label><span>API key</span><input value={modelApiKey} aria-label="API key" type="password" autoComplete="new-password" placeholder={canKeepModelKey ? '留空保留现有密钥' : '保存到本机配置'} onChange={(event) => setModelApiKey(event.target.value)} />{editingConfiguration && <small>{canKeepModelKey ? '留空保留现有密钥，填写则替换。' : '服务地址已改变或没有现有密钥，请重新填写。'}</small>}</label>
+          {adding && <ModelFormContainer busy={savingModel || testingModel} onClose={closeModelForm}>
+            <section className="settings-dialog-panel">
+              <DialogHeader id="connection-dialog-title" title={editingConfiguration ? '编辑模型连接' : '添加模型连接'}
+                busy={savingModel || testingModel} onClose={closeModelForm}>
+                {editingConfiguration && <span className="settings-badge">{configurationSource === 'models_dev' ? 'Models.dev 目录' : '自定义服务'}</span>}
+              </DialogHeader>
+              <div className="model-source-bar">
+                {editingConfiguration ? <p className="model-edit-notice">已有会话不会自动切换。修改模型或接口参数后，请在会话空闲时重新载入运行时，以免请求中断。</p> :
+                  <div className="model-source-picker" role="group" aria-label="模型配置来源">
+                    {(['models_dev', 'user_declared'] as const).map(source => <button key={source}
+                      aria-pressed={configurationSource === source} onClick={() => {
+                        if (source !== configurationSource) { resetModelDraft(); setConfigurationSource(source); }
+                      }}>{source === 'models_dev' ? 'Models.dev 目录' : '自定义服务'}</button>)}
+                  </div>}
+                {configurationSource === 'models_dev' && <button className="settings-header-action" disabled={catalogRefreshing} onClick={() => void refreshCatalog()}>
+                  {catalogRefreshing ? <LoaderCircle size={14} /> : <RefreshCw size={14} />}刷新目录
+                </button>}
               </div>
-              {selectedModel && !hasExecutableWire && <p className="inline-warning"><CircleAlert size={13} />该提供方没有声明 OpenAI-compatible 接口，无法使用通用 Chat / Responses adapter。</p>}
-              {selectedModel && <div className="model-confirmation"><strong>确认连接</strong><dl><div><dt>提供方</dt><dd>{selectedRoute?.display_name}</dd></div><div><dt>模型</dt><dd>{selectedModel.model_id}</dd></div><div><dt>协议</dt><dd>{selectedWire ? wireLabel(selectedWire.wire_api) : '未选择'}</dd></div><div><dt>推理形状</dt><dd>{selectedWire ? reasoningProfileLabel(catalogReasoningProfile) : '未选择'}</dd></div><div><dt>Endpoint</dt><dd>{selectedWire?.endpoint ?? '目录未提供'}</dd></div><div><dt>上下文</dt><dd>{formatTokens(selectedModel.context_tokens)}</dd></div><div><dt>输入模态</dt><dd>{formatModalities(selectedModel.input_modalities)}</dd></div><div><dt>输出模态</dt><dd>{formatModalities(selectedModel.output_modalities)}</dd></div></dl><p>模态与推理能力来自 models.dev；请求形状由你显式选择，Pulsara 不会根据服务商或模型名称猜测。</p>{selectedShapeWarning && <p className="inline-warning"><CircleAlert size={13} />所选协议与 models.dev 建议不同；仍可保存，调用失败时请返回这里添加另一配置。</p>}<p>Pulsara 当前只支持与 OpenAI Chat Completions 或 Responses 兼容的接口。模型出现在目录中不代表所选提供方一定支持你选择的 API 协议。</p><div className="form-actions"><button onClick={closeModelForm}>取消</button><button disabled={!draftReady || savingModel || testingModel} onClick={() => void testModel()}>{testingModel ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}测试连接</button><button className="primary-action" disabled={!draftReady || savingModel || testingModel} onClick={() => void saveModel()}>{savingModel ? <LoaderCircle size={13} /> : <Check size={13} />}{editingConfiguration ? '保存修改' : '保存配置'}</button></div></div>}
-            </> : <>
-              <div className="settings-form-grid">
-                <label><span>配置名称</span><input value={configurationName} onChange={(event) => setConfigurationName(event.target.value)} placeholder="例如：公司内网模型" /></label>
-                <label><span>Base URL</span><input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://example.com/v1" /></label>
-                <label><span>API 协议</span><select value={wireApi} onChange={(event) => { const value = event.target.value as typeof wireApi; setWireApi(value); if (value === 'openai_responses' && chatOnlyReasoningProfiles.has(customReasoning)) setCustomReasoning('provider_default'); }}><option value="">选择 Chat 或 Responses</option><option value="openai_chat_completions">Chat Completions</option><option value="openai_responses">Responses</option></select></label>
-                <label><span>认证方式</span><select value={authentication} onChange={(event) => { const value = event.target.value as typeof authentication; setAuthentication(value); if (value === 'none') setModelApiKey(''); }}><option value="bearer_api_key">Bearer API key</option><option value="none">无需认证</option></select></label>
-                {authentication === 'bearer_api_key' && <label><span>API key</span><input value={modelApiKey} aria-label="API key" type="password" autoComplete="new-password" placeholder={canKeepModelKey ? '留空保留现有密钥' : '保存到本机配置'} onChange={(event) => setModelApiKey(event.target.value)} />{editingConfiguration && <small>{canKeepModelKey ? '留空保留现有密钥，填写则替换。' : '服务地址或认证方式已改变，请填写密钥。'}</small>}</label>}
-                <ModelIdInput value={modelId} onChange={setModelId} input={discoveryInput} adapter={adapter} />
-                <label><span>上下文窗口大小</span><input type="number" min={minimumContextTokens} step="1" value={contextTokens} onChange={(event) => setContextTokens(event.target.value)} /></label>
-                <label><span>Reasoning 请求形状</span><select aria-label="Reasoning 请求形状" value={incompatibleCustomProfile ? '' : customReasoning} onChange={(event) => setCustomReasoning(event.target.value as CustomReasoningKind)}>{incompatibleCustomProfile && <option value="" disabled>原请求形状不支持此协议，请重新选择</option>}<option value="provider_default">由服务端决定</option><option value="effort">标准 effort</option><option value="toggle">推理开关</option>{wireApi !== 'openai_responses' && <><option value="enable_thinking">enable_thinking 开关</option><option value="thinking_type">thinking.type 开关</option><option value="thinking_effort">thinking.type + effort</option><option value="broad_compat">多字段兼容组合</option></>}</select><small>{reasoningProfileDescription(customReasoning)}</small></label>
-                {effortReasoningProfiles.has(customReasoning) && <label><span>Effort 列表</span><input value={effortValues} onChange={(event) => setEffortValues(event.target.value)} placeholder="low, medium, high" /></label>}
-                <label className="model-boolean-field"><input type="checkbox" checked={streaming} onChange={(event) => setStreaming(event.target.checked)} /><span>流式输出</span></label>
-                <label className="model-boolean-field"><input type="checkbox" checked={toolCall} onChange={(event) => setToolCall(event.target.checked)} /><span>支持 tool calling</span></label>
-                <label className="model-boolean-field"><input type="checkbox" checked={inputModalities?.includes('image') ?? false} onChange={(event) => { const checked = event.target.checked; setInputModalities((values) => checked ? [...(values ?? ['text']), 'image'] : (values ?? ['text']).filter((value) => value !== 'image')); }} /><span>支持图像输入</span></label>
-              </div>
-              <div className="model-confirmation"><strong>用户声明的连接事实</strong>{customDeclarationReady && <dl><div><dt>配置</dt><dd>{configurationName.trim()}</dd></div><div><dt>模型</dt><dd>{modelId.trim()}</dd></div><div><dt>协议</dt><dd>{wireApi ? wireLabel(wireApi) : '未选择'}</dd></div><div><dt>Endpoint</dt><dd>{baseUrl.trim()}</dd></div><div><dt>推理形状</dt><dd>{reasoningProfileLabel(customReasoning)}</dd></div><div><dt>上下文</dt><dd>{formatTokens(parsedContextTokens)}</dd></div><div><dt>输入模态</dt><dd>{formatModalities(inputModalities)}</dd></div><div><dt>认证</dt><dd>{authentication === 'none' ? '无需认证' : 'Bearer API key'}</dd></div></dl>}<p>这些能力由你直接声明，不会根据服务商或模型名称自动判断，也不会在失败后偷偷换参数重试。Pulsara 只使用通用 Chat / Responses adapter。</p><p>上下文窗口大小 至少为 256,000。拿不准请求形状时请选择“由服务端决定”。</p><div className="form-actions"><button onClick={closeModelForm}>取消</button><button disabled={!draftReady || savingModel || testingModel} onClick={() => void testModel()}>{testingModel ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}测试连接</button><button className="primary-action" disabled={!draftReady || savingModel || testingModel} onClick={() => void saveModel()}>{savingModel ? <LoaderCircle size={13} /> : <Check size={13} />}{editingConfiguration ? '保存修改' : '保存配置'}</button></div></div>
-            </>}
-          </section></ModelFormContainer>}
-          {settings && <WebSettingsPanel adapter={adapter} value={settings.local_settings.web} onNotify={onNotify} onChanged={(web) => {
+              {configurationSource === 'models_dev' ? <>
+                <div className="settings-form-grid">
+                  <label><span>提供方</span><select value={routeId} onChange={(event) => { setCatalogContextTokens(undefined); setRouteId(event.target.value); setModelId(''); setWireApi(''); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择提供方</option>{routeId && !selectedRoute && <option value={routeId}>{routeId} · 当前目录不可用</option>}{selectableRoutes.map((route) => <option key={route.route_id} value={route.route_id}>{route.display_name}</option>)}</select></label>
+                  <label><span>模型</span><select value={modelId} disabled={!selectedRoute} onChange={(event) => { setCatalogContextTokens(undefined); setModelId(event.target.value); setWireApi(''); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择模型</option>{modelId && !selectedModel && <option value={modelId}>{modelId} · 当前目录不可用</option>}{selectableModels.map((model) => <option key={model.model_id} value={model.model_id}>{model.display_name} · {model.model_id}</option>)}</select></label>
+                  <label><span>API 协议</span><select value={wireApi} disabled={!selectedModel || !hasExecutableWire} onChange={(event) => { setWireApi(event.target.value as typeof wireApi); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择 Chat 或 Responses</option>{selectedModel?.wire_apis.map((wire) => <option key={wire.wire_api} value={wire.wire_api} disabled={!wire.executable}>{wireLabel(wire.wire_api)}{wire.recommended ? ' · models.dev 建议' : ''}{wire.executable ? '' : ' · 暂不支持'}</option>)}</select></label>
+                  <div className="model-field">
+                    <span className="model-field-heading"><label htmlFor="connection-reasoning">推理请求格式</label>
+                      <SettingsHint label="推理请求格式说明">{catalogReasoningProfileDescription(catalogReasoningProfile, selectedWire?.reasoning?.kind)}</SettingsHint>
+                    </span>
+                    <select id="connection-reasoning" value={catalogReasoningProfile} disabled={!selectedWire} onChange={(event) => setCatalogReasoningProfile(event.target.value as ReasoningWireProfile)}>{!selectedWire?.reasoning_wire_profiles?.includes(catalogReasoningProfile) && <option value={catalogReasoningProfile}>{wireApi ? `${reasoningProfileLabel(catalogReasoningProfile)} · 当前不可用` : '请先选择 API 协议'}</option>}{selectedWire?.reasoning_wire_profiles?.map((profile) => <option key={profile} value={profile}>{reasoningProfileLabel(profile)}</option>)}</select>
+                  </div>
+                  <div className="model-field">
+                    <span className="model-field-heading"><label htmlFor="connection-context">上下文窗口大小</label>
+                      <SettingsHint label="上下文窗口说明">{`最小值为 256,000 tokens。留空使用目录上限${selectedModel?.context_tokens ? `（${selectedModel.context_tokens.toLocaleString('zh-CN')}）` : ''}。`}</SettingsHint>
+                    </span>
+                    <input id="connection-context" type="number" min={minimumContextTokens} max={selectedModel?.context_tokens ?? undefined} step="1" disabled={!selectedModel} value={catalogContextTokens ?? (selectedModel?.context_tokens == null ? '' : String(selectedModel.context_tokens))} placeholder={selectedModel ? '使用目录上限' : '请先选择模型'} onChange={(event) => setCatalogContextTokens(event.target.value)} />
+                  </div>
+                  <label><span>API key</span><input value={modelApiKey} aria-label="API key" type="password" autoComplete="new-password" placeholder={canKeepModelKey ? '留空保留现有密钥' : '保存到本机配置'} onChange={(event) => setModelApiKey(event.target.value)} />{editingConfiguration && !canKeepModelKey && <small className="settings-caution">密钥缺失或服务地址已变更，请重新填写。</small>}</label>
+                </div>
+                {catalogReasoningProfile !== 'catalog_standard' && <p className="settings-fee">使用非标准映射可能导致调用失败。</p>}
+                {selectedModel && !catalogAllowanceReady && <p className="settings-fee">上下文窗口需在 256,000 与目录上限 {formatTokens(selectedModel.context_tokens)} 之间。</p>}
+                {selectedModel && !hasExecutableWire && <p className="settings-fee"><CircleAlert size={14} />该提供方没有声明 OpenAI-compatible 接口，无法使用 Chat 或 Responses。</p>}
+                {selectedShapeWarning && <p className="settings-fee">所选协议与 models.dev 建议不同。请确认提供方支持该协议。</p>}
+                {selectedModel && <details className="model-confirmation">
+                  <summary>确认连接</summary>
+                  <dl>
+                    <div><dt>提供方</dt><dd>{selectedRoute?.display_name}</dd></div>
+                    <div><dt>模型</dt><dd>{selectedModel.model_id}</dd></div>
+                    <div><dt>协议</dt><dd>{selectedWire ? wireLabel(selectedWire.wire_api) : '未选择'}</dd></div>
+                    <div><dt>推理格式</dt><dd>{selectedWire ? reasoningProfileLabel(catalogReasoningProfile) : '未选择'}</dd></div>
+                    <div><dt>Endpoint</dt><dd>{selectedWire?.endpoint ?? '目录未提供'}</dd></div>
+                    <div><dt>上下文</dt><dd>{formatTokens(catalogContextTokens ? Number(catalogContextTokens) : selectedModel.context_tokens)}</dd></div>
+                    <div><dt>输入模态</dt><dd>{formatModalities(selectedModel.input_modalities)}</dd></div>
+                    <div><dt>输出模态</dt><dd>{formatModalities(selectedModel.output_modalities)}</dd></div>
+                  </dl>
+                  <p>模态与推理能力来自 models.dev。Pulsara 只支持与 OpenAI Chat Completions 或 Responses 兼容的接口，请确认提供方支持所选协议。</p>
+                </details>}
+              </> : <>
+                <div className="settings-form-grid">
+                  <label><span>配置名称</span><input value={configurationName} onChange={(event) => setConfigurationName(event.target.value)} placeholder="例如：公司内网模型" /></label>
+                  <label><span>Base URL</span><input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://example.com/v1" /></label>
+                  <label><span>API 协议</span><select value={wireApi} onChange={(event) => { const value = event.target.value as typeof wireApi; setWireApi(value); if (value === 'openai_responses' && chatOnlyReasoningProfiles.has(customReasoning)) setCustomReasoning('provider_default'); }}><option value="">选择 Chat 或 Responses</option><option value="openai_chat_completions">Chat Completions</option><option value="openai_responses">Responses</option></select></label>
+                  <label><span>认证方式</span><select value={authentication} onChange={(event) => { const value = event.target.value as typeof authentication; setAuthentication(value); if (value === 'none') setModelApiKey(''); }}><option value="bearer_api_key">Bearer API key</option><option value="none">无需认证</option></select></label>
+                  {authentication === 'bearer_api_key' && <label className="form-wide"><span>API key</span><input value={modelApiKey} aria-label="API key" type="password" autoComplete="new-password" placeholder={canKeepModelKey ? '留空保留现有密钥' : '保存到本机配置'} onChange={(event) => setModelApiKey(event.target.value)} />{editingConfiguration && !canKeepModelKey && <small className="settings-caution">密钥缺失或服务地址已变更，请重新填写。</small>}</label>}
+                  <ModelIdInput value={modelId} onChange={setModelId} input={discoveryInput} adapter={adapter} />
+                  <label><span>上下文窗口大小</span><input type="number" min={minimumContextTokens} step="1" value={contextTokens} onChange={(event) => setContextTokens(event.target.value)} /></label>
+                  <div className="model-field">
+                    <span className="model-field-heading"><label htmlFor="connection-reasoning">推理请求格式</label>
+                      <SettingsHint label="推理请求格式说明">{reasoningProfileDescription(customReasoning)}</SettingsHint>
+                    </span>
+                    <select id="connection-reasoning" value={incompatibleCustomProfile ? '' : customReasoning} onChange={(event) => setCustomReasoning(event.target.value as CustomReasoningKind)}>{incompatibleCustomProfile && <option value="" disabled>原请求形状不支持此协议，请重新选择</option>}<option value="provider_default">由服务端决定</option><option value="effort">标准 effort</option><option value="toggle">推理开关</option>{wireApi !== 'openai_responses' && <><option value="enable_thinking">enable_thinking 开关</option><option value="thinking_type">thinking.type 开关</option><option value="thinking_effort">thinking.type + effort</option><option value="broad_compat">多字段兼容组合</option></>}</select>
+                  </div>
+                  {effortReasoningProfiles.has(customReasoning) && <label className="form-wide"><span>Effort 列表</span><input value={effortValues} onChange={(event) => setEffortValues(event.target.value)} placeholder="low, medium, high" /></label>}
+                  <div className="model-capabilities form-wide" role="group" aria-label="模型能力">
+                    <label className="model-boolean-field"><input type="checkbox" checked={streaming} onChange={(event) => setStreaming(event.target.checked)} /><span>流式输出</span></label>
+                    <label className="model-boolean-field"><input type="checkbox" checked={toolCall} onChange={(event) => setToolCall(event.target.checked)} /><span>支持工具调用</span></label>
+                    <label className="model-boolean-field"><input type="checkbox" checked={inputModalities?.includes('image') ?? false} onChange={(event) => { const checked = event.target.checked; setInputModalities((values) => checked ? [...(values ?? ['text']), 'image'] : (values ?? ['text']).filter((value) => value !== 'image')); }} /><span>支持图像输入</span></label>
+                  </div>
+                </div>
+                {parsedContextTokens < minimumContextTokens && <p className="settings-fee">上下文窗口至少为 256,000 tokens。</p>}
+                {customReasoning === 'broad_compat' && <p className="settings-fee">{reasoningProfileDescription(customReasoning)}</p>}
+                {customDeclarationReady && <details className="model-confirmation">
+                  <summary>确认连接</summary>
+                  <dl>
+                    <div><dt>配置</dt><dd>{configurationName.trim()}</dd></div>
+                    <div><dt>模型</dt><dd>{modelId.trim()}</dd></div>
+                    <div><dt>协议</dt><dd>{wireApi ? wireLabel(wireApi) : '未选择'}</dd></div>
+                    <div><dt>Endpoint</dt><dd>{baseUrl.trim()}</dd></div>
+                    <div><dt>推理格式</dt><dd>{reasoningProfileLabel(customReasoning)}</dd></div>
+                    <div><dt>上下文</dt><dd>{formatTokens(parsedContextTokens)}</dd></div>
+                    <div><dt>输入模态</dt><dd>{formatModalities(inputModalities)}</dd></div>
+                    <div><dt>认证</dt><dd>{authentication === 'none' ? '无需认证' : 'Bearer API key'}</dd></div>
+                  </dl>
+                  <p>Pulsara 按你填写的能力与协议发送请求，不会自动更换参数重试。若不确定推理格式，可选“由服务端决定”。</p>
+                </details>}
+              </>}
+              {modelFormError && <p role="alert" className="retrieval-error">{modelFormError}</p>}
+              <footer className="form-actions">
+                <button className="model-test" disabled={!draftReady || savingModel || testingModel} onClick={() => void testModel()}>
+                  {testingModel ? <LoaderCircle size={14} /> : <RefreshCw size={14} />}测试连接
+                </button>
+                <span className="settings-fee">仅测试会发送请求，可能计费</span>
+                <button onClick={closeModelForm}>取消</button>
+                <button className="primary-action" disabled={!draftReady || savingModel || testingModel} onClick={() => void saveModel()}>
+                  {savingModel ? <LoaderCircle size={14} /> : <Check size={14} />}{editingConfiguration ? '保存修改' : '保存配置'}
+                </button>
+              </footer>
+            </section>
+          </ModelFormContainer>}
+        </>}
+        {section === 'services' && settings && <>
+          <WebSettingsPanel adapter={adapter} value={settings.local_settings.web} onNotify={onNotify} onChanged={(web) => {
             setSettings(current => current ? { ...current, local_settings: { ...current.local_settings, web } } : current);
-          }} />}
-          {settings && <AsrSettingsPanel adapter={adapter} value={settings.local_settings.asr ?? null} onNotify={onNotify} onChanged={(asr) => {
+          }} />
+          <AsrSettingsPanel adapter={adapter} value={settings.local_settings.asr ?? null} onNotify={onNotify} onChanged={(asr) => {
             setSettings(current => current ? { ...current, local_settings: { ...current.local_settings, asr } } : current);
-          }} />}
-          {settings && <MemoryRetrievalSettingsPanel adapter={adapter} value={settings.local_settings.memory_retrieval} onNotify={onNotify} onChanged={(memory_retrieval) => {
+          }} />
+        </>}
+        {section === 'memory' && settings && <MemoryRetrievalSettingsPanel adapter={adapter} value={settings.local_settings.memory_retrieval} onNotify={onNotify} onChanged={(memory_retrieval) => {
             setSettings(current => current ? { ...current, local_settings: { ...current.local_settings, memory_retrieval } } : current);
             void onConfigurationChanged();
           }} />}
-          <section className="settings-group input-suggestions-settings" aria-labelledby="input-suggestions-title">
-            <header><MessageSquare size={16} /><div><h2 id="input-suggestions-title">输入框建议</h2><p id="input-suggestions-detail">回答结束后，使用当前模型生成下一条提问建议。</p></div>
-              <button type="button" role="switch" className="settings-switch" aria-labelledby="input-suggestions-title" aria-describedby="input-suggestions-detail"
-                aria-checked={settings?.local_settings.input_suggestions_enabled ?? false} aria-busy={savingSuggestions || runtimeStatus === 'reconnecting'}
-                disabled={loading || !settings || settings.local_settings.state === 'unavailable' || savingSuggestions || runtimeStatus !== 'online'}
-                onClick={() => void setInputSuggestions(!settings?.local_settings.input_suggestions_enabled)}><span /></button>
-            </header>
-          </section>
-          <section className="settings-group input-suggestions-settings" aria-labelledby="cache-warming-title">
-            <header><RefreshCw size={16} /><div><h2 id="cache-warming-title">缓存保温（实验性）</h2><p id="cache-warming-detail">会话空闲后，已载入的会话会在接下来 20 分钟内，每 4 分钟尝试保活。会产生额外模型请求，效果取决于模型供应商。</p></div>
-              <button type="button" role="switch" className="settings-switch" aria-labelledby="cache-warming-title" aria-describedby="cache-warming-detail"
-                aria-checked={settings?.local_settings.cache_warming_enabled ?? false} aria-busy={savingWarming || runtimeStatus === 'reconnecting'}
-                disabled={loading || !settings || settings.local_settings.state === 'unavailable' || savingWarming || runtimeStatus !== 'online'}
-                onClick={() => void setCacheWarming(!settings?.local_settings.cache_warming_enabled)}><span /></button>
-            </header>
-          </section>
-        </>}
-
       </div>
     </div>
   </section>;

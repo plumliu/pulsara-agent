@@ -250,7 +250,7 @@ test('Windows requires environment confirmation before creating a kernel or prep
   assert.equal(value.composition.titleBarStyle, 'hidden');
   assert.equal(value.composition.autoHideMenuBar, true);
   assert.deepEqual(value.switches, ['disable-gpu-compositing']);
-  assert.equal(JSON.stringify(value.composition.titleBarOverlay), JSON.stringify({height:44,color:'#faf8f2',symbolColor:'#32343d'}));
+  assert.equal(JSON.stringify(value.composition.titleBarOverlay), JSON.stringify({height:44,color:'#f6f8fc',symbolColor:'#35425c'}));
   assert.ok(value.calls.includes('setup-cover'));
   assert.equal(value.calls.includes('child-spawned'), false);
   assert.equal(value.calls.includes('database-preparing'), false);
@@ -303,9 +303,9 @@ test('Windows native overlay follows the saved application theme', async () => {
   await value.ready;
   await value.handlers.get('desktop:write-ui-preference')!(value.trustedEvent(),{key:'pulsara-theme',value:'dark'});
   assert.equal(value.composition.titleBarOverlay?.color,'#202228');
-  assert.equal(value.composition.titleBarOverlay?.symbolColor,'#dad5cb');
+  assert.equal(value.composition.titleBarOverlay?.symbolColor,'#d8dfec');
   await value.handlers.get('desktop:write-ui-preference')!(value.trustedEvent(),{key:'pulsara-theme',value:'light'});
-  assert.equal(value.composition.titleBarOverlay?.color,'#faf8f2');
+  assert.equal(value.composition.titleBarOverlay?.color,'#f6f8fc');
 });
 
 for (const candidate of [

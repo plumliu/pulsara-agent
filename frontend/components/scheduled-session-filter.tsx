@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight, ListFilter, MessageSquare, Search } from 'lucide-react';
+import { Check, ListFilter, MessageSquare, Search } from 'lucide-react';
 import type { ToastMessage } from '../lib/pulsara-types';
 import { LocalScheduledTasksApi, type ScheduledSession } from '../lib/scheduled-tasks-api';
 
@@ -54,9 +54,9 @@ export function ScheduledSessionFilter({ api, selected, onSelect, disabled, refr
         onChange={e => { revision.current++; setQuery(e.target.value); }} />
     </label>
     <div className="scheduled-session-options" aria-busy={loading}>
-      <button className="scheduled-session-option" aria-pressed={!selected} disabled={disabled} onClick={() => onSelect(null)}><ListFilter size={15} aria-hidden="true" /><span>全部会话</span><ChevronRight className="scheduled-session-chevron" size={12} aria-hidden="true" /></button>
+      <button className="scheduled-session-option" aria-pressed={!selected} disabled={disabled} onClick={() => onSelect(null)}><ListFilter size={15} aria-hidden="true" /><span>全部会话</span><Check className="scheduled-session-check" size={15} aria-hidden="true" /></button>
       {items.map(session => <button key={session.id} className="scheduled-session-option" title={session.title}
-        aria-pressed={selected?.id === session.id} disabled={disabled} onClick={() => onSelect(session)}><MessageSquare size={15} aria-hidden="true" /><span>{session.title}</span><ChevronRight className="scheduled-session-chevron" size={12} aria-hidden="true" /></button>)}
+        aria-pressed={selected?.id === session.id} disabled={disabled} onClick={() => onSelect(session)}><MessageSquare size={15} aria-hidden="true" /><span>{session.title}</span><Check className="scheduled-session-check" size={15} aria-hidden="true" /></button>)}
     </div>
     {loading && !items.length && <p className="scheduled-session-message" role="status">加载中…</p>}
     {!loading && !failed && !items.length && <p className="scheduled-session-message">{query ? '没有匹配的会话' : '暂无会话'}</p>}

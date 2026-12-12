@@ -671,8 +671,8 @@ describe('PulsaraApp', () => {
     fireEvent.click(within(screen.getByRole('tooltip')).getByRole('link', { name: '用户级 Pulsara 目录' }));
     expect(screen.queryByRole('tooltip')).toBeNull();
     const homeSetting = screen.getByRole('region', { name: 'Pulsara 家目录' });
-    expect(screen.getByRole('button', {name:'通用'}).classList.contains('is-active')).toBe(true);
-    expect(screen.queryByRole('button', {name:'本地服务'})).toBeNull();
+    expect(screen.getByRole('button', {name:'通用'}).classList.contains('is-active')).toBe(false);
+    expect(screen.getByRole('button', { name: '本地服务', current: 'page' })).toBeTruthy();
     expect(homeSetting.classList.contains('is-highlighted')).toBe(true);
     expect(document.activeElement).toBe(homeSetting);
     expect(within(homeSetting).queryByText('当前路径，只读')).toBeNull();
@@ -1342,6 +1342,7 @@ describe('PulsaraApp', () => {
     const adapter = new FakeAdapter();
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByRole('heading', { name: '准备发布' });
+    const more = await screen.findByRole('button', { name: '更多会话操作' });
     adapter.lastConnection!.compactContext = vi.fn(async (): Promise<CommandReceipt> => ({
       commandId: 'command-compact-not-needed',
       status: 'succeeded',
@@ -1349,7 +1350,7 @@ describe('PulsaraApp', () => {
       publicMessage: 'CONTEXT_ALREADY_COMPACT',
     }));
 
-    fireEvent.click(screen.getByRole('button', { name: '更多会话操作' }));
+    fireEvent.click(more);
     fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
 
     expect(await screen.findByText('无需整理上下文')).toBeTruthy();
@@ -2222,7 +2223,7 @@ describe('PulsaraApp', () => {
     await waitFor(() => expect(onStartupSettled).toHaveBeenCalledTimes(1));
     expect(adapter.connectCalls).toHaveLength(0);
     expect(screen.getByRole('heading', { name: '正在准备内置数据服务' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /前往通用设置/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /前往本地服务/ })).toBeTruthy();
   });
 
   it('keeps global session creation available while a selected session reconnects', async () => {
@@ -2293,6 +2294,7 @@ describe('PulsaraApp', () => {
 
     expect(await screen.findByRole('heading', { name: '正在准备内置数据服务' })).toBeTruthy();
     expect(screen.getByLabelText('PostgreSQL 配置引导')).toBeTruthy();
+    expect(screen.getByText('本地数据服务暂不可用').closest('.session-sidebar')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /新建会话/ })).toBeNull();
     expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
     expect(adapter.listSessions).not.toHaveBeenCalled();
@@ -2304,10 +2306,10 @@ describe('PulsaraApp', () => {
     expect(adapter.searchSessions).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: 'Escape' });
 
-    fireEvent.click(screen.getByRole('button', { name: /前往通用设置/ }));
+    fireEvent.click(screen.getByRole('button', { name: /前往本地服务/ }));
     expect(await screen.findByRole('region', { name: '本地服务' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '检查数据' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '本地服务' })).toBeNull();
+    expect(screen.getByRole('button', { name: '本地服务', current: 'page' })).toBeTruthy();
   });
 
   it('shows PostgreSQL setup guidance on the conversation page without reading sessions', async () => {
@@ -2342,19 +2344,23 @@ describe('PulsaraApp', () => {
     const { container } = renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByRole('heading', { name: '准备发布' });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '模型' }));
-    fireEvent.click(screen.getByRole('button', { name: /添加配置/ }));
+    fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
+    fireEvent.click(screen.getByRole('button', { name: /添加连接/ }));
 
     await screen.findByRole('option', { name: 'Local Test' });
     fireEvent.change(screen.getByLabelText('提供方'), { target: { value: 'test' } });
     await screen.findByRole('option', { name: /test-model · test-model/ });
     fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'test-model' } });
+    const summary = screen.getByText('确认连接');
+    expect(summary.closest('details')?.open).toBe(false);
+    fireEvent.click(summary);
+    expect(summary.closest('details')?.open).toBe(true);
     expect(screen.getByText('文字、图片、音频、视频、PDF')).toBeTruthy();
     expect(screen.getByText('文字、future-output')).toBeTruthy();
     expect(screen.getByText(/模态与推理能力来自 models.dev/)).toBeTruthy();
     await screen.findByRole('option', { name: 'Responses · models.dev 建议' });
     fireEvent.change(screen.getByLabelText('API 协议'), { target: { value: 'openai_responses' } });
-    fireEvent.change(screen.getByLabelText('Reasoning 请求形状'), {
+    fireEvent.change(screen.getByLabelText('推理请求格式'), {
       target: { value: 'provider_default' },
     });
     const secret = 'front-end-secret-sentinel';
@@ -2382,8 +2388,9 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByRole('heading', { name: '准备发布' });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '模型' }));
+    fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
 
+    fireEvent.click(await screen.findByText('Local Test · test-model'));
     const deleteButton = await screen.findByRole('button', {
       name: /删除模型配置 Local Test · test-model/,
     });
@@ -2414,15 +2421,15 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByRole('heading', { name: '准备发布' });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '模型' }));
-    fireEvent.click(screen.getByRole('button', { name: /添加配置/ }));
+    fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
+    fireEvent.click(screen.getByRole('button', { name: /添加连接/ }));
     fireEvent.click(screen.getByRole('button', { name: '自定义服务' }));
 
     fireEvent.change(screen.getByLabelText('配置名称'), { target: { value: 'Local Gateway' } });
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'http://127.0.0.1:9000/v1' } });
     fireEvent.change(screen.getByLabelText('Model ID'), { target: { value: 'local-model' } });
     fireEvent.change(screen.getByLabelText('API 协议'), { target: { value: 'openai_chat_completions' } });
-    fireEvent.change(screen.getByLabelText('Reasoning 请求形状'), { target: { value: 'effort' } });
+    fireEvent.change(screen.getByLabelText('推理请求格式'), { target: { value: 'effort' } });
     fireEvent.change(screen.getByLabelText('Effort 列表'), { target: { value: 'low, high, high' } });
     const secret = 'custom-front-end-secret';
     fireEvent.change(screen.getByLabelText('API key'), { target: { value: secret } });
@@ -2465,12 +2472,12 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByRole('heading', { name: '准备发布' });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '模型' }));
-    fireEvent.click(screen.getByRole('button', { name: /添加配置/ }));
+    fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
+    fireEvent.click(screen.getByRole('button', { name: /添加连接/ }));
     fireEvent.click(screen.getByRole('button', { name: '自定义服务' }));
 
     const protocol = screen.getByLabelText('API 协议');
-    const profile = screen.getByLabelText('Reasoning 请求形状') as unknown as HTMLSelectElement;
+    const profile = screen.getByLabelText('推理请求格式') as unknown as HTMLSelectElement;
     fireEvent.change(protocol, { target: { value: 'openai_responses' } });
     expect([...profile.options].map((option) => option.value)).toEqual([
       'provider_default', 'effort', 'toggle',
@@ -2492,8 +2499,8 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByRole('heading', { name: '准备发布' });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '模型' }));
-    fireEvent.click(screen.getByRole('button', { name: /添加配置/ }));
+    fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
+    fireEvent.click(screen.getByRole('button', { name: /添加连接/ }));
     fireEvent.click(screen.getByRole('button', { name: '自定义服务' }));
     fireEvent.change(screen.getByLabelText('配置名称'), { target: { value: 'Local No Auth' } });
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'http://127.0.0.1:11434/v1' } });
@@ -2519,8 +2526,8 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByRole('heading', { name: '准备发布' });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '模型' }));
-    fireEvent.click(screen.getByRole('button', { name: /添加配置/ }));
+    fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
+    fireEvent.click(screen.getByRole('button', { name: /添加连接/ }));
     fireEvent.click(screen.getByRole('button', { name: '自定义服务' }));
     fireEvent.change(screen.getByLabelText('配置名称'), { target: { value: 'Save Anyway' } });
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://example.test/v1' } });
@@ -2570,8 +2577,8 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByRole('heading', { name: '准备发布' });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '模型' }));
-    fireEvent.click(screen.getByRole('button', { name: /添加配置/ }));
+    fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
+    fireEvent.click(screen.getByRole('button', { name: /添加连接/ }));
 
     const providerSelect = await screen.findByLabelText('提供方') as unknown as HTMLSelectElement;
     expect([...providerSelect.options].slice(1).map((option) => option.value)).toEqual([
@@ -2628,8 +2635,8 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByRole('heading', { name: '准备发布' });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '模型' }));
-    fireEvent.click(screen.getByRole('button', { name: /添加配置/ }));
+    fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
+    fireEvent.click(screen.getByRole('button', { name: /添加连接/ }));
 
     await screen.findByRole('option', { name: 'Catalog Only Provider' });
     fireEvent.change(screen.getByLabelText('提供方'), { target: { value: 'catalog-only' } });
@@ -2659,8 +2666,8 @@ describe('PulsaraApp', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'test-model' }));
     expect(screen.queryByRole('button', { name: '管理模型配置' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '模型设置' }));
-    expect(await screen.findByRole('heading', { name: '模型配置' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '模型' }).classList.contains('is-active')).toBe(true);
+    expect(await screen.findByRole('heading', { name: '模型连接' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '模型连接' }).classList.contains('is-active')).toBe(true);
     expect(screen.queryByRole('heading', { name: '外观' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '会话' }));
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
@@ -4598,6 +4605,81 @@ it('retries initial context on the pending session and keeps the placed draft', 
 });
 
 
+it('keeps one sidebar and toggle across pages, with tabs and current session only on the workbench', async () => {
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  const adapter = new FakeAdapter();
+  const { container } = renderWorkbench(<PulsaraApp adapter={adapter} />);
+  await screen.findByRole('heading', { name: initialSession.title });
+  const sidebar = container.querySelector<HTMLElement>('.session-sidebar')!;
+  const toggle = screen.getByRole('button', { name: '切换会话侧栏' });
+  const current = sidebar.querySelector('.session-item.is-active')!;
+  expect(current).toBeTruthy();
+  const calls = adapter.connectCalls.length;
+  for (const name of ['记忆', '设置', '能力', '定时任务']) {
+    fireEvent.click(screen.getByRole('button', { name, exact: true }));
+    const surface = container.querySelector<HTMLElement>('.desktop-shell > .surface-view')!;
+    expect(within(surface).getByRole('heading', { name, level: 1 })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '切换会话侧栏' })).toBe(toggle);
+    expect(container.querySelector('.session-sidebar')).toBe(sidebar);
+    expect(sidebar.querySelector('.session-item.is-active')).toBeNull();
+    expect(screen.queryByRole('tablist', { name: '已载入会话' })).toBeNull();
+    expect(toggle.getAttribute('aria-expanded')).toBe(name === '设置' ? 'false' : 'true');
+    if (name === '记忆' || name === '设置') fireEvent.click(toggle);
+  }
+  fireEvent.click(current);
+  await screen.findByRole('tab', { name: /准备发布/ });
+  expect(sidebar.querySelector('.session-item.is-active')).toBe(current);
+  expect(container.querySelector('.session-canvas-window[data-focused]')?.getAttribute('data-mode')).toBe('maximized');
+  expect(adapter.connectCalls).toHaveLength(calls);
+});
+
+it('previews on another page without opening, cancels, then floats and re-docks the same session', async () => {
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  const adapter = new FakeAdapter();
+  const other = { ...initialSession, id: deriveIdentity('session', 'sidebar-drop'), title: '拖动目标' };
+  adapter.sessions.push(other);
+  const { container } = renderWorkbench(<PulsaraApp adapter={adapter} />);
+  await screen.findByRole('heading', { name: initialSession.title });
+  const calls = adapter.connectCalls.length;
+  const visitMemory = () => {
+    fireEvent.click(screen.getByRole('button', { name: '记忆', exact: true }));
+    const layer = container.querySelector<HTMLElement>('.session-canvas__drop-layer')!;
+    vi.spyOn(layer, 'getBoundingClientRect').mockReturnValue(new DOMRect(226, 44, 1000, 680));
+  };
+  const drag = async (clientX: number) => {
+    fireEvent.pointerDown(screen.getByRole('button', { name: /^拖动目标.*(可恢复|已载入)/ }), { button: 0, clientX: 80, clientY: 310, pointerId: 1 });
+    fireEvent.pointerMove(document, { clientX, clientY: 300, pointerId: 1 });
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    expect(screen.queryByRole('tablist', { name: '已载入会话' })).toBeNull();
+    expect(container.querySelector('.session-canvas[hidden]')).toBeTruthy();
+    expect(container.querySelector('.session-canvas__preview')?.textContent).toBe(other.title);
+  };
+  const release = (clientX: number) => fireEvent.pointerUp(document, { clientX, clientY: 300, pointerId: 1 });
+  visitMemory();
+  await drag(700);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  release(700);
+  expect(container.querySelector('.session-canvas__preview')).toBeNull();
+  await drag(700);
+  release(75);
+  expect(adapter.connectCalls).toHaveLength(calls);
+  await drag(700);
+  expect(adapter.connectCalls).toHaveLength(calls);
+  release(700);
+  await screen.findByRole('tab', { name: /拖动目标/ });
+  const pane = container.querySelector('.session-canvas-window[data-focused]')!;
+  expect(pane.getAttribute('data-mode')).toBe('floating');
+  expect(adapter.connectCalls).toHaveLength(calls + 1);
+  visitMemory();
+  await drag(1220);
+  expect(container.querySelector<HTMLElement>('.session-canvas__preview[data-snap]')?.style.left).toBe('50%');
+  release(1220);
+  await screen.findByRole('tab', { name: /拖动目标/ });
+  expect(container.querySelector('.session-canvas-window[data-focused]')).toBe(pane);
+  expect(pane.getAttribute('data-mode')).toBe('docked');
+  expect(adapter.connectCalls).toHaveLength(calls + 1);
+});
+
 it('keeps desktop navigation visible when selecting or creating a session', async () => {
   vi.stubGlobal('matchMedia', vi.fn(() => ({matches:true, addEventListener:vi.fn(), removeEventListener:vi.fn()})));
   const adapter = new FakeAdapter();
@@ -4902,6 +4984,8 @@ describe('user capability synchronization', () => {
     fireEvent.click(screen.getByRole('button', {name: '定时任务', exact: true}));
     await waitFor(() => expect(scheduled).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('button', {name: '设置', exact: true}));
+    fireEvent.click(screen.getByRole('button', { name: '本地服务' }));
+    fireEvent.click(await screen.findByRole('button', {name: /数据库.*PostgreSQL/}));
     expect((await screen.findByRole('button', {name: '重置数据'}) as HTMLButtonElement).disabled).toBe(false);
     scheduled.mockRestore();
   });

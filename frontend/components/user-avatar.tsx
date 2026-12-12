@@ -73,9 +73,9 @@ export function AvatarSetting({ onNotify }: { onNotify: (title: string, detail?:
     finally { setBusy(false); }
   };
   return <><div className="setting-row avatar-setting">
-    <UserAvatar />
-    <span className="setting-row__copy"><strong>用户头像</strong></span>
-    <div className="setting-row__control">
+    <span className="setting-name">头像</span>
+    <div className="setting-value">
+      <UserAvatar />
       <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="上传用户头像" hidden
         onChange={event => {
           const file = event.target.files?.[0];

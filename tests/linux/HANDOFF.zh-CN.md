@@ -169,7 +169,7 @@ uv pip install --python "$wheel_smoke_root/env/bin/python" --constraint "$wheel_
 .venv/bin/pulsara db verify --deep
 ```
 
-默认 home 是 `~/.pulsara`；显式 `PULSARA_HOME` 则以 resolver 实际结果为准。已有保存配置是只读诊断输入，不要手改或覆盖来绕过失败。Linux 新机器如果还没有模型配置，请用户在“设置 → 模型”中配置一次；不要索取密钥到聊天、复制 Mac 的原始设置文件、使用虚构密钥或添加 `.env` 回退。无模型配置时仍可完成环境、自动化测试和原生目录选择，真实会话要等有效配置。
+默认 home 是 `~/.pulsara`；显式 `PULSARA_HOME` 则以 resolver 实际结果为准。已有保存配置是只读诊断输入，不要手改或覆盖来绕过失败。Linux 新机器如果还没有模型配置，请用户在“设置 → 模型连接”中配置一次；不要索取密钥到聊天、复制 Mac 的原始设置文件、使用虚构密钥或添加 `.env` 回退。无模型配置时仍可完成环境、自动化测试和原生目录选择，真实会话要等有效配置。
 
 ## 7. 真实 Ubuntu 桌面验证清单
 

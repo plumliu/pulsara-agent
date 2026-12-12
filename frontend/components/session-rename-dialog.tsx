@@ -1,6 +1,6 @@
+import { DialogHeader } from './dialog-header';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Pencil, X } from 'lucide-react';
 import type { SessionSummary } from '../lib/pulsara-types';
 
 export function SessionRenameDialog({ session, onSave, onClose }: {
@@ -51,11 +51,10 @@ export function SessionRenameDialog({ session, onSave, onClose }: {
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }}>
-      <header><Pencil size={19} /><h2 id="session-rename-title">重命名会话</h2>
-        <button type="button" aria-label="关闭重命名" disabled={busy} onClick={onClose}><X size={17} /></button>
-      </header>
+      <DialogHeader id="session-rename-title" title="重命名会话" closeLabel="关闭重命名" busy={busy} onClose={onClose} />
       <form onSubmit={event => { event.preventDefault(); void save(); }}>
-        <div className="session-dialog-body">
+        <div className="dialog-body">
+          <label className="dialog-field-label" htmlFor="session-rename-input">会话标题</label>
           <input ref={input} id="session-rename-input" aria-label="会话标题" value={title} disabled={busy} autoComplete="off"
             onChange={event => { setTitle(event.target.value); setError(''); }}
             onCompositionStart={() => { composing.current = true; }}
@@ -65,8 +64,8 @@ export function SessionRenameDialog({ session, onSave, onClose }: {
             }} />
           {error && <p className="session-dialog-alert" role="alert">{error}</p>}
         </div>
-        <footer><button type="button" disabled={busy} onClick={onClose}>取消</button>
-          <button type="submit" className="session-rename-save" disabled={busy || !title.trim()}>{busy ? '正在保存…' : '保存'}</button>
+        <footer className="dialog-actions form-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button>
+          <button type="submit" className="primary-action" disabled={busy || !title.trim()}>{busy ? '正在保存…' : '保存'}</button>
         </footer>
       </form>
     </section>

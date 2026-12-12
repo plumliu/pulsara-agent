@@ -32,6 +32,29 @@ const callbacks = {
   onTogglePlugin: vi.fn(), onRemovePlugin: vi.fn(), onEditPluginConnection: vi.fn(), onPluginMcpAuthorization: vi.fn(),
 };
 
+it('keeps skill details, toggling and confirmed removal bound to the chosen row', async () => {
+  const first = { name: 'Docs', root: 'agents' as const, path: '/a/SKILL.md', skillPath: '/a/SKILL.md',
+    description: '整理文档', enabled: true, authoringNotes: [] };
+  const second = { ...first, name: 'Sheets', root: 'pulsara' as const, path: '/b/SKILL.md',
+    skillPath: '/b/SKILL.md', description: '整理表格', enabled: false };
+  const onToggleSkill = vi.fn().mockResolvedValue(true);
+  const onRemoveSkill = vi.fn().mockResolvedValue(true);
+  render(<CapabilityView {...callbacks} loading={false} onToggleSkill={onToggleSkill} onRemoveSkill={onRemoveSkill}
+    snapshot={{ ...snapshot, skills: { ...snapshot.skills, items: [first, second] } }} />);
+  fireEvent.click(screen.getByRole('tab', { name: '技能 2' }));
+  const panel = within(screen.getByRole('complementary', { name: '技能详情' }));
+  expect(panel.getByText(first.path)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Sheets/ }));
+  expect(panel.getByText(second.path)).toBeTruthy();
+  expect(panel.getByText('.pulsara')).toBeTruthy();
+  fireEvent.click(panel.getByRole('switch'));
+  await waitFor(() => expect(onToggleSkill).toHaveBeenCalledWith(second, true));
+  fireEvent.click(panel.getByRole('button', { name: '删除技能' }));
+  expect(onRemoveSkill).not.toHaveBeenCalled();
+  fireEvent.click(panel.getByRole('button', { name: '确认删除技能' }));
+  await waitFor(() => expect(onRemoveSkill).toHaveBeenCalledWith(second));
+});
+
 it('distinguishes unread inventory from a connected server with genuinely zero tools', () => {
   const view = render(<CapabilityView {...callbacks} loading={false} snapshot={snapshot} />);
   fireEvent.click(screen.getByRole('tab', { name: 'MCP 1' }));

@@ -2,15 +2,14 @@ import {
   CalendarClock,
   Blocks,
   Brain,
-  MessageCircle,
+  MessageSquare,
   Settings,
 } from 'lucide-react';
 import type { AppView } from '../lib/pulsara-types';
 import { BrandMark } from './brand-mark';
-import { UserAvatar } from './user-avatar';
 
 const navigation = [
-  { id: 'workbench' as const, label: '会话', icon: MessageCircle },
+  { id: 'workbench' as const, label: '会话', icon: MessageSquare },
   { id: 'capabilities' as const, label: '能力', icon: Blocks },
   { id: 'memory' as const, label: '记忆', icon: Brain },
   { id: 'scheduled' as const, label: '定时任务', icon: CalendarClock },
@@ -25,7 +24,7 @@ export function ActivityRail({ activeView, onNavigate }: ActivityRailProps) {
   return (
     <nav className="activity-rail" aria-label="主要功能">
       <button className="rail-logo" onClick={() => onNavigate('workbench')} aria-label="返回 Pulsara 会话">
-        <BrandMark compact />
+        <BrandMark compact /><strong>Pulsara</strong>
       </button>
 
       <div className="rail-nav">
@@ -36,9 +35,9 @@ export function ActivityRail({ activeView, onNavigate }: ActivityRailProps) {
             onClick={() => onNavigate(id)}
             aria-label={label}
             aria-current={activeView === id ? 'page' : undefined}
-            data-tooltip={label}
+            title={label}
           >
-            <Icon size={17} strokeWidth={1.8} />
+            <Icon size={18} strokeWidth={1.75} /><span>{label}</span>
           </button>
         ))}
       </div>
@@ -49,17 +48,9 @@ export function ActivityRail({ activeView, onNavigate }: ActivityRailProps) {
           onClick={() => onNavigate('settings')}
           aria-label="设置"
           aria-current={activeView === 'settings' ? 'page' : undefined}
-          data-tooltip="设置"
+          title="设置"
         >
-          <Settings size={17} strokeWidth={1.8} />
-        </button>
-        <button
-          className="rail-button rail-profile"
-          onClick={() => onNavigate('settings')}
-          aria-label="用户设置"
-          data-tooltip="用户设置"
-        >
-          <UserAvatar />
+          <Settings size={18} strokeWidth={1.75} /><span>设置</span>
         </button>
       </div>
     </nav>

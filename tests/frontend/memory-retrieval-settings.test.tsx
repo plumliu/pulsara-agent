@@ -36,14 +36,15 @@ function setup(initial = empty) {
   return { ...rendered, save, test, setEmbedding, setHistory, setRanking, clear, notify, saved: () => saved };
 }
 
-it('shows matching channel headings and two collapsed switches with one concise subtitle', () => {
+it('shows matching channel headings and two collapsed switches with a visible cost warning', () => {
   const { container } = setup();
   expect(screen.getByRole('switch', { name: '启用 Embedding' }).getAttribute('aria-checked')).toBe('false');
   expect(screen.getByRole('switch', { name: '启用重排' }).getAttribute('aria-checked')).toBe('false');
-  expect(screen.getByRole('heading', { name: 'Embedding' })).toBeTruthy();
-  expect(screen.getByRole('heading', { name: '重排' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: '语义检索' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: '结果重排' })).toBeTruthy();
   expect(screen.queryAllByRole('radio')).toHaveLength(0);
   expect(screen.queryAllByRole('button', { name: /^配置 / })).toHaveLength(0);
+  expect(screen.getByText('首次生成向量会计费')).toBeTruthy();
   expect(container.querySelectorAll('small,p')).toHaveLength(1);
   expect(screen.queryByText('添加配置')).toBeNull();
 });
@@ -272,14 +273,14 @@ it.each(['embedding', 'decision', 'rerank'] as const)('deleting active %s keeps 
   expect(screen.getByRole('switch', { name: `启用${slot === 'embedding' ? ' ' : ''}${channel}` }).getAttribute('aria-checked')).toBe('true');
   expect(screen.getByRole('button', { name: `${channel} 配置不完整` })).toBeTruthy();
   expect(screen.getByRole('button', { name: `配置 ${label}` })).toBeTruthy();
-  expect(screen.getByRole('button', { name: `配置 ${label}` }).closest('.model-config-card')?.querySelector('strong')?.textContent).toBe('未配置');
+  expect(screen.getByRole('button', { name: `配置 ${label}` }).closest('.setting-row')?.querySelector('strong')?.textContent).toBe('未配置');
   fireEvent.click(screen.getByRole('button', { name: `配置 ${label}` }));
   expect(screen.getByRole('button', { name: '保存并启用' })).toBeTruthy();
 });
 
-it('model rows reuse main model title, protocol, ID, credential and edit/delete layout', () => {
+it('model rows show the provider and model title, protocol, ID, credential and edit/delete layout', () => {
   setup({ ...empty, embedding: { ...conn('embedding'), authentication: 'bearer_api_key', credential_configured: true }, embedding_enabled: true });
-  const row = screen.getByRole('button', { name: '配置 Embedding' }).closest('.model-config-card')!;
+  const row = screen.getByRole('button', { name: '配置 Embedding' }).closest('.setting-row')!;
   expect(row.querySelector('strong')?.textContent).toBe('provider.example · embedding-fixture');
   expect(row.querySelector('small')?.textContent).toBe('Embedding · 1024 维');
   expect(row.querySelector('code')?.textContent).toBe('embedding-fixture');

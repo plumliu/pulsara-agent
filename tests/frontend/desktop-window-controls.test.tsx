@@ -76,7 +76,9 @@ it('uses Windows native controls on conversation and settings pages', async () =
   expect(within(titlebar).getByRole('tablist', { name: '已载入会话' })).toBeTruthy();
   expect(screen.queryByRole('group', { name: '窗口控制' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '设置', exact: true }));
-  await screen.findByLabelText('命令行路径');
+  fireEvent.click(screen.getByRole('button', { name: '本地服务' }));
+  fireEvent.click(await screen.findByRole('button', { name: /WSL 内命令行入口.*已安装/ }));
+  expect(within(screen.getByRole('region', { name: '命令行入口' })).getByText('/home/test/.local/bin/pulsara')).toBeTruthy();
   expect(within(titlebar).getByText('Pulsara')).toBeTruthy();
   expect(within(titlebar).queryByRole('tablist', { name: '已载入会话' })).toBeNull();
   expect(screen.queryByRole('group', { name: '窗口控制' })).toBeNull();

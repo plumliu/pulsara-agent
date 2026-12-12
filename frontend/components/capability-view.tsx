@@ -1,3 +1,4 @@
+import { DialogHeader } from './dialog-header';
 import { McpAuthorizationStatus, mcpAuthorizationKey } from './mcp-authorization';
 import {
   BookOpenText,
@@ -173,6 +174,8 @@ export function CapabilityView({
   const mcp = (snapshot?.mcp.servers ?? []).filter((item) => !normalizedQuery || `${item.name} ${item.id} ${item.transport.summary}`.toLocaleLowerCase().includes(normalizedQuery));
   const skills = (snapshot?.skills.items ?? []).filter((item) => !normalizedQuery || `${item.name} ${item.description}`.toLocaleLowerCase().includes(normalizedQuery));
 
+  const selectedSkill = skills.find(skill => expanded === `skill:${skill.path}`) ?? skills[0];
+
   const togglePlugin = async (plugin: UserPluginCapability) => {
     if (!plugin.enabled) { setEnableCandidate(plugin); return; }
     const key = `plugin:${plugin.id}`;
@@ -205,30 +208,30 @@ export function CapabilityView({
   return (
     <section className="surface-view capability-page">
         <header className="page-header capability-page-header">
-          <div><span className="page-kicker">扩展能力</span><h1>能力</h1><p>管理这台设备上的插件、MCP 与技能。</p></div>
+          <h1>能力</h1>
           <div className="capability-page-actions">
             <button className="secondary-action" onClick={() => setAddKind('mcp-import')}><PlugZap size={14} />导入 MCP 配置</button>
             <div className="capability-menu">
               <button className="secondary-action" aria-expanded={rootMenuOpen} onClick={() => { setRootMenuOpen((value) => !value); setAddMenuOpen(false); }}><FolderOpen size={14} /> 浏览目录</button>
-              <div className={`capability-menu__popover capability-menu__popover--animated capability-menu__popover--roots${rootMenuOpen ? ' is-open' : ''}`} inert={!rootMenuOpen} aria-hidden={!rootMenuOpen}>
+              <div className={`capability-menu__popover is-roots${rootMenuOpen ? ' is-open' : ''}`} inert={!rootMenuOpen} aria-hidden={!rootMenuOpen}>
                 <button onClick={() => { setRootMenuOpen(false); void onOpenRoot('agents'); }}><FolderOpen size={14} /><span><strong>.agents</strong><small>{snapshot?.roots.find((item) => item.kind === 'agents')?.path}</small></span><ExternalLink size={12} /></button>
                 <button onClick={() => { setRootMenuOpen(false); void onOpenRoot('pulsara'); }}><FolderOpen size={14} /><span><strong>.pulsara</strong><small>{snapshot?.roots.find((item) => item.kind === 'pulsara')?.path}</small></span><ExternalLink size={12} /></button>
               </div>
             </div>
             <div className="capability-menu">
               <button className="capability-primary" aria-expanded={addMenuOpen} onClick={() => { setAddMenuOpen((value) => !value); setRootMenuOpen(false); }}>添加 <ChevronDown size={13} /></button>
-              <div className={`capability-menu__popover capability-menu__popover--animated is-compact${addMenuOpen ? ' is-open' : ''}`} inert={!addMenuOpen} aria-hidden={!addMenuOpen}>
-                <button onClick={() => { setAddKind('plugin'); setAddMenuOpen(false); }}><PackageOpen size={14} /><span><strong>安装插件</strong><small>从本地目录添加</small></span></button>
-                <button onClick={() => { setAddKind('mcp'); setAddMenuOpen(false); }}><PlugZap size={14} /><span><strong>添加 MCP</strong><small>连接远程服务或本地命令</small></span></button>
-                <button onClick={() => { setAddKind('skill'); setAddMenuOpen(false); }}><BookOpenText size={14} /><span><strong>安装技能</strong><small>从本地目录添加</small></span></button>
+              <div className={`capability-menu__popover is-compact${addMenuOpen ? ' is-open' : ''}`} inert={!addMenuOpen} aria-hidden={!addMenuOpen}>
+                <button title="从本地目录添加" onClick={() => { setAddKind('plugin'); setAddMenuOpen(false); }}><PackageOpen size={15} />安装插件</button>
+                <button title="连接远程服务或本地命令" onClick={() => { setAddKind('mcp'); setAddMenuOpen(false); }}><PlugZap size={15} />添加 MCP</button>
+                <button title="从本地目录添加" onClick={() => { setAddKind('skill'); setAddMenuOpen(false); }}><BookOpenText size={15} />安装技能</button>
               </div>
             </div>
           </div>
         </header>
 
-      <div className="capability-page__inner">
+      <div className="page-content capability-page__inner">
         <div className="capability-page-toolbar">
-          <div className="capability-tabs sliding-tabs" data-active={tab} role="tablist" aria-label="能力分类">
+          <div className="page-tabs capability-tabs" role="tablist" aria-label="能力分类">
             <button aria-selected={tab === 'plugins'} className={tab === 'plugins' ? 'is-active' : ''} onClick={() => setTab('plugins')} role="tab">插件 <span>{snapshot?.plugins.items.length ?? 0}</span></button>
             <button aria-selected={tab === 'mcp'} className={tab === 'mcp' ? 'is-active' : ''} onClick={() => setTab('mcp')} role="tab">MCP <span>{(snapshot?.mcp.servers.length ?? 0) + (snapshot?.plugins.items ?? []).reduce((total, plugin) => total + (plugin.mcpConnections?.length ?? 0), 0)}</span></button>
             <button aria-selected={tab === 'skills'} className={tab === 'skills' ? 'is-active' : ''} onClick={() => setTab('skills')} role="tab">技能 <span>{snapshot?.skills.items.length ?? 0}</span></button>
@@ -317,28 +320,37 @@ export function CapabilityView({
             }) : pluginMcp.length ? null : <EmptyState>{normalizedQuery ? '没有匹配的 MCP 服务。' : <>还没有 MCP 服务。配置文件位于 <code>{snapshot?.mcp.configPath}</code>。</>}</EmptyState>}
             </>
           ) : (
-            skills.length ? skills.map((skill) => {
-              const open = expanded === `skill:${skill.path}`;
-              return <article className={`capability-list-item capability-list-item--skill${skill.enabled ? '' : ' is-disabled'}${open ? ' is-expanded' : ''}`} key={`${skill.root}:${skill.path}`}>
-                <div className="capability-list-row" onClick={() => setExpanded(open ? undefined : `skill:${skill.path}`)}>
-                  <span className="capability-list-icon"><BookOpenText size={18} /></span><span className="capability-list-copy"><strong>{skill.name}</strong><small>{skill.description}</small></span>
-                  <span className="capability-source-pill">{skill.root === 'agents' ? '.agents' : '.pulsara'}</span>
-                  <Toggle checked={skill.enabled} busy={busyKey === `skill:${skill.path}`} label={`${skill.enabled ? '关闭' : '开启'} ${skill.name}`} onChange={() => void toggleSkill(skill)} />
-                </div>
-                <CapabilityDrawer open={open}>
-                  <div className="capability-list-detail capability-list-detail--skill">
-                    <p>{skill.root === 'agents' ? '删除后，其他应用也可能无法使用此技能。' : '删除后，Pulsara将不再使用此技能。'}</p>
-                    <div className="capability-detail-actions">{removeCandidate === `skill:${skill.path}` ? <>
-                      <button className="secondary-ghost" onClick={() => setRemoveCandidate(undefined)}>取消</button>
-                      <button className="danger-ghost" disabled={busyKey === `remove-skill:${skill.path}`} onClick={() => void (async () => {
-                        setBusyKey(`remove-skill:${skill.path}`);
-                        try { if (await onRemoveSkill(skill)) setRemoveCandidate(undefined); } finally { setBusyKey(undefined); }
-                      })()}><Trash2 size={13} />确认删除技能</button>
-                    </> : <button className="danger-ghost" onClick={() => setRemoveCandidate(`skill:${skill.path}`)}><Trash2 size={13} />删除技能</button>}</div>
+            selectedSkill ? <div className="skill-layout">
+              <div>
+                {skills.map(skill => <article key={skill.path}
+                  className={`capability-list-item capability-list-item--skill${skill.enabled ? '' : ' is-disabled'}${skill === selectedSkill ? ' is-expanded' : ''}`}>
+                  <div className="capability-list-row">
+                    <button className="skill-select" aria-pressed={skill === selectedSkill} onClick={() => setExpanded(`skill:${skill.path}`)}>
+                      <span className="capability-list-icon"><BookOpenText size={20} /></span>
+                      <span className="capability-list-copy"><strong>{skill.name}</strong><small>{skill.description}</small></span>
+                    </button>
+                    <Toggle checked={skill.enabled} busy={busyKey === `skill:${skill.path}`} label={`${skill.enabled ? '关闭' : '开启'} ${skill.name}`} onChange={() => void toggleSkill(skill)} />
                   </div>
-                </CapabilityDrawer>
-              </article>;
-            }) : <EmptyState>{normalizedQuery ? '没有匹配的技能。' : '还没有安装用户技能。'}</EmptyState>
+                </article>)}
+              </div>
+              <aside className="skill-inspector" aria-label="技能详情">
+                <h2>{selectedSkill.name}</h2>
+                <p>{selectedSkill.description}</p>
+                <dl className="detail-fields">
+                  <div><dt>来源</dt><dd>{selectedSkill.root === 'agents' ? '.agents' : '.pulsara'}</dd></div>
+                  <div><dt>位置</dt><dd><code>{selectedSkill.path}</code></dd></div>
+                  <div><dt>启用</dt><dd><Toggle checked={selectedSkill.enabled} busy={busyKey === `skill:${selectedSkill.path}`} label="启用所选技能" onChange={() => void toggleSkill(selectedSkill)} /></dd></div>
+                </dl>
+                {removeCandidate === `skill:${selectedSkill.path}` && <p>{selectedSkill.root === 'agents' ? '删除后，其他应用也可能无法使用此技能。' : '删除后，Pulsara 将不再使用此技能。'}</p>}
+                    <div className="capability-detail-actions">{removeCandidate === `skill:${selectedSkill.path}` ? <>
+                      <button className="secondary-ghost" onClick={() => setRemoveCandidate(undefined)}>取消</button>
+                      <button className="danger-ghost" disabled={busyKey === `remove-skill:${selectedSkill.path}`} onClick={() => void (async () => {
+                        setBusyKey(`remove-skill:${selectedSkill.path}`);
+                        try { if (await onRemoveSkill(selectedSkill)) setRemoveCandidate(undefined); } finally { setBusyKey(undefined); }
+                      })()}><Trash2 size={13} />确认删除技能</button>
+                    </> : <button className="danger-ghost" onClick={() => setRemoveCandidate(`skill:${selectedSkill.path}`)}><Trash2 size={13} />删除技能</button>}</div>
+              </aside>
+            </div> : <EmptyState>{normalizedQuery ? '没有匹配的技能。' : '还没有安装用户技能。'}</EmptyState>
           )}
         </div>
 
@@ -347,7 +359,8 @@ export function CapabilityView({
       {addKind === 'plugin' && <PluginImporter onClose={() => setAddKind(undefined)} onInstall={onInstallPlugin} onPreview={onPreviewPlugin} />}
       {enableCandidate && <div className="capability-add-panel" role="dialog" aria-modal="true" aria-label="确认启用插件">
         <div className="capability-add-panel__backdrop" onClick={busyKey ? undefined : () => setEnableCandidate(undefined)} />
-        <section><header><div><span>检查当前安装包与连接</span><h2>启用 {enableCandidate.name}</h2></div></header>
+        <section>
+          <DialogHeader title={`启用 ${enableCandidate.name}`} closeLabel="关闭启用确认" busy={Boolean(busyKey)} onClose={() => setEnableCandidate(undefined)} />
           <div className="capability-dialog-body">
           <p>启用后，插件可在会话的安全时机启动本地程序、连接外部服务并运行已声明的 Hook。请只启用你信任的来源。</p>
           <p className="capability-detail-note">{enableCandidate.packageRoot}</p>
@@ -369,8 +382,8 @@ export function CapabilityView({
             </div>;
           })}
           </div>
-          <footer><button className="secondary-action" disabled={Boolean(busyKey)} onClick={() => setEnableCandidate(undefined)}>取消</button>
-            <button className="capability-primary" disabled={Boolean(busyKey)} onClick={() => void (async () => {
+          <footer className="dialog-actions form-actions"><button className="secondary-action" disabled={Boolean(busyKey)} onClick={() => setEnableCandidate(undefined)}>取消</button>
+            <button className="primary-action" disabled={Boolean(busyKey)} onClick={() => void (async () => {
               setBusyKey(`plugin:${enableCandidate.id}`);
               try {
                 let reviewed = enableCandidate;

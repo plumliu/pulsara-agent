@@ -8,6 +8,22 @@ afterEach(() => { delete window.pulsaraDesktop; });
 const noopNotify = () => undefined;
 
 describe('local Markdown destinations with spaces', () => {
+  it('presents only standalone assistant file links as cards and retains the preview destination', () => {
+    const open = vi.fn();
+    const body = '[按钮组件规范](./buttons.md#hover)\n\n参考 [行内文件](other.md)\n\n[网页](https://example.com)';
+    const { container, rerender } = render(<FileLinkContext.Provider value={{ open }}>
+      <MarkdownBody assistantChat annotationSource body={body} onNotify={noopNotify} />
+    </FileLinkContext.Provider>);
+    const cards = container.querySelectorAll('a.assistant-file-card');
+    expect(cards).toHaveLength(1);
+    expect(cards[0].querySelector('[data-name]')?.getAttribute('data-name')).toBe('buttons.md');
+    expect(cards[0].textContent).toBe('按钮组件规范');
+    fireEvent.click(cards[0], { metaKey: true });
+    expect(open).toHaveBeenCalledWith('./buttons.md#hover', cards[0], undefined, true);
+    rerender(<MarkdownBody body={body} onNotify={noopNotify} />);
+    expect(container.querySelector('.assistant-file-card')).toBeNull();
+  });
+
   it.each([MarkdownBody, MarkdownInline])('opens spaced Chinese paths through the existing file preview in %s', Component => {
     const open = vi.fn();
     const { container } = render(<FileLinkContext.Provider value={{ open }}><Component

@@ -191,7 +191,7 @@ function MenuPopup({ request, dismiss }: { request: PopupRequest; dismiss: () =>
     {menu.items.map((item, index) => <button key={itemKey(item)} id={`${id}-${index}`} role="menuitem" type="button" tabIndex={-1}
       title={item.title} disabled={item.disabled} data-danger={item.danger || undefined}
       className={active === item ? 'is-current' : undefined} onClick={() => run(item)}>
-      <item.icon size={13} aria-hidden="true" />
+      <item.icon size={15} aria-hidden="true" />
       <span>{item.label}</span>
     </button>)}
   </div>;

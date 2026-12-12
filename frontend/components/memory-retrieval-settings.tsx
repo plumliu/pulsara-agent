@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Bot, Brain, Check, LoaderCircle, Pencil, RefreshCw, Trash2, TriangleAlert, X } from 'lucide-react';
-import { usePromptHover } from '../lib/prompt-hover';
+import { DialogHeader } from './dialog-header';
+import { useEffect, useRef, useState } from 'react';
+import { Check, LoaderCircle, Pencil, RefreshCw, Trash2 } from 'lucide-react';
+import { SettingsHint } from './settings-controls';
 import type { MemoryModelSlot, MemoryRetrievalSettings, RetrievalConnection,
   RetrievalModelInput, RetrievalShape, RuntimeAdapter } from '../lib/runtime-adapter';
 
@@ -19,40 +19,29 @@ const shapeLabels: Record<RetrievalShape, string> = {
 };
 
 function MissingModelWarning({ channel, connection }: { channel: 'Embedding' | '重排'; connection: RetrievalConnection | null }) {
-  const { trigger, details, position, show, hide, keep } = usePromptHover(260);
-  const id = useId();
   const text = `开关已打开，但${connection ? '尚未配置 API key' : '尚未配置模型'}，${channel === 'Embedding' ? '语义检索' : '重排'}暂未启用。`;
-  return <>
-    <button ref={trigger} type="button" className="retrieval-warning" aria-label={`${channel} 配置不完整`}
-      aria-describedby={position ? id : undefined} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide} onClick={show}>
-      <TriangleAlert size={16} aria-hidden="true" />
-    </button>
-    {position && createPortal(<span ref={details} id={id} role="tooltip" className="retrieval-warning-tooltip"
-      style={{ left: position.left, top: position.top, translate: position.above ? '0 -100%' : undefined }}
-      onMouseEnter={keep} onMouseLeave={hide}>{text}</span>, document.body)}
-  </>;
+  return <span className="settings-caution">未生效<SettingsHint warning label={`${channel} 配置不完整`}>{text}</SettingsHint></span>;
 }
 
 function RetrievalModelCard({ slot, connection, busy, deleting, onEdit, onDelete, onCancelDelete, onConfirmDelete }: {
   slot: MemoryModelSlot; connection: RetrievalConnection | null; busy: boolean; deleting: boolean;
   onEdit: () => void; onDelete: () => void; onCancelDelete: () => void; onConfirmDelete: () => void;
 }) {
-  const title = connection ? `${new URL(connection.endpoint).hostname} · ${connection.model_id}` : '未配置';
-  return <div className="model-config-card">
-    <span className="model-config-card__icon"><Bot size={15} /></span>
-    <span><strong title={title}>{title}</strong>{connection && <>
-      <small>{shapeLabels[connection.shape]}</small><code title={connection.model_id}>{connection.model_id}</code>
-    </>}</span>
-    <div className="model-config-card__actions">
+  const host = connection && new URL(connection.endpoint).hostname;
+  return <div className="setting-row">
+    <span>{slot === 'embedding' ? 'Embedding 模型' : '重排模型'}</span>
+    <div className="setting-value">
+      <strong className="settings-model-id">{connection ? <>{host} · <code>{connection.model_id}</code></> : '未配置'}</strong>
+      {connection && <small>{shapeLabels[connection.shape]}</small>}
       {connection && <span className={`credential-state credential-state--${isConfigured(connection) ? 'present' : 'missing'}`}>
         <i />{connection.authentication === 'none' ? '无需认证' : connection.credential_configured ? '密钥已配置' : '缺少密钥'}
       </span>}
       {deleting ? <div className="model-delete-confirmation">
         <button type="button" disabled={busy} onClick={onCancelDelete}>取消</button>
         <button type="button" className="subtle-danger" aria-label={`确认删除 ${names[slot]}`} disabled={busy} onClick={onConfirmDelete}><Trash2 size={13} />确认删除</button>
-      </div> : <div className="model-config-card__buttons">
-        <button type="button" className="model-edit-trigger" aria-label={`配置 ${names[slot]}`} disabled={busy} onClick={onEdit}><Pencil size={13} />{connection ? '修改' : '配置'}</button>
-        {connection && <button type="button" className="model-delete-trigger subtle-danger" aria-label={`删除 ${names[slot]}`} disabled={busy} onClick={onDelete}><Trash2 size={13} />删除</button>}
+      </div> : <div className="settings-actions">
+        <button type="button" aria-label={`配置 ${names[slot]}`} disabled={busy} onClick={onEdit}><Pencil size={13} />{connection ? '修改' : '配置'}</button>
+        {connection && <button type="button" className="subtle-danger" aria-label={`删除 ${names[slot]}`} disabled={busy} onClick={onDelete}><Trash2 size={13} />删除</button>}
       </div>}
     </div>
   </div>;
@@ -106,33 +95,37 @@ export function MemoryRetrievalSettingsPanel({ adapter, value, onChanged, onNoti
       setEditor({ slot, activate });
     }} />;
   return <section className="settings-group retrieval-settings" aria-busy={busy}>
-    <header><Brain size={16} /><div><h2>记忆检索</h2><p>配置记忆召回使用的语义检索与重排模型。</p></div></header>
+    <header><h2>记忆检索</h2></header>
     <section className="retrieval-channel" aria-labelledby="retrieval-embedding-heading">
-    <div className="retrieval-channel-heading"><h3 id="retrieval-embedding-heading">Embedding</h3>
-      <div className="retrieval-channel-controls">
-        {embeddingOpen && !isConfigured(value.embedding) && <MissingModelWarning channel="Embedding" connection={value.embedding} />}
-        <button type="button" role="switch" aria-label="启用 Embedding" aria-checked={embeddingOpen} className="settings-switch" disabled={busy} onClick={toggleEmbedding}><span /></button>
+      <div className="retrieval-channel-heading"><h3 id="retrieval-embedding-heading">语义检索</h3>
+        <SettingsHint label="语义检索说明">用向量模型（Embedding）查找含义相近的记忆，即使提问使用了不同的词。</SettingsHint>
+        <div className="retrieval-channel-controls">
+          {!value.embedding && <small className="settings-caution">首次生成向量会计费</small>}
+          {embeddingOpen && !isConfigured(value.embedding) && <MissingModelWarning channel="Embedding" connection={value.embedding} />}
+          <button type="button" role="switch" aria-label="启用 Embedding" aria-checked={embeddingOpen} className="settings-switch" disabled={busy} onClick={toggleEmbedding}><span /></button>
+        </div>
       </div>
-    </div>
-    {embeddingOpen && <div className="retrieval-drawer">{card('embedding')}</div>}
+      {embeddingOpen && <div className="retrieval-drawer">{card('embedding')}</div>}
     </section>
     <section className="retrieval-channel" aria-labelledby="retrieval-ranking-heading">
-    <div className="retrieval-channel-heading"><h3 id="retrieval-ranking-heading">重排</h3>
-    <div className="retrieval-channel-controls">
-      {rankingOpen && <fieldset className="retrieval-segments" aria-label="重排方式">
-        {(['decision', 'rerank'] as const).map(mode => <label key={mode} className={preferredRanking === mode ? 'is-active' : ''}>
-          <input type="radio" name="memory-ranking" value={mode} checked={preferredRanking === mode} disabled={busy} onChange={() => choose(mode)} />{names[mode]}
-        </label>)}
-      </fieldset>}
-      {rankingOpen && !isConfigured(value[preferredRanking]) && <MissingModelWarning channel="重排" connection={value[preferredRanking]} />}
-      <button type="button" role="switch" aria-label="启用重排" aria-checked={rankingOpen} className="settings-switch" disabled={busy} onClick={toggleRanking}><span /></button>
-    </div>
-    </div>
-    {rankingOpen && <div className="retrieval-drawer">
-    <div className="model-card-list">{card(preferredRanking)}</div></div>}
+      <div className="retrieval-channel-heading"><h3 id="retrieval-ranking-heading">结果重排</h3>
+        <SettingsHint label="结果重排说明">从检索到的记忆里，把与当前问题更相关的内容排到前面。</SettingsHint>
+        <div className="retrieval-channel-controls">
+          {rankingOpen && !isConfigured(value[preferredRanking]) && <MissingModelWarning channel="重排" connection={value[preferredRanking]} />}
+          <button type="button" role="switch" aria-label="启用重排" aria-checked={rankingOpen} className="settings-switch" disabled={busy} onClick={toggleRanking}><span /></button>
+        </div>
+      </div>
+      {rankingOpen && <div className="retrieval-drawer">
+        <div className="setting-row"><span>重排方式</span><fieldset className="retrieval-segments" aria-label="重排方式">
+          {(['decision', 'rerank'] as const).map(mode => <label key={mode} className={preferredRanking === mode ? 'is-active' : ''}>
+            <input type="radio" name="memory-ranking" value={mode} checked={preferredRanking === mode} disabled={busy} onChange={() => choose(mode)} />{names[mode]}
+          </label>)}
+        </fieldset></div>
+        {card(preferredRanking)}
+      </div>}
     </section>
     <section className="retrieval-channel" aria-labelledby="retrieval-history-heading">
-      <div className="retrieval-channel-heading"><h3 id="retrieval-history-heading">历史会话检索</h3>
+      <div className="retrieval-channel-heading"><h3 id="retrieval-history-heading">检索历史会话</h3>
         <div className="retrieval-channel-controls"><button type="button" role="switch" aria-label="启用历史会话检索" aria-checked={value.history_enabled} className="settings-switch" disabled={busy} onClick={() => void update(() => adapter.setHistoryEnabled(!value.history_enabled))}><span /></button></div>
       </div>
     </section>
@@ -214,8 +207,8 @@ function MemoryModelDialog({ slot, activate, value, adapter, onChanged, onNotify
     finally { setBusy(null); }
   };
   return <dialog ref={dialog} className="model-config-dialog retrieval-dialog" aria-labelledby="retrieval-dialog-title" onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
-    <section className="settings-group model-add-panel">
-    <header><Pencil size={16} /><div><h2 id="retrieval-dialog-title">配置 {names[slot]}</h2></div><button type="button" className="settings-header-action" aria-label="关闭模型配置" disabled={Boolean(busy)} onClick={onClose}><X size={15} /></button></header>
+    <section className="settings-dialog-panel">
+    <DialogHeader id="retrieval-dialog-title" title={`配置 ${names[slot]}`} closeLabel="关闭模型配置" busy={Boolean(busy)} onClose={onClose} />
     {pending ? <div className="retrieval-confirm"><p>{original ? `${value.embedding_enabled || activate ? '将' : '开启后将'}覆盖重建已有记忆向量，产生 API 费用。记忆内容保留；重建期间语义检索可能不完整。` : '首次启用将为已有记忆生成向量，产生 API 费用。'}</p>
       <div className="form-actions"><button disabled={Boolean(busy)} onClick={() => setPending(undefined)}>返回</button><button className="primary-action" disabled={Boolean(busy)} onClick={() => void publish(pending)}>{busy && <LoaderCircle size={13} />}确认保存{activate ? '并启用' : ''}</button></div>
     </div> : <><fieldset disabled={Boolean(busy)} className="retrieval-fields"><div className="settings-form-grid">
@@ -228,12 +221,12 @@ function MemoryModelDialog({ slot, activate, value, adapter, onChanged, onNotify
       <label className="retrieval-wide"><span>请求地址</span><input value={endpoint} disabled={slot === 'decision' && preset !== 'custom'} onChange={event => setEndpoint(event.target.value)} type="url" placeholder="https://…" /></label>
       <label><span>模型 ID{slot === 'embedding' && <span className="retrieval-dimension">1024 维</span>}</span><input value={model} onChange={event => setModel(event.target.value)} /></label>
       {slot === 'rerank' && <label><span>请求格式</span><select value={shape} onChange={event => setShape(event.target.value as RetrievalShape)}><option value="flat_rerank">标准</option><option value="nested_rerank">嵌套</option></select></label>}
-      {authentication === 'bearer_api_key' && <label><span>API key</span><input type="password" autoComplete="new-password" value={key} onChange={event => setKey(event.target.value)} placeholder={original?.credential_configured ? '留空保留现有密钥' : ''} /></label>}
+      {authentication === 'bearer_api_key' && <label><span>API key</span><input type="password" autoComplete="new-password" value={key} onChange={event => setKey(event.target.value)} placeholder={original?.credential_configured ? '留空保留现有密钥' : '填写 API key'} /></label>}
     </div>{slot === 'rerank' && <div className="retrieval-details">
       <details><summary>格式示例</summary><pre>{JSON.stringify(shape === 'flat_rerank' ? { model: 'model-id', query: '用户问题', documents: ['候选记忆'] } : { model: 'model-id', input: { query: '用户问题', documents: ['候选记忆'] } }, null, 2)}</pre></details>
     </div>}</fieldset>
     {error && <p role="alert" className="retrieval-error">{error}</p>}
-    <footer><span className="retrieval-fee">测试会发送请求，可能计费</span><div className="form-actions">
+    <footer><span className="settings-fee">测试会发送请求，可能计费</span><div className="form-actions">
       {original && <button className="subtle-danger retrieval-clear" disabled={Boolean(busy)} onClick={() => void clear()}><Trash2 size={13} />清除配置</button>}
       <button disabled={Boolean(busy)} onClick={onClose}>取消</button><button disabled={!ready || Boolean(busy)} onClick={() => void test()}>{busy === 'test' ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}测试连接</button>
       <button className="primary-action" disabled={!ready || Boolean(busy)} onClick={() => void save()}>{busy === 'save' ? <LoaderCircle size={13} /> : <Check size={13} />}{activate ? '保存并启用' : '保存'}</button>

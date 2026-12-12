@@ -248,7 +248,7 @@ it('keeps category controls in the top header and instance tabs below it', () =>
 it('keeps application title, sidebar toggle, and maximize gesture in the system header', () => {
   const sidebar=vi.fn(), maximize=vi.fn();
   window.pulsaraDesktop={platform:'darwin',toggleMaximize:maximize} as unknown as PulsaraDesktop;
-  const view=render(<main><DesktopTitlebar onToggleSidebar={sidebar}/></main>);
+  const view=render(<main><DesktopTitlebar sidebarOpen onToggleSidebar={sidebar}/></main>);
   const header = view.container.querySelector('header')!;
   expect(header.contains(screen.getByText('Pulsara'))).toBe(true);
   expect(header.contains(screen.getByRole('button',{name:'切换会话侧栏'}))).toBe(true);
@@ -266,7 +266,7 @@ it('hosts session tabs beside the native controls and reserves blank titlebar sp
   function TitlebarWithTabs() {
     const [host, setHost] = useState<HTMLDivElement | null>(null);
     return <>
-      <DesktopTitlebar conversation onTabsHost={setHost} />
+      <DesktopTitlebar conversation sidebarOpen onToggleSidebar={vi.fn()} onTabsHost={setHost} />
       {host && createPortal(<div role="tablist"><button type="button" role="tab">会话甲</button></div>, host)}
     </>;
   }
@@ -284,7 +284,7 @@ it('hosts session tabs beside the native controls and reserves blank titlebar sp
 it('routes Linux window controls to the desktop host without maximizing on a button double-click', () => {
   const minimize = vi.fn(), maximize = vi.fn(), close = vi.fn();
   window.pulsaraDesktop = { platform: 'linux', minimize, toggleMaximize: maximize, closeWindow: close } as unknown as PulsaraDesktop;
-  const view = render(<main><DesktopTitlebar onToggleSidebar={vi.fn()} /></main>);
+  const view = render(<main><DesktopTitlebar sidebarOpen onToggleSidebar={vi.fn()} /></main>);
   expect(screen.getByRole('group', { name: '窗口控制' }).parentElement).toBe(view.container.querySelector('header'));
   fireEvent.click(screen.getByRole('button', { name: '最小化' }));
   fireEvent.click(screen.getByRole('button', { name: '最大化或还原' }));

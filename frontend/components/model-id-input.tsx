@@ -1,3 +1,4 @@
+import { SettingsHint } from './settings-controls';
 import { ChevronDown, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ModelDiscoveryInput, RuntimeAdapter } from '../lib/runtime-adapter';
@@ -54,6 +55,7 @@ export function ModelIdInput({ value, onChange, input, adapter }: Props) {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setOpen(false); setActive(-1); }
   }}>
     <div className="model-id-heading"><label htmlFor={id}>Model ID</label>
+      <SettingsHint label="获取模型说明">填写 Base URL 后可获取模型列表。没有密钥时会匿名查询，也可以直接手填。</SettingsHint>
       <button type="button" className="settings-header-action" disabled={!input.base_url.trim() || current?.loading}
         onClick={() => void fetchModels()}>{current?.loading ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}{current?.loading ? '获取中…' : '获取模型'}</button>
     </div>
@@ -61,7 +63,7 @@ export function ModelIdInput({ value, onChange, input, adapter }: Props) {
       <input ref={textbox} id={id} role="combobox" aria-autocomplete="list" autoComplete="off"
         aria-expanded={expanded} aria-controls={expanded ? `${id}-list` : undefined}
         aria-activedescendant={selected >= 0 ? `${id}-option-${selected}` : undefined}
-        aria-describedby={`${id}-hint`} value={value} placeholder="输入 Model ID，或获取列表后搜索选择"
+        aria-describedby={current?.error || current?.ids ? `${id}-hint` : undefined} value={value} placeholder="输入 Model ID，或获取列表后搜索选择"
         onFocus={() => { setOpen(true); setActive(-1); }}
         onChange={event => { onChange(event.target.value); setOpen(true); setActive(-1); }}
         onKeyDown={event => {
@@ -88,9 +90,8 @@ export function ModelIdInput({ value, onChange, input, adapter }: Props) {
         onClick={() => choose(model)}>{model}</div>)}
       {!candidates.length && <div className="model-id-empty">{current?.ids?.length ? '没有匹配的模型，可继续手动填写。' : '服务返回了空列表，可手动填写 Model ID。'}</div>}
     </div>}
-    <small id={`${id}-hint`} role="status">{current?.error
-      ? `${current.error} 仍可手动填写并保存。`
-      : current?.ids ? `已获取 ${current.ids.length} 个模型；可搜索选择，也可填写列表外的 ID。`
-        : '填写 Base URL 即可获取列表；没有密钥时匿名查询，也可直接手填。'}</small>
+    {(current?.error || current?.ids) && <small id={`${id}-hint`} role="status" className={current.error ? 'settings-caution' : undefined}>
+      {current.error ? `${current.error} 仍可手动填写并保存。` : `已获取 ${current.ids?.length} 个模型，可搜索选择或手动填写。`}
+    </small>}
   </div>;
 }

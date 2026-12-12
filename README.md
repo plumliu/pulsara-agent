@@ -59,7 +59,7 @@ Skills and MCP prompts share the `/` menu. Select an MCP prompt, fill its parame
 
 Pulsara searches tools on your connected MCP servers by keyword. With an Embedding connection configured, semantic matches are included, so a request can find the right tool without using the tool's exact wording. Tool vectors are cached locally and reused across restarts.
 
-New sessions can get a title from your first message. You can enable input suggestions in Settings → Models to see a follow-up question in the empty composer after an answer finishes. Suggestions stay in memory and clear when you send the next message.
+New sessions can get a title from your first message. You can enable input suggestions in Settings → General → Conversation to see a follow-up question in the empty composer after an answer finishes. Suggestions stay in memory and clear when you send the next message.
 
 ## Pulsara keeps up as the work grows
 
@@ -67,7 +67,7 @@ Long commands can run in the background while agents move on to other work. Cont
 
 Pulsara also takes the cost of long conversations seriously. Stable prompt prefixes let compatible model services reuse input they have already processed. Cache hits can reduce costs and waiting time.
 
-Save preferences, project constraints, and decisions in memory for later tasks to retrieve. You can inspect, edit, or delete them on the memory page. History search for recall is optional and defaults to off in Settings → Models.
+Save preferences, project constraints, and decisions in memory for later tasks to retrieve. You can inspect, edit, or delete them on the memory page. History search for recall is optional and defaults to off in Settings → Memory retrieval.
 
 ## Review local video and audio in a source build
 

@@ -20,6 +20,8 @@ function setup(value: WebSettingsStatus = free) {
   const adapter = { webSettings: read, saveWebSettings: save, useDeepSeekWebConnection: auto, clearWebSettings: clear } as unknown as RuntimeAdapter;
   render(<WebSettingsPanel adapter={adapter} value={value} onChanged={changed} onNotify={notify} />);
   const open = async () => {
+    const summary = screen.getByRole('button', {name:/搜索服务/});
+    if (summary.getAttribute('aria-expanded') === 'false') fireEvent.click(summary);
     fireEvent.click(screen.getByRole('button', { name: value.connection ? '修改' : '配置账户' }));
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
     return within(screen.getByRole('dialog'));

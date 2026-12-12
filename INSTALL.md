@@ -34,7 +34,7 @@ Choose project folders under your Linux user's home directory. The Browse button
 
 Add a model connection in Settings, then start a quick session or open a project folder. Python, PostgreSQL, Chromium and search tools are bundled; you do not need uv, Docker or a separate database.
 
-MCP tool search uses BM25 out of the box. When Settings → Models has a complete Embedding connection, Pulsara sends search terms and the visible tools' public names and descriptions to that endpoint for semantic search. It stores tool vectors in its local database. Input suggestions and history search for recall default to off. You can enable either in Settings → Models.
+MCP tool search uses BM25 out of the box. When Settings → Memory retrieval → Semantic search has a complete Embedding connection, Pulsara sends search terms and the visible tools' public names and descriptions to that endpoint for semantic search. It stores tool vectors in its local database. Input suggestions and history search for recall default to off. Enable input suggestions in Settings → General and history search in Settings → Memory retrieval.
 
 ## Data and updates
 
@@ -63,7 +63,7 @@ Development and installed builds share the default data home. Quit one before op
 
 ## Command line
 
-On macOS, Pulsara registers `~/.local/bin/pulsara` on first launch. Native Ubuntu deb packages manage `/usr/bin/pulsara`. Check the entry in Settings → General → Local services; existing commands are not overwritten and PATH is not modified automatically.
+On macOS, Pulsara registers `~/.local/bin/pulsara` on first launch. Native Ubuntu deb packages manage `/usr/bin/pulsara`. Check the entry in Settings → Local services → Command line; existing commands are not overwritten and PATH is not modified automatically.
 
 For Windows, use the command path shown in Settings inside a WSL terminal. Launch the desktop app from Windows.
 

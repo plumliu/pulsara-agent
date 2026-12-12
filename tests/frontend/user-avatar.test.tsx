@@ -1,6 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ActivityRail } from '../../frontend/components/activity-rail';
 import { SettingsView } from '../../frontend/components/settings-view';
 import { ConversationMessages } from '../../frontend/components/workbench-view';
 import { UserAvatarProvider } from '../../frontend/components/user-avatar';
@@ -49,7 +48,6 @@ function setup() {
     userSenderKind={userSenderKind} userLabel={userSenderKind === 'agent' ? '主 Agent' : '你'}
     outputOwnerKey="test" onReadToolOutput={vi.fn()} onNotify={notify} />;
   render(<UserAvatarProvider adapter={adapter}>
-    <ActivityRail activeView="settings" onNavigate={vi.fn()} />
     <SettingsView initialSection="general" adapter={adapter} theme="light" runtimeStatus="online" onThemeChange={vi.fn()} onConfigurationChanged={vi.fn()}
       onNotify={notify} sessionRevision={0} onSessionsChanged={vi.fn()} onDeleteSession={vi.fn()} />
     {history('user')}{history('agent')}{history('user', true)}
@@ -58,10 +56,12 @@ function setup() {
   return { adapter, userAvatar, uploadUserAvatar, clearUserAvatar, notify, avatars };
 }
 
-it('updates the profile, rail, message and preview together while keeping agent and scheduler presets', async () => {
+it('updates the message and settings preview together while keeping agent and scheduler presets', async () => {
   const state = setup();
   await waitFor(() => expect(state.userAvatar).toHaveBeenCalledOnce());
-  expect(state.avatars()).toHaveLength(4);
+  expect(state.avatars()).toHaveLength(2);
+  expect(screen.getByRole('navigation', { name: '设置分类' }).querySelector('[role="img"]')).toBeNull();
+  expect(screen.getByText('头像').closest('.setting-row')?.querySelector('[aria-label="用户头像"]')).toBeTruthy();
   for (const avatar of state.avatars()) {
     expect(avatar.classList.contains('person-avatar--default')).toBe(true);
     expect(avatar.querySelector('img')?.getAttribute('src')).toBe('/assets/pulsara-icon.png');

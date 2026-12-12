@@ -121,7 +121,7 @@ it('turns suggestions off from model settings and does not resurrect the cached 
   renderWorkbench(<PulsaraApp adapter={adapter} />);
   await screen.findByText('如何验证刚才的结论？');
   fireEvent.click(screen.getByRole('button', { name: '设置' }));
-  fireEvent.click(await screen.findByRole('button', { name: '模型', exact: true }));
+  fireEvent.click(await screen.findByRole('button', { name: '通用', exact: true }));
   const toggle = await screen.findByRole('switch', { name: '输入框建议' });
   await waitFor(() => expect(toggle).toHaveProperty('disabled', false));
   fireEvent.click(toggle);

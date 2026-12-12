@@ -1,34 +1,36 @@
 @import '../../../desktop/assets/fonts.css';
 
 :root {
-  --ink: #17191f;
-  --ink-soft: #32343d;
-  --paper: #f3f0e8;
-  --paper-raised: #faf8f2;
-  --paper-solid: #fdfbf6;
-  --paper-deep: #e9e5db;
-  --paper-darker: #ddd8cc;
-  --line: rgba(29, 31, 38, 0.12);
-  --line-strong: rgba(29, 31, 38, 0.2);
-  --muted: #7d7b74;
-  --faint: #a29f96;
-  --blue: #536fd3;
-  --blue-soft: #e4e9fa;
-  --amber: #d79a42;
-  --amber-soft: #f5e6ca;
-  --annotation-accent: #966a32;
-  --annotation-marker-ink: #fffaf0;
-  --green: #4e8b6e;
-  --green-soft: #deece3;
-  --violet: #8068b5;
-  --violet-soft: #e9e3f4;
-  --red: #b65f56;
-  --red-soft: #f2dfdc;
-  --rail: #17191e;
-  --rail-muted: #8e929d;
-  --shadow-sm: 0 3px 12px rgba(33, 31, 25, 0.045);
-  --shadow-md: 0 14px 42px rgba(31, 29, 24, 0.09);
-  --shadow-lg: 0 24px 72px rgba(26, 24, 20, 0.17);
+  --ink: #182338;
+  --ink-soft: #35425c;
+  --paper: #ffffff;
+  --paper-raised: #f6f8fc;
+  --paper-solid: #ffffff;
+  --paper-deep: #eef2f9;
+  --paper-darker: #dfe6f1;
+  --line: rgba(37, 61, 108, 0.12);
+  --line-strong: rgba(37, 61, 108, 0.21);
+  --muted: #586780;
+  --faint: #707e96;
+  --blue: #2b57ef;
+  --blue-soft: #e8eeff;
+  --amber: #b46712;
+  --amber-soft: #fff1d9;
+  --annotation-accent: #315cf5;
+  --annotation-marker-ink: #ffffff;
+  --green: #12835f;
+  --green-soft: #e1f6ee;
+  --violet: #7450c4;
+  --violet-soft: #efeaff;
+  --red: #c24349;
+  --red-soft: #ffebed;
+  --rail: #f4f7fc;
+  --rail-muted: #44536c;
+  --shadow-sm: 0 3px 12px rgba(27, 52, 96, 0.045);
+  --shadow-md: 0 14px 42px rgba(26, 53, 100, 0.09);
+  --shadow-lg: 0 24px 72px rgba(21, 42, 81, 0.17);
+  --page-gutter: clamp(20px, 2.4vw, 44px);
+  --page-width: 1340px;
   --type-micro: 10px;
   --type-caption: 11px;
   --type-label: 12px;
@@ -44,10 +46,9 @@
   --type-display-small: 26px;
   --type-display-dialog: 28px;
   --type-display-brand: 32px;
-  --type-display-page: 34px;
+  --type-display-page: 28px;
   --type-display-metric: 36px;
   --sans: "Pulsara UI", "Pulsara UI CJK", sans-serif;
-  --serif: "Pulsara Body", "Pulsara Body CJK", serif;
   --conversation-font-family: "Pulsara UI", "Pulsara Conversation CJK", sans-serif;
   /* One reading contract for macOS, Linux and Windows Electron + WSL. */
   --conversation-font-size: 16px;
@@ -68,31 +69,31 @@
 .person-avatar--agent { background: var(--paper-deep); color: var(--muted); }
 
 :root[data-theme='dark'] {
-  --ink: #f2eee4;
-  --ink-soft: #dad5cb;
+  --ink: #f2f5fb;
+  --ink-soft: #d8dfec;
   --paper: #191b20;
   --paper-raised: #202228;
   --paper-solid: #25272e;
   --paper-deep: #2b2d34;
   --paper-darker: #34363e;
-  --line: rgba(242, 238, 228, 0.11);
-  --line-strong: rgba(242, 238, 228, 0.2);
-  --muted: #aaa79f;
-  --faint: #7d7c78;
-  --blue: #8298ed;
-  --blue-soft: #29324f;
+  --line: rgba(223, 232, 255, 0.11);
+  --line-strong: rgba(223, 232, 255, 0.2);
+  --muted: #adb8ce;
+  --faint: #93a0b7;
+  --blue: #91adff;
+  --blue-soft: #25375e;
   --amber: #e5ae5e;
   --amber-soft: #41351f;
-  --annotation-accent: #d5ae73;
-  --annotation-marker-ink: #241c10;
+  --annotation-accent: #91adff;
+  --annotation-marker-ink: #152446;
   --green: #72ad8d;
   --green-soft: #243a2e;
   --violet: #a38bd4;
   --violet-soft: #382f4d;
   --red: #dd8177;
   --red-soft: #462c2b;
-  --rail: #101116;
-  --rail-muted: #858a96;
+  --rail: #161a22;
+  --rail-muted: #b1bdd2;
   --shadow-sm: 0 3px 12px rgba(0, 0, 0, .16);
   --shadow-md: 0 14px 42px rgba(0, 0, 0, .25);
   --shadow-lg: 0 24px 72px rgba(0, 0, 0, .38);
@@ -123,7 +124,7 @@ svg { flex: 0 0 auto; }
 ::selection { color: var(--ink); background: color-mix(in srgb, var(--ink) 14%, transparent); }
 
 :focus-visible {
-  outline: 2px solid var(--line-strong);
+  outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
 
@@ -135,7 +136,6 @@ svg { flex: 0 0 auto; }
 .page-kicker,
 .card-kicker,
 .eyebrow,
-.menu-label,
 .detail-label {
   color: var(--faint);
   font-family: var(--mono);
@@ -178,7 +178,7 @@ svg { flex: 0 0 auto; }
   white-space: nowrap;
   transition: border-color .16s ease, background .16s ease, color .16s ease, transform .16s ease;
 }
-.primary-action { min-height: 36px; padding: 0 14px; background: var(--ink); color: var(--paper-solid); font-size: var(--type-control); font-weight: 700; box-shadow: var(--shadow-sm); }
+.primary-action { min-height: 36px; padding: 0 14px; background: var(--blue); color: var(--paper-solid); font-size: var(--type-control); font-weight: 600; box-shadow: var(--shadow-sm); }
 .primary-action:hover:not(:disabled) { transform: translateY(-1px); }
 .primary-action:disabled, .secondary-action:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 .secondary-action, .ghost-button, .filter-button { min-height: 34px; padding: 0 12px; border: 1px solid var(--line); background: color-mix(in srgb, var(--paper-solid) 76%, transparent); font-size: var(--type-control); font-weight: 600; }
@@ -215,7 +215,7 @@ svg { flex: 0 0 auto; }
 .search-field input::placeholder { color: var(--faint); }
 
 .empty-state { display: grid; place-items: center; min-height: 250px; padding: 30px; border: 1px dashed var(--line-strong); border-radius: 14px; color: var(--faint); text-align: center; }
-.empty-state h3 { margin: 10px 0 3px; color: var(--ink); font-family: var(--serif); font-size: var(--type-heading-small); }
+.empty-state h3 { margin: 10px 0 3px; color: var(--ink); font-family: var(--sans); font-size: var(--type-heading-small); }
 .empty-state p { margin: 0; font-size: var(--type-control); }
 .animated-disclosure { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows .22s cubic-bezier(.2,.7,.2,1), opacity .16s ease, visibility 0s .22s; }
 .animated-disclosure.is-open { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows .22s cubic-bezier(.2,.7,.2,1), opacity .18s ease, visibility 0s; }

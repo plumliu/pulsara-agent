@@ -2414,7 +2414,7 @@ export function SessionWorkbench({
               onClick: () => onOpenUserCapabilities(kind),
             });
           }}
-          onOpenHomeSettings={() => onOpenSettings('general', true)}
+          onOpenHomeSettings={() => onOpenSettings('local', true)}
           onNotify={notify}
           onClose={() => setInspectorOpen(false)}
         />}

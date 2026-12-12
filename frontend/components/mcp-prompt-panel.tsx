@@ -81,7 +81,7 @@ export function useMcpPromptPanel(editor: Editor, unavailable: boolean, previewP
   const panel = selection && !unavailable ? selection.prompt.arguments.length === 0 ? <section
     className="interaction-card mcp-prompt-instant" role="status" aria-busy={preview.state === 'loading'}>
     <span>{preview.state === 'loading' ? '正在读取提示词…' : 'message' in preview ? preview.message : ''}</span>
-    <div className="interaction-actions"><button type="button" onClick={closeAndFocus}>取消</button>
+    <div className="form-actions"><button type="button" onClick={closeAndFocus}>取消</button>
       {preview.state !== 'loading' && <button type="button" onClick={() => setRetry({})}>重试</button>}
     </div></section> : <section className="interaction-card mcp-prompt-panel" role="dialog"
     aria-modal="false" aria-label={`提示词 ${selection.prompt.name}`} aria-busy={preview.state === 'loading'}
@@ -107,10 +107,10 @@ export function useMcpPromptPanel(editor: Editor, unavailable: boolean, previewP
           : <span className="mcp-prompt-panel__error">{preview.message}</span>}
       </div>
     </div>
-    <div className="interaction-actions interaction-actions--plan">
+    <div className="dialog-actions form-actions">
       <button type="button" onClick={closeAndFocus}>取消</button>
       {!['ready', 'loading', 'incomplete'].includes(preview.state) && <button type="button" onClick={() => setRetry({})}>重试</button>}
-      {selection.prompt.arguments.length > 0 && <button type="button" className="is-primary"
+      {selection.prompt.arguments.length > 0 && <button type="button" className="primary-action"
         disabled={preview.state !== 'ready' || composing} onClick={() => {if (preview.state === 'ready') insert(selection, preview.text);}}><Check size={14} />插入输入框</button>}
     </div>
   </section> : null;

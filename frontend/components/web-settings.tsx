@@ -1,5 +1,7 @@
+import { DialogHeader } from './dialog-header';
+import { SettingsDisclosure } from './settings-controls';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, Globe, LoaderCircle, Pencil, Plus, X } from 'lucide-react';
+import { Check, LoaderCircle, Pencil, Plus } from 'lucide-react';
 import type { RuntimeAdapter, WebProvider, WebSettingsStatus } from '../lib/runtime-adapter';
 
 type Notify = (title: string, detail?: string, tone?: 'neutral' | 'success' | 'warning') => void;
@@ -12,17 +14,16 @@ export function WebSettingsPanel({ adapter, value = free, onChanged, onNotify }:
   const [editing, setEditing] = useState(false);
   const connection = value.connection;
   return <section className="settings-group web-settings" aria-labelledby="web-settings-title">
-    <header><Globe size={16} /><div><h2 id="web-settings-title">网页搜索与读取</h2><p>默认免费使用，也可选用自己的服务账户。</p></div></header>
-    <article className="model-config-card">
-      <span className="model-config-card__icon"><Globe size={15} /></span>
-      <span><strong>{value.mode === 'account' && connection ? providers[connection.provider] : '自动免费'}</strong>
-        <small>{value.mode === 'account' ? connection?.credential_source === 'model_connection' ? `使用模型连接：${connection.model_connection_label ?? 'DeepSeek'}` : '优先使用已配置的账户' : '无需配置即可搜索和读取网页'}</small>
-      </span>
-      <div className="model-config-card__actions">
-        {connection && <span className={`credential-state credential-state--${connection.has_api_key ? 'present' : 'missing'}`}><i />{connection.has_api_key ? '密钥已配置' : '账户密钥不可用 · 当前免费使用'}</span>}
-        <div className="model-config-card__buttons"><button type="button" className="model-edit-trigger" onClick={() => setEditing(true)}>{connection ? <Pencil size={13} /> : <Plus size={13} />}{connection ? '修改' : '配置账户'}</button></div>
+    <header><h2 id="web-settings-title">网页搜索与读取</h2></header>
+    <SettingsDisclosure title="搜索服务" status={<>
+      <span>{value.mode === 'account' && connection ? providers[connection.provider] : '自动免费'}</span>
+      {connection && <span className={`credential-state credential-state--${connection.has_api_key ? 'present' : 'missing'}`}><i />{connection.has_api_key ? '密钥已配置' : '账户密钥不可用 · 当前免费使用'}</span>}
+    </>}>
+      <div className="setting-row">
+        <span>{value.mode === 'account' ? connection?.credential_source === 'model_connection' ? `使用模型连接：${connection.model_connection_label ?? 'DeepSeek'}` : '优先使用已配置的账户' : '无需配置即可搜索和读取网页'}</span>
+        <div className="settings-actions"><button type="button" onClick={() => setEditing(true)}>{connection ? <Pencil size={13} /> : <Plus size={13} />}{connection ? '修改' : '配置账户'}</button></div>
       </div>
-    </article>
+    </SettingsDisclosure>
     {editing && <WebSettingsDialog adapter={adapter} onChanged={onChanged} onNotify={onNotify} onClose={() => setEditing(false)} />}
   </section>;
 }
@@ -67,8 +68,8 @@ function WebSettingsDialog({ adapter, onChanged, onClose, onNotify }: {
     finally { setBusy(false); }
   }
   return <dialog ref={dialog} className="model-config-dialog web-settings-dialog" aria-labelledby="web-dialog-title" onClose={onClose} onCancel={event => { if (busy) event.preventDefault(); }}>
-    <section className="settings-group model-add-panel">
-      <header><Globe size={16} /><div><h2 id="web-dialog-title">配置网页服务</h2><p>配置网页搜索和抓取服务。</p></div><button type="button" className="settings-header-action" aria-label="关闭网页服务配置" disabled={busy} onClick={onClose}><X size={15} /></button></header>
+    <section className="settings-dialog-panel">
+    <DialogHeader id="web-dialog-title" title="配置网页服务" closeLabel="关闭网页服务配置" busy={Boolean(busy)} onClose={onClose} />
       <fieldset disabled={loading || !status || busy} className="web-settings-fields">
         <div className="settings-form-grid">
           <label><span>供应商</span><select value={provider} onChange={event => { setProvider(event.target.value as WebProvider); setApiKey(''); setError(''); }}>{Object.entries(providers).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>

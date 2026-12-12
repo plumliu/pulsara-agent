@@ -1,5 +1,9 @@
+import { DialogHeader } from './dialog-header';
 import {
   Check,
+  CircleCheck,
+  Info,
+  TriangleAlert,
   ChevronRight,
   FolderOpen,
   FolderPlus,
@@ -86,32 +90,38 @@ export function NewSessionDialog({ open, canCreateSession, onClose, onCreate, on
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-        <header><div><span className="page-kicker">本地会话</span><h2 id="new-session-title">新建会话</h2><p>选择这次会话使用的工作目录</p></div><button ref={closeButton} type="button" onClick={onClose} aria-label="关闭"><X size={16} /></button></header>
-        <div className="workspace-kind-grid" role="radiogroup" aria-label="工作目录来源">
-          <button type="button" role="radio" aria-checked={workspaceKind === 'quick'} className={`workspace-kind-card${workspaceKind === 'quick' ? ' is-selected' : ''}`} onClick={() => setWorkspaceKind('quick')}>
-            <span className="workspace-kind-icon"><FolderPlus size={18} /></span>
-            <span><strong>快速开始</strong><small>自动创建工作目录</small></span>
-            <i>{workspaceKind === 'quick' && <Check size={11} />}</i>
-          </button>
-          <button type="button" role="radio" aria-checked={workspaceKind === 'project'} className={`workspace-kind-card${workspaceKind === 'project' ? ' is-selected' : ''}`} onClick={() => setWorkspaceKind('project')}>
-            <span className="workspace-kind-icon"><FolderOpen size={18} /></span>
-            <span><strong>指定目录</strong><small>选择已有文件夹</small></span>
-            <i>{workspaceKind === 'project' && <Check size={11} />}</i>
-          </button>
-        </div>
-        {workspaceKind === 'project' && (
-          <div className="workspace-path-field">
-            <label htmlFor="workspace-path-preview">目录路径</label>
-            <div className="workspace-path-selection">
-              <input id="workspace-path-preview" readOnly value={workspacePath} title={workspacePath} placeholder="尚未选择目录" />
-              <button type="button" onClick={() => void pickDirectory()} disabled={picking || submitting}>
-                <FolderOpen size={15} />{picking ? '正在选择…' : '选择目录'}
-              </button>
-            </div>
-            {pickerError && <small role="alert">{pickerError}</small>}
+        <DialogHeader id="new-session-title" title="新建会话" closeLabel="关闭" closeRef={closeButton} busy={false} onClose={onClose} />
+        <div className="dialog-body">
+          <div className="dialog-field-label">工作目录</div>
+          <div className="workspace-kind-grid" role="radiogroup" aria-label="工作目录来源">
+            <button type="button" role="radio" aria-checked={workspaceKind === 'quick'} className={`workspace-kind-card${workspaceKind === 'quick' ? ' is-selected' : ''}`} onClick={() => setWorkspaceKind('quick')}>
+              <span className="workspace-kind-icon"><FolderPlus size={21} /></span>
+              <span><strong>快速开始</strong><small>自动创建工作目录</small></span>
+              <i>{workspaceKind === 'quick' && <Check size={11} />}</i>
+            </button>
+            <button type="button" role="radio" aria-checked={workspaceKind === 'project'} className={`workspace-kind-card${workspaceKind === 'project' ? ' is-selected' : ''}`} onClick={() => setWorkspaceKind('project')}>
+              <span className="workspace-kind-icon"><FolderOpen size={21} /></span>
+              <span><strong>指定目录</strong><small>选择已有文件夹</small></span>
+              <i>{workspaceKind === 'project' && <Check size={11} />}</i>
+            </button>
           </div>
-        )}
-        <footer><button className="primary-action" type="submit" disabled={!canCreateSession || submitting || picking || (workspaceKind === 'project' && !workspacePath)}>{submitting ? '正在创建…' : '创建会话'} <span>↗</span></button></footer>
+          {workspaceKind === 'project' && (
+            <div className="workspace-path-field">
+              <label htmlFor="workspace-path-preview">目录路径</label>
+              <div className="workspace-path-selection">
+                <input id="workspace-path-preview" readOnly value={workspacePath} title={workspacePath} placeholder="尚未选择目录" />
+                <button type="button" onClick={() => void pickDirectory()} disabled={picking || submitting}>
+                  <FolderOpen size={15} />{picking ? '正在选择…' : '选择目录'}
+                </button>
+              </div>
+              {pickerError && <small role="alert">{pickerError}</small>}
+            </div>
+          )}
+        </div>
+        <footer className="dialog-actions form-actions">
+          <button type="button" onClick={onClose}>取消</button>
+          <button className="primary-action" type="submit" disabled={!canCreateSession || submitting || picking || (workspaceKind === 'project' && !workspacePath)}>{submitting ? '正在创建…' : '创建会话'}</button>
+        </footer>
       </form>
     </div>, document.body
   );
@@ -212,6 +222,7 @@ function Toast<Id extends string | number>({ toast, exiting, onDismiss, onExitCo
   }, [exiting, offset, onExitComplete, toast.id, cancelEntrance, releaseDrag]);
   const detail = toast.detail;
   const linked = typeof detail === 'object';
+  const Mark = toast.tone === 'success' ? CircleCheck : toast.tone === 'warning' ? TriangleAlert : Info;
   const Container = linked ? 'div' : 'button';
   return <Container ref={(element: HTMLButtonElement | HTMLDivElement | null) => { button.current = element; }} className={`toast toast--${toast.tone ?? 'neutral'}${offset > 0 && !exiting ? ' is-dragging' : ''}${exiting ? ' is-exiting' : ''}`}
     style={{ translate: `${offset}px 0` }} {...(linked ? { 'aria-disabled': exiting } : { disabled: exiting })}
@@ -222,7 +233,19 @@ function Toast<Id extends string | number>({ toast, exiting, onDismiss, onExitCo
       // A captured drag can still produce a click. Keyboard activation remains.
       if (suppressClick.current && event.detail !== 0) { event.preventDefault(); return; }
       (toast.onClick ?? (() => onDismiss(toast.id)))();
-    }}><span className="toast-mark">{toast.tone === 'success' ? <Check size={12} /> : '✦'}</span><span><strong>{toast.title}</strong>{detail && <small>{linked ? <>{detail.before}<a href={detail.href} onPointerDown={event => event.stopPropagation()} onClick={event => { event.preventDefault(); detail.onClick(); onDismiss(toast.id); }}>{detail.label}</a>{detail.after}</> : detail}</small>}</span>{linked ? <button className="toast-close" aria-label="关闭提示" disabled={exiting} onPointerDown={event => event.stopPropagation()} onClick={() => onDismiss(toast.id)}><X size={11} /></button> : toast.onClick ? <ChevronRight size={11} aria-hidden="true" /> : <X size={11} />}</Container>;
+    }}>
+    <span className="toast-mark" aria-hidden="true"><Mark size={18} /></span>
+    <span className="toast-content">
+      <strong>{toast.title}</strong>
+      {detail && <small>{linked ? <>{detail.before}<a href={detail.href}
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => { event.preventDefault(); detail.onClick(); onDismiss(toast.id); }}>
+        {detail.label}</a>{detail.after}</> : detail}</small>}
+    </span>
+    {linked ? <button type="button" className="toast-close" aria-label="关闭提示" disabled={exiting}
+      onPointerDown={event => event.stopPropagation()} onClick={() => onDismiss(toast.id)}><X size={15} /></button>
+      : toast.onClick ? <ChevronRight size={16} aria-hidden="true" /> : <X size={15} aria-hidden="true" />}
+  </Container>;
 }
 
 export function ToastStack<Id extends string | number>({ toasts, onDismiss }: { toasts: ToastMessage<Id>[]; onDismiss: (id: Id) => void }) {

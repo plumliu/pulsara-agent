@@ -1070,7 +1070,7 @@ export default function PulsaraApp({ adapter = defaultAdapter, onStartupSettled 
 
 
   const showWorkbench = activeView === 'workbench' && !databaseBlocked;
-  const activeSessionId = canvas.layout.focusedId ?? '';
+  const activeSessionId = showWorkbench ? canvas.layout.focusedId ?? '' : '';
   const openingSession = sessionList.find(session => session.id === openingSessionId);
   const openingObservation = sessionObservations[openingSessionId];
   const releaseSession = useCallback((id: string) => {
@@ -1242,13 +1242,13 @@ export default function PulsaraApp({ adapter = defaultAdapter, onStartupSettled 
     <UserAvatarProvider adapter={adapter}>
     <McpAuthorizationContext.Provider value={mcpAuthorizationStatuses}>
     <ToolResultDisplayContext.Provider value={toolResultDisplay}>
-    <main data-platform={desktopHost()?.platform} className={`pulsara-shell desktop-shell${sidebarOpen ? " sidebar-visible" : ""}${activeView === 'workbench' ? ' is-workbench' : ' is-surface'}`}>
+    <main data-platform={desktopHost()?.platform} className={`pulsara-shell desktop-shell${sidebarOpen ? " sidebar-visible" : ""}`}>
       <DesktopTitlebar conversation={activeView === 'workbench'} onTabsHost={setCanvasTabHost}
-        onToggleSidebar={showWorkbench ? () => setSidebarOpen(value => !value) : undefined} />
-      <div className="desktop-navigation"><ActivityRail activeView={activeView} onNavigate={navigate} />
-
-      {activeView === 'workbench' && !databaseBlocked && (
+        sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen(value => !value)} />
+      <div className="desktop-navigation">
+        <ActivityRail activeView={activeView} onNavigate={navigate} />
         <SessionSidebar
+          databaseBlocked={databaseBlocked}
           workspace={emptyWorkspace}
           sessions={sessionList}
           activeSessionId={activeSessionId}
@@ -1272,8 +1272,6 @@ export default function PulsaraApp({ adapter = defaultAdapter, onStartupSettled 
           canCreateSession={canCreateSession}
           onOpenSearch={() => setSearchOpen(true)}
         />
-      )}
-
       </div>
       <SessionCanvas controller={canvas} visible={showWorkbench} sessions={canvasSessions} tabHost={canvasTabHost}
         onOpenSession={openSession} onCloseSession={closeSession} emptyContent={emptyContent}
@@ -1284,7 +1282,7 @@ export default function PulsaraApp({ adapter = defaultAdapter, onStartupSettled 
           <DatabaseSetupGuide
             state={databaseState}
             variant="overlay"
-            onOpenSettings={() => navigate('settings')}
+            onOpenSettings={() => navigate('settings', 'local')}
           />
         </div>
       )}
@@ -1340,8 +1338,8 @@ export default function PulsaraApp({ adapter = defaultAdapter, onStartupSettled 
         />
       )}
 
-      {activeView === 'scheduled' && <ScheduledTasksView onNotify={notify} focusTaskId={focusScheduledTaskId} modelCatalogLoading={bootstrap?.model_catalog_loading} modelConfigurations={bootstrap?.model_configurations ?? []} onCreateSession={createScheduledSession} api={scheduledApi} sessions={sessionList} ready={databaseState === 'ready' && userServiceStatus === 'online'} onOpenSettings={() => navigate('settings')} onOpenSession={openSession} />}
-      {activeView === 'memory' && <MemoryView onNotify={notify} api={adapter.memory} databaseState={databaseState} runtimeStatus={userServiceStatus} onReconnect={reconnectUserService} onOpenSettings={() => navigate('settings')} />}
+      {activeView === 'scheduled' && <ScheduledTasksView onNotify={notify} focusTaskId={focusScheduledTaskId} modelCatalogLoading={bootstrap?.model_catalog_loading} modelConfigurations={bootstrap?.model_configurations ?? []} onCreateSession={createScheduledSession} api={scheduledApi} sessions={sessionList} ready={databaseState === 'ready' && userServiceStatus === 'online'} onOpenSettings={section => navigate('settings', section)} onOpenSession={openSession} />}
+      {activeView === 'memory' && <MemoryView onNotify={notify} api={adapter.memory} databaseState={databaseState} runtimeStatus={userServiceStatus} onReconnect={reconnectUserService} onOpenSettings={() => navigate('settings', 'local')} />}
 
       {searchOpen && <SessionSearchDialog adapter={adapter} available={databaseState === 'ready' && Boolean(bootstrap)}
         onClose={() => setSearchOpen(false)} onOpen={session => {

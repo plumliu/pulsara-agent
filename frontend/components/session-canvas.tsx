@@ -1,4 +1,4 @@
-import { ArrowUpToLine, Copy, LoaderCircle, Minus, RotateCcw, Square, X } from 'lucide-react';
+import { ArrowUpToLine, Copy, LoaderCircle, MessageSquare, Minus, RotateCcw, Square, X } from 'lucide-react';
 import { SessionTabClose, type SessionTabCloseRequest } from './session-tab-close';
 import { isContextMenuKey, useContextMenu, type MenuItem } from './context-menu';
 import {
@@ -232,6 +232,7 @@ const SessionCanvasWindow = memo(function SessionCanvasWindow({
         <header className="session-canvas-window__title" tabIndex={0} aria-haspopup="menu"
           onKeyDown={event => { if (event.target === event.currentTarget && isContextMenuKey(event)) showMenu(event); }}>
           <div className="session-canvas-window__identity">
+            <MessageSquare size={14} aria-hidden="true" />
             {!hasIdentity && <strong title={title}>{title}</strong>}
             <div className="session-canvas-window__identity-host" ref={setIdentityHost} />
           </div>
@@ -296,7 +297,8 @@ const SessionCanvasTab = memo(function SessionCanvasTab({
         onClick={() => recall(id)}
         onPointerDown={event => begin(event, { kind: 'move', source: 'tab', session: { id, title } })}>
         {pendingApproval ? <span className="session-canvas__approval" title="等待审批" aria-label="等待审批" />
-          : running && <LoaderCircle size={12} className="is-spinning" aria-label="正在处理" />}
+          : running ? <LoaderCircle size={12} className="is-spinning" aria-label="正在处理" />
+          : <MessageSquare size={12} aria-hidden="true" />}
         <span className="session-canvas__tab-title">{title}</span>
       </button>
       <SessionTabClose title={title} request={closing} onClose={() => void onClose(id)} onReturnToForm={() => recall(id)} />
@@ -334,6 +336,7 @@ export function SessionCanvas({ controller, sessions, visible = true, tabHost, o
   const { layout, area, current, update, focus, minimize, capture, sidebarDrag, cancelGesture, pendingHandoffs } = controller;
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const dropRef = useRef<HTMLDivElement>(null);
   const tabStrip = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -539,16 +542,17 @@ export function SessionCanvas({ controller, sessions, visible = true, tabHost, o
     gesture.current = { ...next, pointerId: event.pointerId, x: event.clientX, y: event.clientY, started: false };
   }, []);
   useLayoutEffect(() => {
-    sidebarDrag.current = visible ? (event, session) => begin(event, { kind: 'move', source: 'sidebar', session }) : null;
+    sidebarDrag.current = (event, session) => begin(event, { kind: 'move', source: 'sidebar', session });
     return () => { sidebarDrag.current = null; };
-  }, [begin, sidebarDrag, visible]);
+  }, [begin, sidebarDrag]);
 
   useLayoutEffect(() => {
-    if (!visible) return;
     let frame = 0;
     let pending: PointerEvent | undefined;
     let releaseReplies: (() => void) | undefined;
-    const target = canvasRef.current;
+    // Other pages share the canvas grid cell. Measure only the empty drop layer
+    // there, keeping the actual conversation trees hidden until a successful open.
+    const target = visible ? canvasRef.current : dropRef.current;
     const changePreview = (next: Preview | null) => {
       previewState.current = next;
       setPreview(next);
@@ -598,7 +602,7 @@ export function SessionCanvas({ controller, sessions, visible = true, tabHost, o
       }
       const canvasBounds = target.getBoundingClientRect();
       const stripBounds = tabStrip.current?.getBoundingClientRect();
-      const view = area.current;
+      const view = visible ? area.current : { w: canvasBounds.width, h: canvasBounds.height };
       const state = current.current;
       const previous = previewState.current;
       const canvasPoint = { x: event.clientX - canvasBounds.left, y: event.clientY - canvasBounds.top };
@@ -677,9 +681,9 @@ export function SessionCanvas({ controller, sessions, visible = true, tabHost, o
         const id = next.session.id;
         const placement: SessionCanvasPlacement = next.dock ? { type: 'docked', rect: next.dock }
           : { type: 'floating', rect: next.rect };
-        const source = previewRef.current ?? windows.current.get(id);
+        const source = visible ? previewRef.current ?? windows.current.get(id) : null;
         const handoff = source ? { id, rect: fromDom(source.getBoundingClientRect()) } : undefined;
-        if (current.current.windows.has(id)) {
+        if (visible && current.current.windows.has(id)) {
           update(state => placeWindow(state, id, area.current, placement), handoff);
         } else {
           if (handoff) pendingHandoffs.current.set(placement, handoff);
@@ -738,8 +742,8 @@ export function SessionCanvas({ controller, sessions, visible = true, tabHost, o
   const byId = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
   const moving = preview?.kind === 'move' && preview.where === 'canvas' ? preview : null;
   const movingId = moving?.session.id;
-  const movingShown = movingId !== undefined && layout.admitted.includes(movingId);
-  const conflicts = moving?.dock ? dockConflicts(layout, moving.session.id, moving.dock) : [];
+  const movingShown = visible && movingId !== undefined && layout.admitted.includes(movingId);
+  const conflicts = visible && moving?.dock ? dockConflicts(layout, moving.session.id, moving.dock) : [];
   const dividers = useMemo(() => dockDividers(layout), [layout]);
   const dockChanges = preview?.kind === 'dock-resize' ? preview.regions : undefined;
 
@@ -767,7 +771,23 @@ export function SessionCanvas({ controller, sessions, visible = true, tabHost, o
       tabHost,
   ) : null;
 
-  return (
+  const dropPreview = moving && (moving.dock || !movingShown) && (
+    <div className="session-canvas__preview" ref={previewRef} aria-hidden="true" data-snap={!!moving.dock || undefined}
+      style={moving.dock ? percentages(moving.dock) : moving.rect ? pixels(moving.rect) : undefined}>
+      <strong>{moving.session.title}</strong>
+    </div>
+  );
+  const dragCard = preview?.kind === 'move' && preview.source !== 'title' && preview.where !== 'canvas' && (
+    <div className="session-canvas__drag-card" ref={cardRef} aria-hidden="true" style={{ left: preview.x + 12, top: preview.y + 15 }}>
+      {preview.session.title}
+    </div>
+  );
+
+  return <>
+    {!visible && <div className="session-canvas__drop-layer" ref={dropRef} aria-hidden="true">
+      {dropPreview}
+      {dragCard}
+    </div>}
     <div ref={rootRef} className="session-canvas" hidden={!visible} data-dragging={preview ? true : undefined}>
       {tabBar}
       <div className="session-canvas__surface" ref={canvasRef}>
@@ -797,19 +817,10 @@ export function SessionCanvas({ controller, sessions, visible = true, tabHost, o
             style={{ ...pixels(rect), zIndex: z }}
             onPointerDown={event => begin(event, { kind: 'dock-resize', divider, guide: guideDockResize(layout, divider, view) })} />;
         })}
-        {moving && (moving.dock || !movingShown) && (
-          <div className="session-canvas__preview" ref={previewRef} aria-hidden="true" data-snap={!!moving.dock || undefined}
-            style={moving.dock ? percentages(moving.dock) : moving.rect ? pixels(moving.rect) : undefined}>
-            <strong>{moving.session.title}</strong>
-          </div>
-        )}
+        {visible && dropPreview}
       </div>
-      {preview?.kind === 'move' && preview.source !== 'title' && preview.where !== 'canvas' && (
-        <div className="session-canvas__drag-card" ref={cardRef} aria-hidden="true" style={{ left: preview.x + 12, top: preview.y + 15 }}>
-          {preview.session.title}
-        </div>
-      )}
+      {visible && dragCard}
       <div ref={flightLayer} className="session-canvas__flights" aria-hidden="true" />
     </div>
-  );
+  </>;
 }
