@@ -1,7 +1,7 @@
 import { DialogHeader } from './dialog-header';
-import { SettingsHint } from './settings-controls';
+import { SettingIcon, SettingsHint } from './settings-controls';
 import { useEffect, useRef, useState } from 'react';
-import { Check, LoaderCircle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AudioLines, Check, FolderClock, LoaderCircle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { AsrConnection, AsrModelInput, RuntimeAdapter } from '../lib/runtime-adapter';
 
 type Notify = (title: string, detail?: string, tone?: 'neutral' | 'success' | 'warning') => void;
@@ -32,24 +32,26 @@ export function AsrSettingsPanel({ adapter, value, onChanged, onNotify }: {
   }
   return <section className="settings-group" aria-labelledby="asr-settings-title">
     <header><h2 id="asr-settings-title">语音转写</h2></header>
-    <div className="setting-row">
-      <span className="setting-name">转写模型<SettingsHint label="转写模型说明">通过 OpenAI Transcriptions 接口将音频转换为文字。</SettingsHint></span>
-      <div className="setting-value">
-        {value ? <span className="settings-model-id" title={value.model_id}>{value.model_id}</span> : '未配置'}
-        {value && <span className="credential-state credential-state--present"><i />密钥已配置</span>}
-        {deletePending && value ? <div className="model-delete-confirmation">
-          <button disabled={deleting} onClick={() => setDeletePending(false)}>取消</button>
-          <button className="subtle-danger" disabled={deleting} onClick={() => void remove()}><Trash2 size={13} />确认删除</button>
-        </div> : <div className="settings-actions">
-          <button onClick={() => setEditing(true)}>{value ? <Pencil size={13} /> : <Plus size={13} />}{value ? '修改' : '配置'}</button>
-          {value && <button className="subtle-danger" onClick={() => setDeletePending(true)}><Trash2 size={13} />删除</button>}
-        </div>}
+    <div className="settings-list">
+      <div className="setting-row">
+        <span className="setting-name"><SettingIcon icon={AudioLines} />转写模型<SettingsHint label="转写模型说明">通过 OpenAI Transcriptions 接口将音频转换为文字。</SettingsHint></span>
+        <div className="setting-value">
+          {value ? <span className="settings-model-id" title={value.model_id}>{value.model_id}</span> : '未配置'}
+          {value && <span className="credential-state credential-state--present"><i />密钥已配置</span>}
+          {deletePending && value ? <div className="model-delete-confirmation">
+            <button disabled={deleting} onClick={() => setDeletePending(false)}>取消</button>
+            <button className="subtle-danger" disabled={deleting} onClick={() => void remove()}><Trash2 size={13} />确认删除</button>
+          </div> : <div className="settings-actions">
+            <button onClick={() => setEditing(true)}>{value ? <Pencil size={13} /> : <Plus size={13} />}{value ? '修改' : '配置'}</button>
+            {value && <button className="subtle-danger" onClick={() => setDeletePending(true)}><Trash2 size={13} />删除</button>}
+          </div>}
+        </div>
       </div>
+      {value && <dl className="settings-fields"><div><dt>OpenAI Transcriptions</dt><dd><code>{value.endpoint}</code></dd></div></dl>}
+      <p className="settings-caution">转写和连接测试会上传音频并可能计费。</p>
+      <div className="setting-row"><span className="setting-name"><SettingIcon icon={FolderClock} />转写缓存<SettingsHint label="转写缓存说明">仅清理超过 24 小时未使用的转写缓存。</SettingsHint></span>
+        <button type="button" disabled={clearing} className="settings-header-action" onClick={() => void clearCache()}>{clearing && <LoaderCircle size={13} />}清理旧转写缓存</button></div>
     </div>
-    {value && <dl className="settings-fields"><div><dt>OpenAI Transcriptions</dt><dd><code>{value.endpoint}</code></dd></div></dl>}
-    <p className="settings-caution">转写和连接测试会上传音频并可能计费。</p>
-    <div className="setting-row"><span className="setting-name">转写缓存<SettingsHint label="转写缓存说明">仅清理超过 24 小时未使用的转写缓存。</SettingsHint></span>
-      <button type="button" disabled={clearing} className="settings-header-action" onClick={() => void clearCache()}>{clearing && <LoaderCircle size={13} />}清理旧转写缓存</button></div>
     {editing && <AsrDialog adapter={adapter} value={value} onClose={() => setEditing(false)} onChanged={onChanged} onNotify={onNotify} />}
   </section>;
 }

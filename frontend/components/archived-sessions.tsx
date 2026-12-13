@@ -1,4 +1,5 @@
-import { Archive, ArchiveRestore, ChevronLeft, ChevronRight, RefreshCw, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, MessageSquare, ChevronLeft, ChevronRight, RefreshCw, Trash2 } from 'lucide-react';
+import { SettingIcon } from './settings-controls';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RuntimeAdapter } from '../lib/runtime-adapter';
 import type { SessionSummary } from '../lib/pulsara-types';
@@ -62,8 +63,8 @@ export function ArchivedSessions({ adapter, revision, onRestored, onDelete, onDe
       <button aria-label="刷新已归档会话" disabled={loading || Boolean(busy) || deletionBusy} onClick={() => void refresh()}><RefreshCw size={14} />刷新</button>
     </div></header>
     {error && <p className="settings-alert" role="alert">{error}</p>}
-    {loading ? <p className="archived-sessions-empty">正在读取…</p> : items.length === 0 ? <p className="archived-sessions-empty"><Archive size={27} />还没有已归档会话</p> : <><ul>
-      {visibleItems.map(session => <li key={session.id}><div><div className="archived-session-heading"><strong title={session.title}>{session.title}</strong><small>归档于 {session.updatedAt}</small></div><p title={session.workspace?.path}>{session.workspace?.path}</p></div><div className="archived-session-actions">
+    {loading ? <p className="archived-sessions-empty">正在读取…</p> : items.length === 0 ? <p className="archived-sessions-empty"><Archive size={27} />还没有已归档会话</p> : <><ul className="settings-list">
+      {visibleItems.map(session => <li key={session.id}><SettingIcon icon={MessageSquare} /><div><div className="archived-session-heading"><strong title={session.title}>{session.title}</strong><small>归档于 {session.updatedAt}</small></div><p title={session.workspace?.path}>{session.workspace?.path}</p></div><div className="archived-session-actions">
         <button disabled={Boolean(busy) || deletionBusy} onClick={() => void restore(session)}><ArchiveRestore size={14} />{busy === session.id ? '正在恢复…' : '取消归档'}</button>
         <button className="subtle-danger" disabled={Boolean(busy) || deletionBusy} onClick={() => onDelete(session)}><Trash2 size={14} />永久删除…</button>
       </div></li>)}

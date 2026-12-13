@@ -1,7 +1,7 @@
 import { DialogHeader } from './dialog-header';
 import { useEffect, useRef, useState } from 'react';
-import { Check, LoaderCircle, Pencil, RefreshCw, Trash2 } from 'lucide-react';
-import { SettingsHint } from './settings-controls';
+import { Check, History, ListOrdered, ScanSearch, LoaderCircle, Pencil, RefreshCw, Trash2 } from 'lucide-react';
+import { SettingIcon, SettingsHint } from './settings-controls';
 import type { MemoryModelSlot, MemoryRetrievalSettings, RetrievalConnection,
   RetrievalModelInput, RetrievalShape, RuntimeAdapter } from '../lib/runtime-adapter';
 
@@ -14,7 +14,7 @@ const presets = {
 type Notify = (title: string, detail?: string, tone?: 'neutral' | 'success' | 'warning') => void;
 const isConfigured = (connection: RetrievalConnection | null) => Boolean(connection && (connection.authentication === 'none' || connection.credential_configured));
 const shapeLabels: Record<RetrievalShape, string> = {
-  openai_embedding: 'Embedding · 1024 维', flat_rerank: '标准 Rerank', nested_rerank: '嵌套 Rerank',
+  openai_embedding: 'Embedding（1024 维）', flat_rerank: '标准 Rerank', nested_rerank: '嵌套 Rerank',
   system_one: 'System One', openai_decisions: 'OpenAI Decisions',
 };
 
@@ -31,7 +31,7 @@ function RetrievalModelCard({ slot, connection, busy, deleting, onEdit, onDelete
   return <div className="setting-row">
     <span>{slot === 'embedding' ? 'Embedding 模型' : '重排模型'}</span>
     <div className="setting-value">
-      <strong className="settings-model-id">{connection ? <>{host} · <code>{connection.model_id}</code></> : '未配置'}</strong>
+      <strong className="settings-model-id">{connection ? <><code>{connection.model_id}</code>（{host}）</> : '未配置'}</strong>
       {connection && <small>{shapeLabels[connection.shape]}</small>}
       {connection && <span className={`credential-state credential-state--${isConfigured(connection) ? 'present' : 'missing'}`}>
         <i />{connection.authentication === 'none' ? '无需认证' : connection.credential_configured ? '密钥已配置' : '缺少密钥'}
@@ -96,39 +96,41 @@ export function MemoryRetrievalSettingsPanel({ adapter, value, onChanged, onNoti
     }} />;
   return <section className="settings-group retrieval-settings" aria-busy={busy}>
     <header><h2>记忆检索</h2></header>
-    <section className="retrieval-channel" aria-labelledby="retrieval-embedding-heading">
-      <div className="retrieval-channel-heading"><h3 id="retrieval-embedding-heading">语义检索</h3>
-        <SettingsHint label="语义检索说明">用向量模型（Embedding）查找含义相近的记忆，即使提问使用了不同的词。</SettingsHint>
-        <div className="retrieval-channel-controls">
-          {!value.embedding && <small className="settings-caution">首次生成向量会计费</small>}
-          {embeddingOpen && !isConfigured(value.embedding) && <MissingModelWarning channel="Embedding" connection={value.embedding} />}
-          <button type="button" role="switch" aria-label="启用 Embedding" aria-checked={embeddingOpen} className="settings-switch" disabled={busy} onClick={toggleEmbedding}><span /></button>
+    <div className="settings-list">
+      <section className="retrieval-channel" aria-labelledby="retrieval-embedding-heading">
+        <div className="retrieval-channel-heading"><SettingIcon icon={ScanSearch} /><h3 id="retrieval-embedding-heading">语义检索</h3>
+          <SettingsHint label="语义检索说明">用向量模型（Embedding）查找含义相近的记忆，即使提问使用了不同的词。</SettingsHint>
+          <div className="retrieval-channel-controls">
+            {!value.embedding && <small className="settings-caution">首次生成向量会计费</small>}
+            {embeddingOpen && !isConfigured(value.embedding) && <MissingModelWarning channel="Embedding" connection={value.embedding} />}
+            <button type="button" role="switch" aria-label="启用 Embedding" aria-checked={embeddingOpen} className="settings-switch" disabled={busy} onClick={toggleEmbedding}><span /></button>
+          </div>
         </div>
-      </div>
-      {embeddingOpen && <div className="retrieval-drawer">{card('embedding')}</div>}
-    </section>
-    <section className="retrieval-channel" aria-labelledby="retrieval-ranking-heading">
-      <div className="retrieval-channel-heading"><h3 id="retrieval-ranking-heading">结果重排</h3>
-        <SettingsHint label="结果重排说明">从检索到的记忆里，把与当前问题更相关的内容排到前面。</SettingsHint>
-        <div className="retrieval-channel-controls">
-          {rankingOpen && !isConfigured(value[preferredRanking]) && <MissingModelWarning channel="重排" connection={value[preferredRanking]} />}
-          <button type="button" role="switch" aria-label="启用重排" aria-checked={rankingOpen} className="settings-switch" disabled={busy} onClick={toggleRanking}><span /></button>
+        {embeddingOpen && <div className="retrieval-drawer">{card('embedding')}</div>}
+      </section>
+      <section className="retrieval-channel" aria-labelledby="retrieval-ranking-heading">
+        <div className="retrieval-channel-heading"><SettingIcon icon={ListOrdered} /><h3 id="retrieval-ranking-heading">结果重排</h3>
+          <SettingsHint label="结果重排说明">从检索到的记忆里，把与当前问题更相关的内容排到前面。</SettingsHint>
+          <div className="retrieval-channel-controls">
+            {rankingOpen && !isConfigured(value[preferredRanking]) && <MissingModelWarning channel="重排" connection={value[preferredRanking]} />}
+            <button type="button" role="switch" aria-label="启用重排" aria-checked={rankingOpen} className="settings-switch" disabled={busy} onClick={toggleRanking}><span /></button>
+          </div>
         </div>
-      </div>
-      {rankingOpen && <div className="retrieval-drawer">
-        <div className="setting-row"><span>重排方式</span><fieldset className="retrieval-segments" aria-label="重排方式">
-          {(['decision', 'rerank'] as const).map(mode => <label key={mode} className={preferredRanking === mode ? 'is-active' : ''}>
-            <input type="radio" name="memory-ranking" value={mode} checked={preferredRanking === mode} disabled={busy} onChange={() => choose(mode)} />{names[mode]}
-          </label>)}
-        </fieldset></div>
-        {card(preferredRanking)}
-      </div>}
-    </section>
-    <section className="retrieval-channel" aria-labelledby="retrieval-history-heading">
-      <div className="retrieval-channel-heading"><h3 id="retrieval-history-heading">检索历史会话</h3>
-        <div className="retrieval-channel-controls"><button type="button" role="switch" aria-label="启用历史会话检索" aria-checked={value.history_enabled} className="settings-switch" disabled={busy} onClick={() => void update(() => adapter.setHistoryEnabled(!value.history_enabled))}><span /></button></div>
-      </div>
-    </section>
+        {rankingOpen && <div className="retrieval-drawer">
+          <div className="setting-row"><span>重排方式</span><fieldset className="retrieval-segments" aria-label="重排方式">
+            {(['decision', 'rerank'] as const).map(mode => <label key={mode} className={preferredRanking === mode ? 'is-active' : ''}>
+              <input type="radio" name="memory-ranking" value={mode} checked={preferredRanking === mode} disabled={busy} onChange={() => choose(mode)} />{names[mode]}
+            </label>)}
+          </fieldset></div>
+          {card(preferredRanking)}
+        </div>}
+      </section>
+      <section className="retrieval-channel" aria-labelledby="retrieval-history-heading">
+        <div className="retrieval-channel-heading"><SettingIcon icon={History} /><h3 id="retrieval-history-heading">检索历史会话</h3>
+          <div className="retrieval-channel-controls"><button type="button" role="switch" aria-label="启用历史会话检索" aria-checked={value.history_enabled} className="settings-switch" disabled={busy} onClick={() => void update(() => adapter.setHistoryEnabled(!value.history_enabled))}><span /></button></div>
+        </div>
+      </section>
+    </div>
     {editor && <MemoryModelDialog key={editor.slot} slot={editor.slot} activate={editor.activate} value={value} adapter={adapter} onChanged={adopt} onNotify={onNotify} onClose={() => setEditor(undefined)} />}
   </section>;
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, RotateCcw } from 'lucide-react';
+import { RefreshCw, RotateCcw, Terminal } from 'lucide-react';
 import { SettingsDisclosure } from './settings-controls';
 import { desktopHost, type CliStatus } from '../lib/desktop-host';
 
@@ -24,7 +24,7 @@ export function CliSettings() {
     finally { setBusy(false); }
   };
   return <section className="settings-cli" aria-label="命令行入口">
-    <SettingsDisclosure title={host.platform === 'win32' ? 'WSL 内命令行入口' : '命令行入口'}
+    <SettingsDisclosure icon={Terminal} title={host.platform === 'win32' ? 'WSL 内命令行入口' : '命令行入口'}
       status={<span className={status?.state === 'ready' ? 'settings-ready' : 'settings-caution'}>
         {error ? '检查失败' : status ? labels[status.state] : '正在检查…'}
       </span>}>

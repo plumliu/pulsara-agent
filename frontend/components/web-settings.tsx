@@ -1,7 +1,7 @@
 import { DialogHeader } from './dialog-header';
 import { SettingsDisclosure } from './settings-controls';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, LoaderCircle, Pencil, Plus } from 'lucide-react';
+import { Check, Globe, LoaderCircle, Pencil, Plus } from 'lucide-react';
 import type { RuntimeAdapter, WebProvider, WebSettingsStatus } from '../lib/runtime-adapter';
 
 type Notify = (title: string, detail?: string, tone?: 'neutral' | 'success' | 'warning') => void;
@@ -15,15 +15,17 @@ export function WebSettingsPanel({ adapter, value = free, onChanged, onNotify }:
   const connection = value.connection;
   return <section className="settings-group web-settings" aria-labelledby="web-settings-title">
     <header><h2 id="web-settings-title">网页搜索与读取</h2></header>
-    <SettingsDisclosure title="搜索服务" status={<>
-      <span>{value.mode === 'account' && connection ? providers[connection.provider] : '自动免费'}</span>
-      {connection && <span className={`credential-state credential-state--${connection.has_api_key ? 'present' : 'missing'}`}><i />{connection.has_api_key ? '密钥已配置' : '账户密钥不可用 · 当前免费使用'}</span>}
-    </>}>
-      <div className="setting-row">
-        <span>{value.mode === 'account' ? connection?.credential_source === 'model_connection' ? `使用模型连接：${connection.model_connection_label ?? 'DeepSeek'}` : '优先使用已配置的账户' : '无需配置即可搜索和读取网页'}</span>
-        <div className="settings-actions"><button type="button" onClick={() => setEditing(true)}>{connection ? <Pencil size={13} /> : <Plus size={13} />}{connection ? '修改' : '配置账户'}</button></div>
-      </div>
-    </SettingsDisclosure>
+    <div className="settings-list">
+      <SettingsDisclosure icon={Globe} title="搜索服务" status={<>
+        <span>{value.mode === 'account' && connection ? providers[connection.provider] : '自动免费'}</span>
+        {connection && <span className={`credential-state credential-state--${connection.has_api_key ? 'present' : 'missing'}`}><i />{connection.has_api_key ? '密钥已配置' : '账户密钥不可用 · 当前免费使用'}</span>}
+      </>}>
+        <div className="setting-row">
+          <span>{value.mode === 'account' ? connection?.credential_source === 'model_connection' ? `使用模型连接：${connection.model_connection_label ?? 'DeepSeek'}` : '优先使用已配置的账户' : '无需配置即可搜索和读取网页'}</span>
+          <div className="settings-actions"><button type="button" onClick={() => setEditing(true)}>{connection ? <Pencil size={13} /> : <Plus size={13} />}{connection ? '修改' : '配置账户'}</button></div>
+        </div>
+      </SettingsDisclosure>
+    </div>
     {editing && <WebSettingsDialog adapter={adapter} onChanged={onChanged} onNotify={onNotify} onClose={() => setEditing(false)} />}
   </section>;
 }

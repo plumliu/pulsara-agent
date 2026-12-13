@@ -1,10 +1,11 @@
+import { BrandMark } from './brand-mark';
 import { DialogHeader } from './dialog-header';
 import { ModelIdInput } from './model-id-input';
 import { CliSettings } from './cli-settings';
 import {
   Archive, Bot, Check, ChevronLeft, ChevronRight, CircleAlert, Boxes, Brain, Globe, HardDrive,
   LoaderCircle, Pencil, Plus, RefreshCw,
-  SlidersHorizontal, Trash2,
+  SlidersHorizontal, Trash2, Cpu, Database, FolderOpen, SquareTerminal, Lightbulb, Flame, type LucideIcon,
 } from 'lucide-react';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -18,7 +19,7 @@ import { AsrSettingsPanel } from './asr-settings';
 import { WebSettingsPanel } from './web-settings';
 import { MemoryRetrievalSettingsPanel } from './memory-retrieval-settings';
 import { ArchivedSessions } from './archived-sessions';
-import { SettingsDisclosure, SettingsHint } from './settings-controls';
+import { SettingIcon, SettingsDisclosure, SettingsHint } from './settings-controls';
 import { AvatarSetting } from './user-avatar';
 import { RuntimeApiError } from '../lib/runtime-adapter';
 
@@ -75,11 +76,11 @@ const alphabeticalCollator = new Intl.Collator('en', {
   sensitivity: 'base',
 });
 
-function PreferenceRow({ title, help, experimental, children }: {
-  title: string; help: string; experimental?: boolean; children: React.ReactNode;
+function PreferenceRow({ icon, title, help, experimental, children }: {
+  icon: LucideIcon; title: string; help: string; experimental?: boolean; children: React.ReactNode;
 }) {
   return <div className="setting-row">
-    <span className="setting-name">{title}<SettingsHint label={`${title}说明`}>{help}</SettingsHint>
+    <span className="setting-name"><SettingIcon icon={icon} />{title}<SettingsHint label={`${title}说明`}>{help}</SettingsHint>
       {experimental && <span className="settings-badge">实验性</span>}
     </span>
     <div className="setting-value">{children}</div>
@@ -103,12 +104,22 @@ function formatModalities(values?: readonly string[] | null): string {
 }
 
 function connectionTitle(connection: ModelConfigurationSummary): string {
-  return `${connection.route_name ?? connection.route_id} · ${connection.display_name ?? connection.model_id}`;
+  return `${connection.display_name ?? connection.model_id}（${connection.route_name ?? connection.route_id}）`;
 }
 
-function connectionCredentialLabel(connection: ModelConfigurationSummary): string {
-  if (connection.authentication === 'none') return '无需认证';
-  return connection.credential_configured ? '密钥已配置' : '密钥未配置';
+function ModelConnectionStatus({ connection, catalogLoading }: {
+  connection: ModelConfigurationSummary; catalogLoading?: boolean;
+}) {
+  const needsKey = connection.authentication !== 'none' && !connection.credential_configured;
+  const ready = connection.status === 'ready' && !needsKey;
+  const Icon = ready ? Check : CircleAlert;
+  let label = connection.authentication === 'none' ? '无需认证' : needsKey ? '密钥未配置' : '密钥已配置';
+  if (connection.status !== 'ready') {
+    label = catalogLoading && connection.source === 'models_dev' ? '模型目录正在载入' : connection.unavailable_reason ?? '配置不可用';
+  }
+  return <span className={`credential-state credential-state--${ready ? 'present' : 'missing'}`}>
+    <Icon size={14} aria-hidden="true" />{label}
+  </span>;
 }
 
 function catalogErrorLabel(error: NonNullable<RuntimeBootstrap['model_catalog_error']>): string {
@@ -605,52 +616,58 @@ export function SettingsView({ initialSection, highlightHome, theme, bootstrap, 
               {mode === 'light' ? '浅色' : '深色'}
             </button>)}
           </div>
-          <AvatarSetting onNotify={onNotify} />
+          <div className="settings-list"><AvatarSetting onNotify={onNotify} /></div>
         </section>
         <section className="settings-group">
           <header><h2>会话</h2></header>
-          <PreferenceRow title="显示内置工具结果" help="开启后，可在处理过程中展开能力目录、运行状态等内置工具的返回内容。">
-            <button type="button" role="switch" className="settings-switch" aria-label="显示内置工具结果详情" aria-checked={showBuiltinToolResults} onClick={() => onToolResultDisplayChange(!showBuiltinToolResults)}><span /></button>
-          </PreferenceRow>
-          <PreferenceRow title="输入框建议" help="回答结束后，当前模型会生成一条建议，供你继续提问。">
-            <button type="button" role="switch" className="settings-switch" aria-label="输入框建议"
-                aria-checked={settings?.local_settings.input_suggestions_enabled ?? false} aria-busy={savingSuggestions || runtimeStatus === 'reconnecting'}
-                disabled={loading || !settings || settings.local_settings.state === 'unavailable' || savingSuggestions || runtimeStatus !== 'online'}
-                onClick={() => void setInputSuggestions(!settings?.local_settings.input_suggestions_enabled)}><span /></button>
-          </PreferenceRow>
-          <PreferenceRow title="缓存保温" experimental help="已载入的会话进入空闲后，Pulsara 会在 20 分钟内每 4 分钟尝试保活。效果取决于模型供应商。">
-            <span className="settings-caution" id="cache-warming-cost">会增加模型请求</span>
-            <button type="button" role="switch" className="settings-switch" aria-label="缓存保温（实验性）" aria-describedby="cache-warming-cost"
-                aria-checked={settings?.local_settings.cache_warming_enabled ?? false} aria-busy={savingWarming || runtimeStatus === 'reconnecting'}
-                disabled={loading || !settings || settings.local_settings.state === 'unavailable' || savingWarming || runtimeStatus !== 'online'}
-                onClick={() => void setCacheWarming(!settings?.local_settings.cache_warming_enabled)}><span /></button>
-          </PreferenceRow>
+          <div className="settings-list">
+            <PreferenceRow icon={SquareTerminal} title="显示内置工具结果" help="开启后，可在处理过程中展开能力目录、运行状态等内置工具的返回内容。">
+              <button type="button" role="switch" className="settings-switch" aria-label="显示内置工具结果详情" aria-checked={showBuiltinToolResults} onClick={() => onToolResultDisplayChange(!showBuiltinToolResults)}><span /></button>
+            </PreferenceRow>
+            <PreferenceRow icon={Lightbulb} title="输入框建议" help="回答结束后，当前模型会生成一条建议，供你继续提问。">
+              <button type="button" role="switch" className="settings-switch" aria-label="输入框建议"
+                  aria-checked={settings?.local_settings.input_suggestions_enabled ?? false} aria-busy={savingSuggestions || runtimeStatus === 'reconnecting'}
+                  disabled={loading || !settings || settings.local_settings.state === 'unavailable' || savingSuggestions || runtimeStatus !== 'online'}
+                  onClick={() => void setInputSuggestions(!settings?.local_settings.input_suggestions_enabled)}><span /></button>
+            </PreferenceRow>
+            <PreferenceRow icon={Flame} title="缓存保温" experimental help="已载入的会话进入空闲后，Pulsara 会在 20 分钟内每 4 分钟尝试保活。效果取决于模型供应商。">
+              <span className="settings-caution" id="cache-warming-cost">会增加模型请求</span>
+              <button type="button" role="switch" className="settings-switch" aria-label="缓存保温（实验性）" aria-describedby="cache-warming-cost"
+                  aria-checked={settings?.local_settings.cache_warming_enabled ?? false} aria-busy={savingWarming || runtimeStatus === 'reconnecting'}
+                  disabled={loading || !settings || settings.local_settings.state === 'unavailable' || savingWarming || runtimeStatus !== 'online'}
+                  onClick={() => void setCacheWarming(!settings?.local_settings.cache_warming_enabled)}><span /></button>
+            </PreferenceRow>
+          </div>
         </section></>}
         {section === 'local' && <>
           <section className="settings-group" aria-label="本地服务">
             <header><h2>本地服务</h2></header>
-            <section ref={homeSetting} id="pulsara-home" tabIndex={-1} aria-labelledby="pulsara-home-title"
-              className={`setting-row settings-home${homeHighlighted ? ' is-highlighted' : ''}`} onAnimationEnd={() => setHomeHighlighted(false)}>
-              <span className="setting-name"><span id="pulsara-home-title">Pulsara 家目录</span>
-                <SettingsHint label="家目录说明">这里保存用户级技能、MCP、插件和模型连接。</SettingsHint>
-              </span>
-              <input className="settings-readonly-path" aria-label="Pulsara 家目录" disabled title={settings?.local_settings.pulsara_home ?? undefined} value={settings?.local_settings.pulsara_home ?? ''} placeholder={loading ? '正在读取…' : '暂时无法读取目录'} />
-            </section>
-            <CliSettings />
-            <SettingsDisclosure title="数据库" initiallyOpen={databaseState !== 'ready' && !highlightHome}
-              status={<><span>PostgreSQL</span><span className={databaseState === 'ready' && runtimeStatus === 'online' ? 'settings-ready' : 'settings-caution'}>
-                {runtimeStatus !== 'online' ? '本地服务未连接' : databaseLabels[databaseState]}
-              </span></>}>
-              <div className="setting-row"><span className="setting-name">数据检查<SettingsHint label="数据库说明">Pulsara 使用 PostgreSQL 保存会话、记忆和任务。</SettingsHint></span>
-                <button disabled={Boolean(databaseBusy)} onClick={() => void databaseAction()}>{databaseBusy === 'check' ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}检查数据</button>
-              </div>
-              <div className="setting-row"><span className="settings-caution">重置会永久删除数据库中的会话、图片、任务和记忆</span>
-                <button className="subtle-danger" disabled={Boolean(databaseBusy) || runtimeStatus !== 'online' || databaseState === 'database_resetting'} onClick={() => { setResetError(undefined); setResetTarget(true); }}><Trash2 size={13} />重置数据</button>
-              </div>
-            </SettingsDisclosure>
+            <div className="settings-list">
+              <section ref={homeSetting} id="pulsara-home" tabIndex={-1} aria-labelledby="pulsara-home-title"
+                className={`setting-row settings-home${homeHighlighted ? ' is-highlighted' : ''}`} onAnimationEnd={() => setHomeHighlighted(false)}>
+                <span className="setting-name"><SettingIcon icon={FolderOpen} /><span id="pulsara-home-title">Pulsara 家目录</span>
+                  <SettingsHint label="家目录说明">这里保存用户级技能、MCP、插件和模型连接。</SettingsHint>
+                </span>
+                <input className="settings-readonly-path" aria-label="Pulsara 家目录" disabled title={settings?.local_settings.pulsara_home ?? undefined} value={settings?.local_settings.pulsara_home ?? ''} placeholder={loading ? '正在读取…' : '暂时无法读取目录'} />
+              </section>
+              <CliSettings />
+              <SettingsDisclosure icon={Database} title="数据库" initiallyOpen={databaseState !== 'ready' && !highlightHome}
+                status={<><span>PostgreSQL</span><span className={databaseState === 'ready' && runtimeStatus === 'online' ? 'settings-ready' : 'settings-caution'}>
+                  {runtimeStatus !== 'online' ? '本地服务未连接' : databaseLabels[databaseState]}
+                </span></>}>
+                <div className="setting-row"><span className="setting-name">数据检查<SettingsHint label="数据库说明">Pulsara 使用 PostgreSQL 保存会话、记忆和任务。</SettingsHint></span>
+                  <button disabled={Boolean(databaseBusy)} onClick={() => void databaseAction()}>{databaseBusy === 'check' ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}检查数据</button>
+                </div>
+                <div className="setting-row"><span className="settings-caution">重置会永久删除数据库中的会话、图片、任务和记忆</span>
+                  <button className="subtle-danger" disabled={Boolean(databaseBusy) || runtimeStatus !== 'online' || databaseState === 'database_resetting'} onClick={() => { setResetError(undefined); setResetTarget(true); }}><Trash2 size={13} />重置数据</button>
+                </div>
+              </SettingsDisclosure>
+            </div>
           </section>
           <section className="settings-group"><header><h2>关于</h2></header>
-            <div className="setting-row"><span className="setting-name">Pulsara</span><span className="setting-value">{bootstrap?.application.version ?? '本地版本'}</span></div>
+            <div className="settings-list">
+              <div className="setting-row"><span className="setting-name"><BrandMark compact />Pulsara</span><span className="settings-badge">{bootstrap?.application.version ?? '本地版本'}</span></div>
+            </div>
           </section>
         </>}
         {section === 'models' && <>
@@ -658,13 +675,14 @@ export function SettingsView({ initialSection, highlightHome, theme, bootstrap, 
             {bootstrap?.model_catalog_error && <p className="inline-warning">模型目录加载失败：{catalogErrorLabel(bootstrap.model_catalog_error)}{bootstrap.model_catalog_recovering ? '，正在后台重试。' : '；继续使用已加载的目录（如有）。'}</p>}
             {modelConfigurations.length ? <>
               <div className="model-card-list">{visibleModelConfigurations.map(connection => <article key={connection.id}>
-                <SettingsDisclosure title={connectionTitle(connection)}
+                <SettingsDisclosure icon={Cpu} title={<span className="model-identity">
+                  <strong>{connection.display_name ?? connection.model_id}</strong>{' '}
+                  <span className="model-source">{connection.route_name ?? connection.route_id}{' '}<span>{wireLabel(connection.wire_api)}</span></span>
+                </span>}
                   onCollapse={() => { if (deleteCandidateId === connection.id) setDeleteCandidateId(undefined); }}
-                  status={<span className={`credential-state credential-state--${connection.status === 'ready' ? 'present' : 'missing'}`}><i />{connection.status === 'ready' ? connectionCredentialLabel(connection) : bootstrap?.model_catalog_loading && connection.source === 'models_dev' ? '模型目录正在载入' : connection.unavailable_reason ?? '配置不可用'}</span>}>
+                  status={<ModelConnectionStatus connection={connection} catalogLoading={bootstrap?.model_catalog_loading} />}>
                   <dl className="settings-fields">
-                    <div><dt>供应商</dt><dd>{connection.route_name ?? connection.route_id}</dd></div>
                     <div><dt>模型 ID</dt><dd><code>{connection.model_id}</code></dd></div>
-                    <div><dt>协议</dt><dd>{wireLabel(connection.wire_api)}</dd></div>
                     <div><dt>上下文长度</dt><dd>{formatTokens(connection.context_window_tokens ?? connection.context_tokens)} tokens</dd></div>
                   </dl>
                   <div className="settings-detail-actions">
@@ -699,14 +717,14 @@ export function SettingsView({ initialSection, highlightHome, theme, bootstrap, 
               </div>
               {configurationSource === 'models_dev' ? <>
                 <div className="settings-form-grid">
-                  <label><span>提供方</span><select value={routeId} onChange={(event) => { setCatalogContextTokens(undefined); setRouteId(event.target.value); setModelId(''); setWireApi(''); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择提供方</option>{routeId && !selectedRoute && <option value={routeId}>{routeId} · 当前目录不可用</option>}{selectableRoutes.map((route) => <option key={route.route_id} value={route.route_id}>{route.display_name}</option>)}</select></label>
-                  <label><span>模型</span><select value={modelId} disabled={!selectedRoute} onChange={(event) => { setCatalogContextTokens(undefined); setModelId(event.target.value); setWireApi(''); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择模型</option>{modelId && !selectedModel && <option value={modelId}>{modelId} · 当前目录不可用</option>}{selectableModels.map((model) => <option key={model.model_id} value={model.model_id}>{model.display_name} · {model.model_id}</option>)}</select></label>
-                  <label><span>API 协议</span><select value={wireApi} disabled={!selectedModel || !hasExecutableWire} onChange={(event) => { setWireApi(event.target.value as typeof wireApi); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择 Chat 或 Responses</option>{selectedModel?.wire_apis.map((wire) => <option key={wire.wire_api} value={wire.wire_api} disabled={!wire.executable}>{wireLabel(wire.wire_api)}{wire.recommended ? ' · models.dev 建议' : ''}{wire.executable ? '' : ' · 暂不支持'}</option>)}</select></label>
+                  <label><span>提供方</span><select value={routeId} onChange={(event) => { setCatalogContextTokens(undefined); setRouteId(event.target.value); setModelId(''); setWireApi(''); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择提供方</option>{routeId && !selectedRoute && <option value={routeId}>{routeId}（当前目录不可用）</option>}{selectableRoutes.map((route) => <option key={route.route_id} value={route.route_id}>{route.display_name}</option>)}</select></label>
+                  <label><span>模型</span><select value={modelId} disabled={!selectedRoute} onChange={(event) => { setCatalogContextTokens(undefined); setModelId(event.target.value); setWireApi(''); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择模型</option>{modelId && !selectedModel && <option value={modelId}>{modelId}（当前目录不可用）</option>}{selectableModels.map((model) => <option key={model.model_id} value={model.model_id}>{model.display_name === model.model_id ? model.model_id : `${model.display_name}（${model.model_id}）`}</option>)}</select></label>
+                  <label><span>API 协议</span><select value={wireApi} disabled={!selectedModel || !hasExecutableWire} onChange={(event) => { setWireApi(event.target.value as typeof wireApi); setCatalogReasoningProfile('catalog_standard'); }}><option value="">选择 Chat 或 Responses</option>{selectedModel?.wire_apis.map((wire) => <option key={wire.wire_api} value={wire.wire_api} disabled={!wire.executable}>{wireLabel(wire.wire_api)}{wire.recommended ? '（models.dev 建议）' : ''}{wire.executable ? '' : '（暂不支持）'}</option>)}</select></label>
                   <div className="model-field">
                     <span className="model-field-heading"><label htmlFor="connection-reasoning">推理请求格式</label>
                       <SettingsHint label="推理请求格式说明">{catalogReasoningProfileDescription(catalogReasoningProfile, selectedWire?.reasoning?.kind)}</SettingsHint>
                     </span>
-                    <select id="connection-reasoning" value={catalogReasoningProfile} disabled={!selectedWire} onChange={(event) => setCatalogReasoningProfile(event.target.value as ReasoningWireProfile)}>{!selectedWire?.reasoning_wire_profiles?.includes(catalogReasoningProfile) && <option value={catalogReasoningProfile}>{wireApi ? `${reasoningProfileLabel(catalogReasoningProfile)} · 当前不可用` : '请先选择 API 协议'}</option>}{selectedWire?.reasoning_wire_profiles?.map((profile) => <option key={profile} value={profile}>{reasoningProfileLabel(profile)}</option>)}</select>
+                    <select id="connection-reasoning" value={catalogReasoningProfile} disabled={!selectedWire} onChange={(event) => setCatalogReasoningProfile(event.target.value as ReasoningWireProfile)}>{!selectedWire?.reasoning_wire_profiles?.includes(catalogReasoningProfile) && <option value={catalogReasoningProfile}>{wireApi ? `${reasoningProfileLabel(catalogReasoningProfile)}（当前不可用）` : '请先选择 API 协议'}</option>}{selectedWire?.reasoning_wire_profiles?.map((profile) => <option key={profile} value={profile}>{reasoningProfileLabel(profile)}</option>)}</select>
                   </div>
                   <div className="model-field">
                     <span className="model-field-heading"><label htmlFor="connection-context">上下文窗口大小</label>

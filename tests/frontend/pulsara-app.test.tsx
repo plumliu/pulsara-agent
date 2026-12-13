@@ -2349,7 +2349,7 @@ describe('PulsaraApp', () => {
 
     await screen.findByRole('option', { name: 'Local Test' });
     fireEvent.change(screen.getByLabelText('提供方'), { target: { value: 'test' } });
-    await screen.findByRole('option', { name: /test-model · test-model/ });
+    await screen.findByRole('option', { name: 'test-model' });
     fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'test-model' } });
     const summary = screen.getByText('确认连接');
     expect(summary.closest('details')?.open).toBe(false);
@@ -2358,7 +2358,7 @@ describe('PulsaraApp', () => {
     expect(screen.getByText('文字、图片、音频、视频、PDF')).toBeTruthy();
     expect(screen.getByText('文字、future-output')).toBeTruthy();
     expect(screen.getByText(/模态与推理能力来自 models.dev/)).toBeTruthy();
-    await screen.findByRole('option', { name: 'Responses · models.dev 建议' });
+    await screen.findByRole('option', { name: 'Responses（models.dev 建议）' });
     fireEvent.change(screen.getByLabelText('API 协议'), { target: { value: 'openai_responses' } });
     fireEvent.change(screen.getByLabelText('推理请求格式'), {
       target: { value: 'provider_default' },
@@ -2390,9 +2390,9 @@ describe('PulsaraApp', () => {
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
 
-    fireEvent.click(await screen.findByText('Local Test · test-model'));
+    fireEvent.click(await screen.findByRole('button', { name: /^test-model Local Test Responses/ }));
     const deleteButton = await screen.findByRole('button', {
-      name: /删除模型配置 Local Test · test-model/,
+      name: /删除模型配置 test-model（Local Test）/,
     });
     fireEvent.click(deleteButton);
     expect(screen.queryByText('删除后，已有会话不会自动改用其他模型。')).toBeNull();
@@ -2644,8 +2644,8 @@ describe('PulsaraApp', () => {
 
     expect(screen.getByText(/没有声明 OpenAI-compatible 接口/)).toBeTruthy();
     expect((screen.getByLabelText('API 协议') as unknown as HTMLSelectElement).disabled).toBe(true);
-    expect(screen.getByRole('option', { name: 'Chat Completions · 暂不支持' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'Responses · 暂不支持' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Chat Completions（暂不支持）' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Responses（暂不支持）' })).toBeTruthy();
   });
 
   it('keeps the inspector mounted and open when restoring the session to a floating window', async () => {

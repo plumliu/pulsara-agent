@@ -115,8 +115,8 @@ it.each([{ modalities: null }, { modalities: ['text', 'image', 'audio', 'future-
   const detail = customDetail(modalities);
   const { readModel, updateModel, addModel, probeModel } = setup([modelConfiguration(1)], detail);
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
-  fireEvent.click(await screen.findByText('Test · Model 1'));
-  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Test · Model 1' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Model 1（Test）' }));
   const dialog = await screen.findByRole('dialog', { name: '编辑模型连接' });
   expect(readModel).toHaveBeenCalledExactlyOnceWith('connection-1');
   expect(within(dialog).getByLabelText('配置名称')).toHaveProperty('value', 'Saved Custom');
@@ -138,15 +138,15 @@ it.each([{ modalities: null }, { modalities: ['text', 'image', 'audio', 'future-
   expect(updateModel).toHaveBeenCalledExactlyOnceWith('connection-1', { ...detail.configuration, configuration_name: 'Edited' });
   expect(addModel).not.toHaveBeenCalled();
   expect(savedModelCards()).toHaveLength(1);
-  expect(screen.getByText('Edited · Model 1')).toBeTruthy();
+  expect(screen.getByRole('button', { name: /^Model 1 Edited/ })).toBeTruthy();
 });
 
 it('requires a fresh key for a changed endpoint, preserves failed drafts and cancels without saving', async () => {
   const { updateModel, probeModel } = setup([modelConfiguration(1)], customDetail());
   updateModel.mockRejectedValueOnce(new Error('写入失败，请重试。'));
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
-  fireEvent.click(await screen.findByText('Test · Model 1'));
-  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Test · Model 1' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Model 1（Test）' }));
   const dialog = await screen.findByRole('dialog', { name: '编辑模型连接' });
   fireEvent.change(within(dialog).getByLabelText('Base URL'), { target: { value: 'https://another.example/v1' } });
   expect(within(dialog).getByRole('button', { name: '保存修改' })).toHaveProperty('disabled', true);
@@ -173,8 +173,8 @@ it('edits a catalog profile using the saved selection and matching catalog choic
   }] }] };
   const { updateModel } = setup([{ ...modelConfiguration(1), source: 'models_dev' }], detail, catalog);
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
-  fireEvent.click(await screen.findByText('Test · Model 1'));
-  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Test · Model 1' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Model 1（Test）' }));
   const dialog = await screen.findByRole('dialog', { name: '编辑模型连接' });
   expect(within(dialog).getByLabelText('提供方')).toHaveProperty('value', 'test');
   expect(within(dialog).getByLabelText('模型')).toHaveProperty('value', 'catalog-model');
@@ -197,8 +197,8 @@ it('edits a catalog context allowance within its limits without changing output 
   }] }] };
   const { updateModel } = setup([{ ...modelConfiguration(1), source: 'models_dev' }], detail, catalog);
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
-  fireEvent.click(await screen.findByText('Test · Model 1'));
-  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Test · Model 1' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Model 1（Test）' }));
   const dialog = await screen.findByRole('dialog', { name: '编辑模型连接' });
   const allowance = within(dialog).getByLabelText('上下文窗口大小');
   expect(allowance).toHaveProperty('value', '512000');
@@ -218,22 +218,22 @@ it('edits a catalog context allowance within its limits without changing output 
 it('paginates all saved models in compact summaries and clears pending deletion when changing pages', async () => {
   const { deleteModel } = setup(Array.from({ length: 11 }, (_, index) => modelConfiguration(index + 1)));
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
-  expect(await screen.findByText('Test · Model 1')).toBeTruthy();
+  expect(await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ })).toBeTruthy();
   expect(savedModelCards()).toHaveLength(5);
   expect(screen.getByText('1–5 / 共 11 项')).toBeTruthy();
   expect(screen.queryByText(/输入：|推理请求：/)).toBeNull();
   expect(screen.getByRole('button', { name: '上一页' })).toHaveProperty('disabled', true);
-  fireEvent.click(await screen.findByText('Test · Model 1'));
-  fireEvent.click(screen.getByRole('button', { name: '删除模型配置 Test · Model 1' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ }));
+  fireEvent.click(screen.getByRole('button', { name: '删除模型配置 Model 1（Test）' }));
   expect(screen.getByRole('button', { name: '确认删除' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
   expect(screen.getByText('6–10 / 共 11 项')).toBeTruthy();
-  expect(screen.queryByText('Test · Model 1')).toBeNull();
-  for (let index = 6; index <= 10; index += 1) expect(screen.getByText(`Test · Model ${index}`)).toBeTruthy();
+  expect(screen.queryByText('Model 1')).toBeNull();
+  for (let index = 6; index <= 10; index += 1) expect(screen.getByRole('button', { name: new RegExp(`^Model ${index} Test Chat Completions`) })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
   expect(screen.getByText('11–11 / 共 11 项')).toBeTruthy();
   expect(savedModelCards()).toHaveLength(1);
-  expect(screen.getByText('Test · Model 11')).toBeTruthy();
+  expect(screen.getByRole('button', { name: /^Model 11 Test Chat Completions/ })).toBeTruthy();
   expect(screen.getByRole('button', { name: '下一页' })).toHaveProperty('disabled', true);
   fireEvent.click(screen.getByRole('button', { name: '上一页' }));
   fireEvent.click(screen.getByRole('button', { name: '上一页' }));
@@ -244,22 +244,22 @@ it('paginates all saved models in compact summaries and clears pending deletion 
 it('returns to the preceding page after deleting the only model on the last page', async () => {
   const { deleteModel } = setup(Array.from({ length: 6 }, (_, index) => modelConfiguration(index + 1)));
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
-  await screen.findByText('Test · Model 1');
+  await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ });
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
-  fireEvent.click(await screen.findByText('Test · Model 6'));
-  fireEvent.click(screen.getByRole('button', { name: '删除模型配置 Test · Model 6' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Model 6 Test Chat Completions/ }));
+  fireEvent.click(screen.getByRole('button', { name: '删除模型配置 Model 6（Test）' }));
   fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
-  expect(await screen.findByText('Test · Model 1')).toBeTruthy();
+  expect(await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ })).toBeTruthy();
   expect(deleteModel).toHaveBeenCalledExactlyOnceWith('connection-6');
   expect(savedModelCards()).toHaveLength(5);
   expect(screen.queryByRole('navigation', { name: '模型配置分页' })).toBeNull();
-  expect(screen.queryByText('Test · Model 6')).toBeNull();
+  expect(screen.queryByText('Model 6')).toBeNull();
 });
 
 it('shows the page containing a newly saved model while retaining capability controls in the form', async () => {
   const { addModel } = setup(Array.from({ length: 5 }, (_, index) => modelConfiguration(index + 1)));
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
-  await screen.findByText('Test · Model 1');
+  await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ });
   fireEvent.click(screen.getByRole('button', { name: '添加连接' }));
   const dialog = await screen.findByRole('dialog', { name: '添加模型连接' });
   expect(within(dialog).queryByText('最大输出长度')).toBeNull();
@@ -273,7 +273,7 @@ it('shows the page containing a newly saved model while retaining capability con
   fireEvent.change(within(dialog).getByLabelText('推理请求格式'), { target: { value: 'effort' } });
   fireEvent.click(within(dialog).getByLabelText('支持图像输入'));
   fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }));
-  expect(await screen.findByText('Test · Model 6')).toBeTruthy();
+  expect(await screen.findByRole('button', { name: /^Model 6 Test Chat Completions/ })).toBeTruthy();
   expect(screen.getByText('6–6 / 共 6 项')).toBeTruthy();
   expect(savedModelCards()).toHaveLength(1);
   expect(screen.queryByRole('heading', { name: '添加模型连接' })).toBeNull();
@@ -368,7 +368,8 @@ it('shows the effective Pulsara Home above PostgreSQL in local services', async 
   fireEvent.blur(help);
   expect(screen.queryByRole('tooltip')).toBeNull();
   expect(home.classList.contains('is-highlighted')).toBe(false);
-  const serviceCard = home.parentElement!;
+  const serviceCard = screen.getByRole('region', { name: '本地服务' });
+  expect(serviceCard.contains(home)).toBe(true);
   expect(within(serviceCard).getByRole('heading', { name: '本地服务' })).toBeTruthy();
   expect(within(serviceCard).getByText('PostgreSQL').closest('.settings-disclosure')?.previousElementSibling).toBe(home);
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
@@ -465,8 +466,8 @@ it.each(['Base URL', 'API key', '认证方式', 'close'])('discards an in-flight
 it('queries an edited connection without reading the saved key into the renderer', async () => {
   const { discoverModels } = setup([modelConfiguration(1)], customDetail());
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
-  fireEvent.click(await screen.findByText('Test · Model 1'));
-  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Test · Model 1' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '修改模型配置 Model 1（Test）' }));
   const dialog = await screen.findByRole('dialog', { name: '编辑模型连接' });
   fireEvent.click(within(dialog).getByRole('button', { name: '获取模型' }));
   await waitFor(() => expect(discoverModels).toHaveBeenCalledWith(expect.objectContaining({ api_key: null, connection_id: 'connection-1' }), expect.any(AbortSignal)));
@@ -547,8 +548,8 @@ it('refreshes web credential availability after its saved model connection is de
   fireEvent.click(await screen.findByRole('button', {name:/搜索服务/}));
   await screen.findByText('使用模型连接：Saved DeepSeek');
   fireEvent.click(screen.getByRole('button', { name: '模型连接' }));
-  fireEvent.click(await screen.findByText('Test · Model 1'));
-  fireEvent.click(screen.getByRole('button', { name: /删除模型配置 Test · Model 1/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Model 1 Test Chat Completions/ }));
+  fireEvent.click(screen.getByRole('button', { name: /删除模型配置 Model 1（Test）/ }));
   fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
   await screen.findByText('还没有模型配置');
   fireEvent.click(screen.getByRole('button', { name: '搜索与转写' }));

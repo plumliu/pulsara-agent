@@ -281,8 +281,8 @@ it.each(['embedding', 'decision', 'rerank'] as const)('deleting active %s keeps 
 it('model rows show the provider and model title, protocol, ID, credential and edit/delete layout', () => {
   setup({ ...empty, embedding: { ...conn('embedding'), authentication: 'bearer_api_key', credential_configured: true }, embedding_enabled: true });
   const row = screen.getByRole('button', { name: '配置 Embedding' }).closest('.setting-row')!;
-  expect(row.querySelector('strong')?.textContent).toBe('provider.example · embedding-fixture');
-  expect(row.querySelector('small')?.textContent).toBe('Embedding · 1024 维');
+  expect(row.querySelector('strong')?.textContent).toBe('embedding-fixture（provider.example）');
+  expect(row.querySelector('small')?.textContent).toBe('Embedding（1024 维）');
   expect(row.querySelector('code')?.textContent).toBe('embedding-fixture');
   expect(row.querySelector('.credential-state--present')?.textContent).toBe('密钥已配置');
   expect(within(row as HTMLElement).getByRole('button', { name: '删除 Embedding' })).toBeTruthy();

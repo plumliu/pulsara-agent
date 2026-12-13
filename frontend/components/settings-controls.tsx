@@ -1,4 +1,4 @@
-import { ChevronRight, CircleHelp, TriangleAlert } from 'lucide-react';
+import { ChevronRight, CircleHelp, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { usePromptHover } from '../lib/prompt-hover';
@@ -52,15 +52,19 @@ export function SettingsHint({ label, children, warning = false }: {
   </>;
 }
 
-export function SettingsDisclosure({ title, status, children, initiallyOpen = false, onCollapse }: {
-  title: string; status: ReactNode; children: ReactNode; initiallyOpen?: boolean; onCollapse?: () => void;
+export function SettingIcon({ icon: Icon }: { icon: LucideIcon }) {
+  return <span className="setting-icon" aria-hidden="true"><Icon size={18} strokeWidth={1.75} /></span>;
+}
+
+export function SettingsDisclosure({ icon, title, status, children, initiallyOpen = false, onCollapse }: {
+  icon: LucideIcon; title: ReactNode; status: ReactNode; children: ReactNode; initiallyOpen?: boolean; onCollapse?: () => void;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
   const id = useId();
   return <div className="settings-disclosure">
     <button type="button" className="setting-row" aria-expanded={open} aria-controls={id}
       onClick={() => { if (open) onCollapse?.(); setOpen(!open); }}>
-      <span className="setting-name">{title}</span>
+      <span className="setting-name"><SettingIcon icon={icon} />{title}</span>
       <span className="setting-value">{status}</span>
       <ChevronRight size={16} aria-hidden="true" />
     </button>
