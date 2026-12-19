@@ -18,10 +18,10 @@
 
 三个子代理把草图做成交互网页。再说一句「加个日落模式」，星环从冷蓝变成暖金。
 
-[![播放 Pulsara 功能演示，左侧是土星草图和工具调用，右侧是可以拖动的土星网页](assets/demo-preview.jpg)](assets/Pulsara-demo.mp4?raw=true)
+https://github.com/user-attachments/assets/9d4eded1-ab7a-4756-bbaa-67c1f77b019a
 
 <p align="center">
-  <sub><a href="assets/Pulsara-demo.mp4">《环行》演示动画</a> · 45 秒 · 1080p60 · 可选中文字幕</sub>
+  <sub>《环行》· 45 秒 · 1080p60 · <a href="assets/Pulsara-demo.mp4?raw=true">下载 MP4（含可选中文字幕）</a></sub>
 </p>
 
 ## 在工作台里试试

@@ -18,10 +18,10 @@
 
 In this animation, three agents turn a pencil sketch into a website where you can spin Saturn. One follow-up request turns the rings from icy blue to sunset gold.
 
-[![Play the Pulsara walkthrough, from a sketch and tool calls on the left to an interactive Saturn website on the right](assets/demo-preview.jpg)](assets/Pulsara-demo.mp4?raw=true)
+https://github.com/user-attachments/assets/9d4eded1-ab7a-4756-bbaa-67c1f77b019a
 
 <p align="center">
-  <sub><a href="assets/Pulsara-demo.mp4">Orbit</a> · 45 s · 1080p60 · Chinese captions</sub>
+  <sub>Orbit · 45 s · 1080p60 · <a href="assets/Pulsara-demo.mp4?raw=true">Download MP4 with Chinese captions</a></sub>
 </p>
 
 ## Try it in the workbench
