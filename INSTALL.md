@@ -2,13 +2,13 @@
 
 [简体中文](INSTALL.zh-CN.md) · [Build from source](DEVELOPMENT.md)
 
-## Download 0.2.0-alpha.3
+## Download 0.2.0-alpha.4
 
 | System | Installer |
 | --- | --- |
-| macOS 15+, Apple Silicon | [Download DMG](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.3/Pulsara-0.2.0-alpha.3-macos-arm64.dmg) |
+| macOS 15+, Apple Silicon | [Download DMG](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.4/Pulsara-0.2.0-alpha.4-macos-arm64.dmg) |
 
-The 0.2.0-alpha.3 release provides a macOS Apple Silicon DMG. For Windows + WSL and Ubuntu source builds, see the [development guide](DEVELOPMENT.md).
+The 0.2.0-alpha.4 release provides a macOS Apple Silicon DMG. For Windows + WSL and Ubuntu source builds, see the [development guide](DEVELOPMENT.md).
 
 ## macOS
 
@@ -48,7 +48,7 @@ On Windows, these data paths belong to the Linux user. The Windows app-data dire
 
 Fully quit Pulsara before updating; closing its window leaves it running in the background. On macOS, replace the app in Applications. On Windows, run the new installer. The installer refuses to continue if tasks or database maintenance have not settled.
 
-**Upgrading from 0.2.0-alpha.2:** The MCP vector cache changes the database baseline. Existing databases initialized by the published alpha.2 build require a full local reset to use alpha.3. Save any data you need to keep before confirming the reset.
+**Back up your data before upgrading from alpha.3 or earlier.** The database schema has changed. Databases created by previous releases require a reset at startup. This permanently deletes local settings, sessions, attachments and quick-start files in the data directory. There is no automatic migration.
 
 The Windows uninstaller offers two choices. Both remove the app and its WSL runtime resources:
 

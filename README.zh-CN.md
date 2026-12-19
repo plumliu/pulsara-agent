@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.3"><strong>下载桌面版</strong></a> ·
+  <a href="https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.4"><strong>下载桌面版</strong></a> ·
   <a href="INSTALL.zh-CN.md">安装说明</a> ·
   <a href="#从草图到会转动的土星">演示</a> ·
   <a href="README.md">English</a>
@@ -26,7 +26,7 @@
 
 ## 在工作台里试试
 
-以下截图来自当前源码构建，使用示例会话。点击可查看原图。
+以下截图使用示例会话。点击可查看原图。
 
 ### 用一张照片做旅行网页
 
@@ -64,15 +64,15 @@
 
 ## 安装和开始使用
 
-[下载 Pulsara 0.2.0-alpha.3 的 macOS 安装包](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.3/Pulsara-0.2.0-alpha.3-macos-arm64.dmg) · macOS 15 或更高版本 · Apple Silicon
+[下载 Pulsara 0.2.0-alpha.4 的 macOS 安装包](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.4/Pulsara-0.2.0-alpha.4-macos-arm64.dmg) · macOS 15 或更高版本 · Apple Silicon
+
+**从 alpha.3 或更早的发布版升级前，请先备份。** 新版需要重置旧版数据库，会永久删除本地配置、会话、附件和数据目录内的快速开始文件。详情见[安装说明](INSTALL.zh-CN.md)。
 
 1. 打开 DMG，把 Pulsara 拖到「应用程序」，推出 DMG 后启动应用。
 2. 进入「设置 → 模型连接 → 添加连接」，选择提供方、模型和 API 协议，按提示完成认证。
 3. 选择「快速开始」并拖入文件，或从目录打开项目。告诉 Pulsara 你想得到什么、哪些文件可以改。
 
-这是桌面预览版。升级前请先备份重要数据并阅读[安装说明](INSTALL.zh-CN.md)。旧数据不会自动迁移，遇到不兼容时可能需要重置本地数据。应用也提供 `pulsara` 命令行入口。
-
-此版本仅提供上述 DMG。要使用当前源码中的音视频功能，或在 Windows + WSL、Ubuntu 上运行，请参阅[开发指南](DEVELOPMENT.zh-CN.md)。
+此桌面预览版仅提供 macOS DMG，内含 `pulsara` 命令行工具。在 Windows + WSL 或 Ubuntu 上运行请参阅[开发指南](DEVELOPMENT.zh-CN.md)。
 
 ## 继续手头的工作
 

@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.3"><strong>Download</strong></a> ·
+  <a href="https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.4"><strong>Download</strong></a> ·
   <a href="INSTALL.md">Install</a> ·
   <a href="#from-sketch-to-saturn">Demo</a> ·
   <a href="README.zh-CN.md">简体中文</a>
@@ -26,7 +26,7 @@ In this animation, three agents turn a pencil sketch into a website where you ca
 
 ## Try it in the workbench
 
-These screenshots use sample conversations in a current source build. Select any image to see it at full size.
+These screenshots use sample conversations. Select any image to see it at full size.
 
 ### Build a website from a photo
 
@@ -64,15 +64,15 @@ For speech in local video and audio files, Pulsara checks embedded text subtitle
 
 ## Install and get started
 
-[Download Pulsara 0.2.0-alpha.3 for macOS](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.3/Pulsara-0.2.0-alpha.3-macos-arm64.dmg) · macOS 15 or later · Apple Silicon
+[Download Pulsara 0.2.0-alpha.4 for macOS](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.4/Pulsara-0.2.0-alpha.4-macos-arm64.dmg) · macOS 15 or later · Apple Silicon
+
+**Back up your data before upgrading from alpha.3 or earlier.** The required database reset permanently deletes local settings, sessions, attachments and quick-start files in the data directory. Read the [installation notes](INSTALL.md) before upgrading.
 
 1. Open the DMG, drag Pulsara into Applications, eject the DMG, then launch the app.
 2. Go to Settings → Model connections → Add connection. Choose a provider, model and API protocol, then follow the authentication prompts.
 3. Drop files into a quick session or open a project folder. Describe what you need and which files the agents may change.
 
-This is a desktop preview. Back up important data and read the [installation notes](INSTALL.md) before upgrading. Earlier data does not migrate automatically, and incompatible data may require a local reset. The app also includes a `pulsara` command-line entry.
-
-This release ships only the macOS DMG. For the audio and video features shown above, or to run on Windows with WSL or Ubuntu, follow the [source build guide](DEVELOPMENT.md).
+This desktop preview ships as a macOS DMG and includes the `pulsara` command-line tool. For Windows with WSL or Ubuntu, follow the [source build guide](DEVELOPMENT.md).
 
 ## Pick up where you left off
 

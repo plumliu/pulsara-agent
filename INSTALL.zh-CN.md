@@ -2,13 +2,13 @@
 
 [English](INSTALL.md) · [从源码构建](DEVELOPMENT.zh-CN.md)
 
-## 下载 0.2.0-alpha.3
+## 下载 0.2.0-alpha.4
 
 | 系统 | 安装包 |
 | --- | --- |
-| macOS 15+，Apple Silicon | [下载 DMG](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.3/Pulsara-0.2.0-alpha.3-macos-arm64.dmg) |
+| macOS 15+，Apple Silicon | [下载 DMG](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.4/Pulsara-0.2.0-alpha.4-macos-arm64.dmg) |
 
-0.2.0-alpha.3 仅提供 macOS Apple Silicon DMG。Windows + WSL 和 Ubuntu 的源码构建方式见[开发指南](DEVELOPMENT.zh-CN.md)。
+0.2.0-alpha.4 仅提供 macOS Apple Silicon DMG。Windows + WSL 和 Ubuntu 的源码构建方式见[开发指南](DEVELOPMENT.zh-CN.md)。
 
 ## macOS
 
@@ -48,7 +48,7 @@ Windows 版的上述数据路径均属于 Linux 用户。Windows 应用数据目
 
 更新前请完全退出 Pulsara；只关闭窗口仍会在后台运行。macOS 替换“应用程序”中的旧应用，Windows 运行新版安装包。升级安装时，任务或数据库维护尚未结束，安装器会拒绝继续。
 
-**从 0.2.0-alpha.2 升级：** MCP 向量缓存改变了数据库基线。已发布的 alpha.2 初始化的数据库需要完整重置后才能使用 alpha.3。确认重置前，请先保存需要保留的数据。
+**从 alpha.3 或更早的发布版升级前，请先备份。** 数据库结构已更改，旧版创建的数据库需要在启动页重置。重置会永久删除本地配置、会话、附件和数据目录内的快速开始文件，旧数据不会自动迁移。
 
 Windows 卸载器只有两个选项，两者都会删除应用和 WSL 运行资源：
 
