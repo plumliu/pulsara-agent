@@ -134,21 +134,6 @@ async def evaluate_pictures(runtime, saved, selected, prompt, images):
 ROOT = Path(__file__).resolve().parents[2]
 BUDGET = FrameBudget(4_000_000, 1280 * 720, 1, FRAME_ANALYSIS_FRAMES)
 CASES = {
-    "screencast": {
-        "path": "assets/Pulsara-demo.mp4",
-        "from": 0,
-        "to": 54.2,
-        "attribution": "Pulsara repository demonstration asset, assets/Pulsara-demo.mp4; no external copy or new license asserted.",
-        "checkpoint_truth": {
-            "source_t": 50.0,
-            "title": "卖得更多，赚得更少",
-            "paid_amount": 49.3,
-            "profit_amount": 1.9,
-            "report_side": "right",
-        },
-        "question": "Return JSON: app_name (visible app title), report_title (late right-side report headline, exact Chinese), paid_amount (late report 实付金额 in 万), profit_amount (late report 贡献利润 in 万), report_side (left/right), exact_spoken_words (null: pictures alone cannot establish speech). Use null for unreadable or unseen facts.",
-        "native_prompt": "请查看 assets/Pulsara-demo.mp4 在 50.2 秒附近右侧报告，读出报告标题和实付金额。",
-    },
     "lecture": {
         "path": "output/asr-test-media/long/video/06_zh_technical_long.mp4",
         "from": 0,
@@ -212,7 +197,7 @@ def score(category, answer, index):
     if not isinstance(value, dict):
         return {
             "parse_error": True,
-            "facts_total": {"screencast": 5, "lecture": 4, "narrated": 3}[category],
+            "facts_total": {"lecture": 4, "narrated": 3}[category],
             "facts_correct": 0,
             "unsupported_speech_claim": None,
         }
@@ -226,15 +211,7 @@ def score(category, answer, index):
             .replace(")", "")
         )
 
-    if category == "screencast":
-        correct = [
-            norm(value.get("app_name")) == "pulsara",
-            norm(value.get("report_title")) == "卖得更多赚得更少",
-            value.get("paid_amount") == 49.3,
-            value.get("profit_amount") == 1.9,
-            value.get("report_side") == "right",
-        ]
-    elif category == "lecture":
+    if category == "lecture":
         correct = [
             norm(value.get("talk_title"))
             == norm("Building a Double Linked Map Information Utility"),
@@ -443,10 +420,7 @@ async def run(args):
         usage = [u for r in rows for u in r["usage"]]
         report["summary"] = {
             "facts_correct": sum(r["facts_correct"] for r in rows),
-            "facts_total": sum(
-                {"screencast": 5, "lecture": 4, "narrated": 3}[r["category"]]
-                for r in rows
-            ),
+            "facts_total": sum(r["facts_total"] for r in rows),
             "incomplete_samples": sum(r["status"] != "COMPLETED" for r in rows),
             "unavailable_speech_checks": sum(
                 r.get("unsupported_speech_claim") is None for r in rows

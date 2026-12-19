@@ -52,6 +52,7 @@ Thumbs.db
 scratch/
 tmp/
 temp/
+.temp/
 
 # Logs and local runtime artifacts
 *.log

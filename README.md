@@ -1,98 +1,87 @@
-<h1 align="center"><img src="frontend/public/assets/pulsara-icon.png" width="36" height="36" align="top" alt=""> Pulsara</h1>
-<p align="center"><strong>Your own team of agents. 🪐</strong></p>
+<h1 align="center">
+  <img src="assets/banner.png" alt="Pulsara" width="100%">
+</h1>
 
 <p align="center">
-  <img src="assets/banner.png" alt="Pulsara — persistent sessions, auditable events, semantic memory" width="100%">
+  <strong>Your own team of agents.</strong><br>
+  Open a project on your desktop, give AI agents different jobs, and review their work right beside the conversation.
 </p>
+
 <p align="center">
-  <a href="https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.3"><img src="https://img.shields.io/github/v/release/plumliu/pulsara-agent?style=for-the-badge&color=b87b2d" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Python-3.12%2B-111827?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12+">
-  <img src="https://img.shields.io/badge/Electron-44-47848F?style=for-the-badge&logo=electron&logoColor=white" alt="Electron 44">
-  <img src="https://img.shields.io/badge/React-19-149ECA?style=for-the-badge&logo=react&logoColor=white" alt="React 19">
-  <img src="https://img.shields.io/badge/PostgreSQL-17-336791?style=for-the-badge&logo=postgresql&logoColor=white" alt="PostgreSQL 17">
-</p>
-<p align="center">
-  <a href="https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.3">Download</a> &nbsp; | &nbsp;
-  <a href="#demo">Watch the demo</a> &nbsp; | &nbsp;
-  <a href="INSTALL.md">Installation</a> &nbsp; | &nbsp;
+  <a href="https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.3"><strong>Download</strong></a> ·
+  <a href="INSTALL.md">Install</a> ·
+  <a href="#from-sketch-to-saturn">Demo</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-## Demo
+## From sketch to Saturn
 
-https://github.com/user-attachments/assets/f78ec29d-f18f-4f9a-b98d-4ce3638ed35f
+In this animation, three agents turn a pencil sketch into a website where you can spin Saturn. One follow-up request turns the rings from icy blue to sunset gold.
 
-<table>
-  <tr>
-    <td width="50%" align="center"><strong>“Compare the errors of three methods across different sample sizes, and give me the Python plotting script.” 📊</strong></td>
-    <td width="50%" align="center"><strong>“Design a knowledge base system, sketch its architecture, and outline each component's responsibilities.” 🏗️</strong></td>
-  </tr>
-  <tr>
-    <td><a href="assets/demo-img/research-chart-with-source.png"><img src="assets/demo-img/research-chart-with-source.png" width="100%" alt="A research chart and its Python source side by side"></a></td>
-    <td><a href="assets/demo-img/architecture-diagram-and-notes.png"><img src="assets/demo-img/architecture-diagram-and-notes.png" width="100%" alt="An architecture diagram beside its component responsibilities"></a></td>
-  </tr>
-  <tr>
-    <td width="50%" align="center"><strong>“Draw a coffee journey infographic from origin to cup, covering growing, processing, roasting, grinding, and brewing.” ☕️</strong></td>
-    <td width="50%" align="center"><strong>“Help me plan a portfolio website, with requirements and a sitemap.” 🗺️</strong></td>
-  </tr>
-  <tr>
-    <td><a href="assets/demo-img/coffee-journey-svg.png"><img src="assets/demo-img/coffee-journey-svg.png" width="100%" alt="An SVG diagram of coffee growing through brewing"></a></td>
-    <td><a href="assets/demo-img/project-plan-and-sitemap.png"><img src="assets/demo-img/project-plan-and-sitemap.png" width="100%" alt="Portfolio website requirements and sitemap"></a></td>
-  </tr>
-</table>
+[![Play the Pulsara walkthrough, from a sketch and tool calls on the left to an interactive Saturn website on the right](assets/demo-preview.jpg)](assets/Pulsara-demo.mp4?raw=true)
 
-## Remember, you have a whole team
+<p align="center">
+  <sub><a href="assets/Pulsara-demo.mp4">Orbit</a> · 45 s · 1080p60 · Chinese captions</sub>
+</p>
 
-Have one agent investigate, another compare approaches, and bring in an independent reviewer. Pulsara lets you match models to tasks, and each subagent has its own context. Open Agents & Cells to inspect an agent's conversation, work, or running code.
+## Try it in the workbench
 
-A solid investigation is worth using again. Continue working with an existing agent, or start a new agent with inherited history. Implementation and review can start with the same findings and reach their own conclusions.
+These screenshots use sample conversations in a current source build. Select any image to see it at full size.
 
-> Track down this bug and compare two fixes. Once we pick one, implement it, ask another agent to review it independently, and run the relevant tests.
+### Build a website from a photo
 
-## Add new requests anytime
+> Use this photo for a travel homepage and include a three-day itinerary.
 
-Expand tool calls, background commands, and subagent progress to see what is happening. If a new idea comes to you, pass it to Pulsara right away.
+Drop the photo into the chat. Expand the steps to see the model’s reasoning summary, the image it opened, and the file it created. Open `Lofoten.html` in the sidebar to try the page or read its source. Ask for a mobile layout in the same thread.
 
-Select part of a reply and annotate it directly. It beats repeatedly explaining which file you meant.
+[![The chat shows a photo attachment, a reasoning summary and two tool calls beside a preview of a Lofoten travel site](assets/demo-img/web-preview.png)](assets/demo-img/web-preview.png)
 
-Skills and MCP prompts share the `/` menu. Select an MCP prompt, fill its parameters, preview the result, and insert it into your draft before sending.
+### Run two tasks in parallel, then bring in a reviewer
 
-Pulsara searches tools on your connected MCP servers by keyword. With an Embedding connection configured, semantic matches are included, so a request can find the right tool without using the tool's exact wording. Tool vectors are cached locally and reused across restarts.
+> Turn my Saturn sketch into an interactive page. Have design and development work in parallel, then ask a third agent to review the result.
 
-New sessions can get a title from your first message. You can enable input suggestions in Settings → General → Conversation to see a follow-up question in the empty composer after an answer finishes. Suggestions stay in memory and clear when you send the next message.
+Open the Code Mode script from the tool call and switch to the workflow graph. Two paths lead to the reviewer. Select a node to read the conversation behind that task. Each subagent has its own context, and you can choose a different model for each job.
 
-## Pulsara keeps up as the work grows
+[![The sidebar has tabs for script source, subagents and a workflow graph. Design and interaction are complete, and independent review is running](assets/demo-img/agent-workflow.png)](assets/demo-img/agent-workflow.png)
 
-Long commands can run in the background while agents move on to other work. Context compaction makes room as the conversation grows, and saved sessions keep a record for your next visit.
+### Check a plot against the code that produced it
 
-Pulsara also takes the cost of long conversations seriously. Stable prompt prefixes let compatible model services reuse input they have already processed. Cache hits can reduce costs and waiting time.
+> Compare integration error across three sampling methods. Give me the chart and the Python script that draws it.
 
-Save preferences, project constraints, and decisions in memory for later tasks to retrieve. You can inspect, edit, or delete them on the memory page. History search for recall is optional and defaults to off in Settings → Memory retrieval.
+The reply shows the formula and the calculation. Switch between `convergence.py` and `convergence.png` in the sidebar to compare the script with the curves. Expand the command in the conversation to see how to reproduce the plot and check the output.
 
-## Review local video and audio in a source build
+[![The root mean square error calculation in Python appears beside a chart comparing Monte Carlo, stratified and Sobol sampling](assets/demo-img/research-chart-with-source.png)](assets/demo-img/research-chart-with-source.png)
 
-Ask the main agent to open a local clip, find a particular screen or action, and leave a note at its timestamp. It can inspect a sparse overview, read clearer frames or replay a short sequence as ordered images. The sidebar plays the original file and shows time-stamped notes.
+### Jump from a note to a video frame
 
-For spoken material, Pulsara reads embedded text subtitles first. In Settings, configure the optional speech transcription endpoint, model ID and API key to transcribe uncached audio. Transcription and connection tests upload audio and may incur charges. Each read can add up to three minutes of new transcription. Previously recognized ranges remain available across sessions.
+> Mark the moments when the script, the workflow graph and sunset mode appear.
 
-## Install it and get to work
+The main agent can scan a video overview and inspect a short sequence of frames in order. Click a note on the sidebar timeline to revisit that part of the original clip. Select “sunset mode” in the reply and ask which frame would make a good cover.
 
-[Download Pulsara 0.2.0-alpha.3](https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.3)
+[![The demo is paused on the sunset scene with three notes on the timeline. The user quotes the reply to ask for a cover frame](assets/demo-img/video-annotations.png)](assets/demo-img/video-annotations.png)
 
-| Operating system | Quick download |
-| --- | --- |
-| macOS 15+ (Apple Silicon) | [Download DMG 🚀](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.3/Pulsara-0.2.0-alpha.3-macos-arm64.dmg) |
+For speech in local video and audio files, Pulsara checks embedded text subtitles first and reuses cached transcripts. To transcribe new material, add a transcription endpoint, model ID and API key in Settings. **Transcription and connection tests upload audio and may incur charges.**
 
-This release provides the macOS Apple Silicon DMG. For Windows + WSL and Ubuntu source builds, see the [development guide](DEVELOPMENT.md).
+## Install and get started
 
-1. Open the DMG, drag Pulsara into Applications, eject the DMG, and open the app.
-2. Add a model connection in Settings. Choose the provider, model, and API protocol, then follow the prompts for authentication or custom settings.
-3. Start a quick session and drop in files, or open a project directory. Give it the job.
+[Download Pulsara 0.2.0-alpha.3 for macOS](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.3/Pulsara-0.2.0-alpha.3-macos-arm64.dmg) · macOS 15 or later · Apple Silicon
 
-This is a desktop preview. Earlier data is not automatically migrated; if it is incompatible, the startup page offers a full local reset. Read the [installation notes](INSTALL.md) before upgrading. The app also includes a `pulsara` command-line entry if you prefer a terminal.
+1. Open the DMG, drag Pulsara into Applications, eject the DMG, then launch the app.
+2. Go to Settings → Model connections → Add connection. Choose a provider, model and API protocol, then follow the authentication prompts.
+3. Drop files into a quick session or open a project folder. Describe what you need and which files the agents may change.
 
-## Get started in 30 seconds and hand off the busywork
+This is a desktop preview. Back up important data and read the [installation notes](INSTALL.md) before upgrading. Earlier data does not migrate automatically, and incompatible data may require a local reset. The app also includes a `pulsara` command-line entry.
 
-Share what you made and how it went in [Issues](https://github.com/plumliu/pulsara-agent/issues). Feature requests and bug reports are welcome, too. To help build Pulsara, see the [development guide](DEVELOPMENT.md) and [pull requests](https://github.com/plumliu/pulsara-agent/pulls).
+This release ships only the macOS DMG. For the audio and video features shown above, or to run on Windows with WSL or Ubuntu, follow the [source build guide](DEVELOPMENT.md).
 
-If Pulsara helps you, give it a star.
+## Pick up where you left off
+
+- **Reuse an investigation.** Continue with an existing subagent or let a new one inherit the conversation to try a second approach. Long commands can run in the background. Reopen a saved session to review its history.
+- **Schedule recurring work.** Pick a session in Scheduled tasks, enter “Summarize this week’s project progress,” and set it to run every Friday. Use Run once to try it immediately.
+- **Manage long conversations.** Context compaction makes room for more work. Pulsara keeps prompt prefixes stable so compatible providers can reuse cached input, which can reduce cost and latency.
+- **Bring your own tools.** Type `/` to choose a Skill or an MCP prompt. Fill in the parameters and preview the prompt before adding it to your draft. MCP tool search supports keywords by default. An Embedding connection adds semantic search with locally cached tool vectors.
+- **Choose what to remember.** Inspect, edit or delete preferences and project decisions on the Memory page. History search is off by default under Settings → Memory retrieval. To see suggested follow-up questions, enable input suggestions under Settings → General → Conversation.
+
+## Contribute
+
+Share your work, report a bug or request a feature in [Issues](https://github.com/plumliu/pulsara-agent/issues). To contribute code, read the [development guide](DEVELOPMENT.md) and browse [open pull requests](https://github.com/plumliu/pulsara-agent/pulls).
