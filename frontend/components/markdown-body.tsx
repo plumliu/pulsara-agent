@@ -16,7 +16,7 @@ import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
 import remarkCjkStrikethrough from 'remark-cjk-friendly-gfm-strikethrough/parseOnly';
 import remarkMath from 'remark-math-extended';
 import { SKIP, visitParents } from 'unist-util-visit-parents';
-import { normalizeMathWithSource, normalizeMarkdownWithSource, rehypeSourceMapping } from '../lib/markdown-source';
+import { normalizeMathWithSource, normalizeMarkdownWithSource, rehypeSourceMapping, type NormalizedMarkdown } from '../lib/markdown-source';
 import { markdownDiagramFormat } from '../lib/markdown-diagram';
 import { MermaidBlock } from './mermaid-block';
 import { DiagramBlock } from './diagram-block';
@@ -86,7 +86,7 @@ function rehypeFileCards() {
   };
 }
 
-function rehypeCopyableMath() {
+function rehypeCopyableMath(normalized: NormalizedMarkdown) {
   return (tree: HastRoot) => {
     visitParents(tree, 'element', (element, ancestors) => {
       const classes = elementClasses(element);
@@ -107,6 +107,9 @@ function rehypeCopyableMath() {
       const index = scopeParent.children.indexOf(scope);
       if (index < 0) return;
 
+      const start = element.position?.start.offset;
+      const original = start === undefined ? undefined : normalized.tableMath?.get(normalized.boundaries[start]);
+      if (original !== undefined) element.children = [{ type: 'text', value: original }];
       const source = toText(element, { whitespace: 'pre' }).trim();
       const wrapper: HastElement = {
         type: 'element',
@@ -397,7 +400,7 @@ const MarkdownContent = memo(function MarkdownContent({ body, onNotify, streamin
       <ReactMarkdown
         urlTransform={(url, key, node) => assistantChat && isCanonicalIdentity(url, 'image') ? url : markdownUrl(url, key, node)}
         remarkPlugins={[remarkGfm, remarkCjkFriendly, remarkCjkStrikethrough, remarkSvgBlocks, [remarkMath, { singleDollarTextMath: true }], remarkVisualizationMarkers]}
-        rehypePlugins={[rehypeSlug, rehypeCopyableMath, ...(assistantChat ? [rehypeFileCards] : []), sourceMapping, [rehypeKatex, { strict: false }]]}
+        rehypePlugins={[rehypeSlug, [rehypeCopyableMath, normalized], ...(assistantChat ? [rehypeFileCards] : []), sourceMapping, [rehypeKatex, { strict: false }]]}
         components={components}
       >
         {normalized.text}
@@ -408,19 +411,20 @@ const MarkdownContent = memo(function MarkdownContent({ body, onNotify, streamin
 });
 
 export const MarkdownInline = memo(function MarkdownInline({ body, onNotify }: MarkdownProps) {
+  const normalized = normalizeMarkdownWithSource(body);
   return (
     <MarkdownCopySurface inline onNotify={onNotify}>
       <ReactMarkdown
         urlTransform={markdownUrl}
         remarkPlugins={[remarkGfm, remarkCjkFriendly, remarkCjkStrikethrough, [remarkMath, { singleDollarTextMath: true }]]}
-        rehypePlugins={[rehypeCopyableMath, [rehypeKatex, { strict: false }]]}
+        rehypePlugins={[[rehypeCopyableMath, normalized], [rehypeKatex, { strict: false }]]}
         allowedElements={['a', 'strong', 'em', 'del', 'code', 'span']}
         unwrapDisallowed
         components={{
           a: ({ children, href }) => <MarkdownLink href={href} onNotify={onNotify}>{children}</MarkdownLink>,
         }}
       >
-        {normalizeMarkdownWithSource(body).text}
+        {normalized.text}
       </ReactMarkdown>
     </MarkdownCopySurface>
   );

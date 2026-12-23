@@ -95,6 +95,56 @@ describe('CJK emphasis and strikethrough', () => {
 });
 
 describe('MarkdownBody math rendering', () => {
+  it('keeps the BM25 document length formula in the third cell with its original source range', () => {
+    const formula = String.raw`\(|d|/\mathrm{avgdl}\)`;
+    const body = [
+      '方面 | TF-IDF | BM25 |',
+      '|---|---|---|',
+      '| 词频处理 | 通常随出现次数线性增长 | 有饱和效应，词频高到一定程度后收益递减 |',
+      '| 文档长度 | 本身通常不显式处理 | 显式惩罚长文档，使用 ' + formula + ' |',
+      String.raw`| 参数 | 基本没有可调参数 | 有 \(k_1\)、\(b\) 可调 |`,
+      '| 理论基础 | 启发式统计权重 | 概率检索模型 |',
+      String.raw`| IDF | \(\log(N/df)\) 等 | 通常使用带平滑的 BM25 IDF |`,
+      '| 常见用途 | 文本向量化、分类、聚类、简单检索 | 倒排索引检索、搜索引擎、强基线',
+    ].join('\n');
+    const { container } = render(<MarkdownBody assistantChat annotationSource body={body} onNotify={noopNotify} />);
+    const cells = container.querySelectorAll('tbody tr:nth-child(2) td');
+    expect(cells).toHaveLength(3);
+    expect(cells[2].textContent).toContain('显式惩罚长文档，使用');
+    const math = cells[2].querySelector('.math-copy-target');
+    expect(math?.querySelector('.katex')).toBeTruthy();
+    expect(math?.getAttribute('data-math-source')).toBe(String.raw`|d|/\mathrm{avgdl}`);
+    const start = body.indexOf(formula);
+    expect(math?.getAttribute('data-source-atom')).toBe(`${start}:${start + formula.length}`);
+    expect(container.querySelectorAll('tbody tr:nth-child(3) .katex')).toHaveLength(2);
+    expect(container.querySelector('tbody tr:last-child td:last-child')?.textContent).toBe('倒排索引检索、搜索引擎、强基线');
+  });
+
+  it('keeps math bars in headers and middle cells separate from GFM dividers during streaming', () => {
+    const body = [
+      '| 值 | $|x|$ | 说明 |',
+      '|---|---|---|',
+      String.raw`| [文件](./我的 文件.md) | $P(A|B)$ 与 \(\|x\| + |y|\) | 保留\|竖线 |`,
+      '| 价格 | $10 | $20 |',
+      '| 代码 | `$x$` | 原样 |',
+    ].join('\n');
+    const { container } = render(<MarkdownBody streaming annotationSource body={body} onNotify={noopNotify} />);
+    expect([...container.querySelectorAll('table .katex annotation')].map(node => node.textContent))
+      .toEqual(['|x|', 'P(A|B)', String.raw`\|x\| + |y|`]);
+    const rows = container.querySelectorAll('tbody tr');
+    expect(rows[0].lastElementChild?.textContent).toBe('保留|竖线');
+    expect([...rows[1].children].map(cell => cell.textContent)).toEqual(['价格', '$10', '$20']);
+    expect(rows[2].querySelector('code')?.textContent).toBe('$x$');
+  });
+
+  it('leaves table examples inside code fences and math outside tables intact', () => {
+    const example = '| a | b |\n|---|---|\n| 1 | $|d|$ |';
+    const body = ['```md', example, '```', '', '正文 $|d|$'].join('\n');
+    const { container } = render(<MarkdownBody body={body} onNotify={noopNotify} />);
+    expect([...container.querySelectorAll('.code-card__line-content')].map(node => node.textContent).join('\n')).toBe(example);
+    expect(container.querySelector('p .katex annotation')?.textContent).toBe('|d|');
+  });
+
   it('applies new source and notification props even when the body is unchanged', async () => {
     const first = vi.fn(), latest = vi.fn(), writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(window, 'pulsaraDesktop', {value:{writeClipboardText:writeText}, configurable:true});

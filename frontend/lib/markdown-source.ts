@@ -1,5 +1,6 @@
 import { parse, preprocess, postprocess } from 'micromark';
 import { gfm } from 'micromark-extension-gfm';
+import type {} from 'micromark-extension-gfm-table';
 import { cjkFriendlyExtension } from 'micromark-extension-cjk-friendly';
 import { gfmStrikethroughCjkFriendly } from 'micromark-extension-cjk-friendly-gfm-strikethrough';
 import { math } from 'micromark-extension-math-extended';
@@ -9,18 +10,68 @@ import { toText } from 'hast-util-to-text';
 import { markdownDiagramFormat } from './markdown-diagram';
 import { classifyFileLink } from './file-preview';
 
-export interface NormalizedMarkdown { text: string; boundaries: number[] }
+export interface NormalizedMarkdown {
+  text: string;
+  boundaries: number[];
+  tableMath?: Map<number, string>;
+}
+
+function markdownParser() {
+  return parse({ extensions: [gfm(), cjkFriendlyExtension(), gfmStrikethroughCjkFriendly(), math({ singleDollarTextMath: true })] });
+}
 
 function markdownEvents(text: string) {
-  return postprocess(parse({ extensions: [gfm(), cjkFriendlyExtension(), gfmStrikethroughCjkFriendly(), math({ singleDollarTextMath: true })] })
-    .document().write(preprocess()(text, undefined, true)));
+  return postprocess(markdownParser().document().write(preprocess()(text, undefined, true)));
+}
+
+// GFM splits rows before inline math runs. Probe with same-width substitutions
+// so micromark can identify tables (including headers) without shifting offsets.
+// Only keep substitutions inside confirmed table math. A Markdown escape would
+// change TeX's single bar into a double bar, so retain the exact TeX for KaTeX.
+function protectTableMath(normalized: NormalizedMarkdown): NormalizedMarkdown {
+  const { text, boundaries } = normalized;
+  if (!text.includes('|') || !text.includes('-') || !/\\\(|\$/u.test(text)) return normalized;
+  const parser = markdownParser();
+  const probe = text.replace(/[^\r\n]+/gu, line => {
+    if (!line.includes('|') || !/\\\(|\$/u.test(line)) return line;
+    const events = parser.text().write(preprocess()(line, undefined, true));
+    let result = '', cursor = 0;
+    for (const [phase, token] of events) {
+      if (phase !== 'enter' || token.type !== 'mathText') continue;
+      const start = token.start.offset, end = token.end.offset;
+      const formula = line.slice(start, end);
+      // Two adjacent prices ($10 | $20) are separate cells.
+      if (/^\$\d/u.test(formula) && /\d/u.test(line[end] ?? '')) continue;
+      result += line.slice(cursor, start) + formula.replaceAll('|', 'x');
+      cursor = end;
+    }
+    return result + line.slice(cursor);
+  });
+  if (probe === text) return normalized;
+
+  const tableMath = new Map<number, string>();
+  let inTable = false, mathStart = 0;
+  let result = '', cursor = 0;
+  for (const [phase, token] of markdownEvents(probe)) {
+    if (token.type === 'table') inTable = phase === 'enter';
+    if (!inTable || phase !== 'enter') continue;
+    if (token.type === 'mathText') mathStart = token.start.offset;
+    if (token.type !== 'mathTextData') continue;
+    const start = token.start.offset, end = token.end.offset;
+    const original = text.slice(start, end);
+    if (original === probe.slice(start, end)) continue;
+    tableMath.set(boundaries[mathStart], original);
+    result += text.slice(cursor, start) + probe.slice(start, end);
+    cursor = end;
+  }
+  return { text: result + text.slice(cursor), boundaries, tableMath };
 }
 
 /** CommonMark has no bare-destination space option. Probe encoded candidates
  * with the same parser, then retain only spaces it accepts inside local links.
  * Stored Markdown stays untouched; boundaries still refer to its original text. */
 export function normalizeMarkdownWithSource(source: string): NormalizedMarkdown {
-  const normalized = normalizeMathWithSource(source);
+  const normalized = protectTableMath(normalizeMathWithSource(source));
   const text = normalized.text;
   if (!/\]\([^\n]* /u.test(text)) return normalized;
   const protectedTypes = new Set(['codeText', 'codeFenced', 'codeIndented', 'mathText', 'mathFlow', 'htmlText', 'htmlFlow', 'link', 'image', 'definition']);
@@ -59,7 +110,7 @@ export function normalizeMarkdownWithSource(source: string): NormalizedMarkdown 
     if (spaces.has(i)) boundaries.push(normalized.boundaries[i], normalized.boundaries[i]);
     boundaries.push(normalized.boundaries[i + 1]);
   }
-  return { text: result, boundaries };
+  return { ...normalized, text: result, boundaries };
 }
 
 /** Same presentation normalization, with explicit provenance for inserted lines. */
