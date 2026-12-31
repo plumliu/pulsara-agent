@@ -259,23 +259,38 @@ extension WindowStore {
       try await Task.sleep(for: .seconds(NSAnimationContext.current.duration))
     }
     try check()
-    try checkAccessibilityOwner(target)
-    let current = try list(target, observationId: observationId)
+    return try effect.showResult(window: target.identity["window"] as? JSON) {
+      try checkAccessibilityOwner(target)
+      return try list(target, observationId: observationId)
+    }
+  }
+}
+
+extension WindowEffect {
+  func showResult(window: JSON?, read: () throws -> WindowList) throws -> JSON {
+    let current: WindowList
+    do {
+      current = try read()
+    } catch let error as NativeError
+      where dispatch == "sent" && ["incomplete", "unavailable", "native_error"].contains(error.code)
+    {
+      return ["restored": NSNull(), "warnings": [error.message]]
+    }
     let relevant = current.rows.filter { row in
-      guard let ref = target.identity["window"] as? JSON else { return true }
+      guard let ref = window else { return true }
       return (ref as NSDictionary).isEqual(to: row["ref"] as? JSON ?? [:])
     }
-    if target.window != nil && relevant.isEmpty {
+    if window != nil && relevant.isEmpty && current.issues.isEmpty {
       throw NativeError("stale_target", "The original window was closed. List its application windows again.")
     }
     let visible = relevant.filter { $0["visible"] as? Bool == true }
     var result: JSON = ["restored": NSNull()]
-    if effect.dispatch == "none" || (!visible.isEmpty && effect.dispatch == "sent") {
-      result["restored"] = effect.dispatch == "sent"
+    if !visible.isEmpty {
+      result["restored"] = dispatch == "sent"
     } else if current.issues.isEmpty && relevant.allSatisfy({ $0["visible"] as? Bool == false }) {
       result["restored"] = false
     }
-    if visible.count == 1, effect.dispatch == "sent" { result["window"] = visible[0] }
+    if visible.count == 1, dispatch == "sent" { result["window"] = visible[0] }
     if !current.issues.isEmpty { result["warnings"] = current.issues }
     return result
   }

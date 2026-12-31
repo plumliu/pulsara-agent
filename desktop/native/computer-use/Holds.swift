@@ -104,11 +104,6 @@ extension Driver {
         "Release could not be confirmed. Check the device before continuing. \(reason)"
       ).withEffect(effect)
     }
-    if input != nil && released.isEmpty {
-      throw NativeError(
-        "input_conflict", "No matching input is held by this owner. Check status()."
-      ).withEffect(effect)
-    }
     return ["effect": effect]
   }
 }

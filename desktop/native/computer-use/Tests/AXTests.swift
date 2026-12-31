@@ -57,6 +57,16 @@ import Foundation
     return row
   }
   let basic = project(field, fields, details: false)
+  var focus: JSON = ["nodes": [basic, basic], "focusedIndex": 2, "focusedWindow": ["index": 1]]
+  clearObservationFocus(&focus)
+  precondition(focus["focusedIndex"] is NSNull && focus["focusedWindow"] is NSNull)
+  let retained = focus["nodes"] as! [JSON]
+  precondition(retained.count == 2)
+  for row in retained {
+    let state = row["state"] as! JSON
+    precondition(state["focused"] == nil && state["enabled"] as? Bool == true)
+    precondition(row["value"] as? String == exact)
+  }
   precondition(basic["index"] as? Int == 2 && basic["parent"] as? Int == 1)
   precondition(basic["name"] as? String == "Title" && basic["value"] as? String == exact)
   precondition(basic["placeholder"] as? String == "Enter")

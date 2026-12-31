@@ -241,8 +241,7 @@ export class ComputerController {
   }
 
   private async cleanup(owner: Owner | undefined, request: ComputerRequest): Promise<Reply> {
-    if (!owner?.used) return request.method === 'up' ? conflict()
-      : {ok:true, held:[], effect:controlEffect('none', {released:[]})};
+    if (!owner?.used) return {ok:true, held:[], effect:controlEffect('none', {released:[]})};
     if (this.lost) return failure('disconnected', '原生连接中断，无法确认输入是否已释放，请手动检查。',
       {effect:controlEffect('unknown'), held:owner.held});
     // Never admission-gate release on a selected window or the cancelled operation's signal.

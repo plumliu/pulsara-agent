@@ -137,7 +137,7 @@ struct AXNode {
           try individual(name)
           continue
         case .invalidUIElement, .apiDisabled: try individual(name)
-        default: failed.append("\(name) (\(error.rawValue))")
+        default: failed.append(name)
         }
         continue
       }
@@ -238,6 +238,10 @@ struct AXNode {
       {
         row["name"] = label
       }
+      // A failed higher-priority attribute can change the accessible name.
+      if failed.contains(kAXTitleAttribute)
+        || (failed.contains(kAXDescriptionAttribute) && (values[kAXTitleAttribute] as? String ?? "").isEmpty)
+      { row["name"] = NSNull() }
       row["value"] = scalar
       state["selected"] = flag(kAXSelectedAttribute)
       state["expanded"] = flag(kAXExpandedAttribute) ?? flag(kAXDisclosingAttribute)

@@ -58,7 +58,7 @@ struct NativeTarget {
 struct AXSample {
   let nodes: [JSON]
   let elements: [Int: AXUIElement]
-  let complete: Bool
+  let traversalComplete: Bool
   let notes: [String]
   let focusedIndex: Int?
 }

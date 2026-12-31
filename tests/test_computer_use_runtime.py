@@ -572,7 +572,7 @@ def test_missing_capture_allows_tree_recovery_without_guessing_a_pixel_or_switch
                 kwargs["method"] == "observe"
                 and kwargs["data"]["options"]["screenshot"]
             ):
-                reply.update(requiredGrant="capture", complete=False)
+                reply.update(requiredGrant="capture")
                 if not kwargs["data"]["options"]["tree"]:
                     reply.update(
                         ok=False,
@@ -609,7 +609,7 @@ def test_missing_capture_allows_tree_recovery_without_guessing_a_pixel_or_switch
         )
         for method, args in (
             ("observe", [{"tree": False, "screenshot": True}]),
-            ("select", [{"windowId": b}, {"screenshot": True}]),
+            ("select", [{"windowId": b}, {"tree": False, "screenshot": True}]),
         ):
             failed = await desk.call(cell, method, *args, expected="APPLICATION_ERROR")
             assert failed.public_fields["meta"]["requiredGrant"] == "capture"
@@ -618,6 +618,30 @@ def test_missing_capture_allows_tree_recovery_without_guessing_a_pixel_or_switch
         assert (
             desk.count["click"] == 1 and desk.runtime.selection.target["windowId"] == a
         )
+        selected = await desk.call(
+            cell, "select", {"windowId": b}, {"screenshot": True}
+        )
+        meta = selected.public_fields["meta"]
+        assert meta["requiredGrant"] == "capture" and not meta["complete"]
+        assert selected.public_fields["target"]["windowId"] == b
+        assert cell.tree and not cell.image and not cell.failed_select
+        # A missing image cannot disqualify a complete text baseline.
+        desk.value = "edited"
+        change = await desk.call(
+            cell,
+            "waitFor",
+            {
+                "changed": {"name": "Title", "within": {"name": "Form"}},
+                "field": "value",
+                "since": meta["observationId"],
+            },
+            {"timeoutMs": 0},
+        )
+        assert change.public_fields["meta"]["satisfied"]
+        await desk.call(cell, "click", [0, 0], expected="APPLICATION_ERROR")
+        await desk.call(cell, "click", 4)
+        assert desk.calls[-1][1]["target"] == selected.public_fields["target"]
+        assert desk.count["click"] == 2
 
     asyncio.run(run())
 
@@ -723,6 +747,178 @@ def test_diff_uses_only_the_provider_visible_baseline_and_refreshes_refs_separat
             and not partial.public_fields["meta"]["complete"]
         )
         assert desk.count["invoke"] == 1
+
+    asyncio.run(run())
+
+
+def test_locators_depend_on_traversal_and_the_fields_that_can_change_the_match():
+    async def run():
+        desk = Desktop()
+        cell = desk.cell()
+        a, _ = await desk.discover(cell)
+        request = desk.request
+        extra = {"role": "textField", "name": None}
+
+        async def partial(**kwargs):
+            reply = await request(**kwargs)
+            if kwargs["method"] == "observe":
+                reply["nodes"][-1].update(extra)
+                reply["nodes"][3].update(actions=["AXPress"], actionsPartial=True)
+                reply["issues"] = ["Missing field on the last node"]
+            return reply
+
+        desk.request = partial
+        selection = await desk.call(cell, "select", {"windowId": a})
+        assert not selection.public_fields["meta"]["complete"]
+        locator = {"role": "button", "name": "Apply"}
+        found = await desk.call(cell, "find", locator, {"unique": True})
+        assert found.public_fields["meta"]["complete"]
+        await desk.call(cell, "invoke", locator)
+        assert desk.count["invoke"] == 1
+        known = await desk.call(cell, "find", {**locator, "action": "AXPress"})
+        assert known.public_fields["meta"]["complete"]
+        assert len(known.content[0].value["matches"]) == 1
+        unknown = await desk.call(cell, "find", {**locator, "action": "AXPick"})
+        assert not unknown.public_fields["meta"]["complete"]
+        extra["role"] = "button"
+        await desk.call(cell, "invoke", locator, expected="APPLICATION_ERROR")
+        extra["role"] = "textField"
+        desk.complete = False
+        await desk.call(cell, "invoke", locator, expected="APPLICATION_ERROR")
+        assert desk.count["invoke"] == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["native_error", "stale_target"])
+def test_window_enumeration_keeps_other_instances_without_inferring_uniqueness(failure):
+    async def run():
+        desk = Desktop()
+        cell = desk.cell()
+        request = desk.request
+
+        async def two_instances(**kwargs):
+            reply = await request(**kwargs)
+            if kwargs["method"] == "apps":
+                reply["apps"][0]["instances"].insert(
+                    0 if failure == "native_error" else 1, {**desk.instance, "pid": 202}
+                )
+            if kwargs["method"] == "windows":
+                if kwargs["data"]["instance"]["pid"] == 202:
+                    return {"ok": False, "error": {"code": failure, "message": "Busy"}}
+                reply["windows"] = reply["windows"][:1]
+            return reply
+
+        desk.request = two_instances
+        result = await desk.call(cell, "windows", "Editor")
+        rows = [part.value for part in result.content if part.type == "object"]
+        assert len(rows) == 1 and not result.public_fields["meta"]["complete"]
+        for test, expected in (("present", True), ("absent", False), ("unique", False)):
+            title = "Other" if test == "absent" else "Draft"
+            condition = {"window": {"app": "Editor", "title": title}, "is": test}
+            wait = await desk.call(cell, "waitFor", condition, {"timeoutMs": 0})
+            meta = wait.public_fields["meta"]
+            assert not meta["complete"] and meta["satisfied"] is expected
+            if not expected:
+                assert meta["reason"] == "incomplete"
+        await desk.call(cell, "select", "Editor", expected="APPLICATION_ERROR")
+        await desk.call(cell, "select", dict(rows[0]["target"]))
+        assert cell.selection.target == rows[0]["target"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("gap", ["ancestor", "partial", "native_error"])
+def test_wait_uses_the_next_read_after_a_transient_gap(gap):
+    async def run():
+        desk = Desktop()
+        cell = desk.cell()
+        a, _ = await desk.discover(cell)
+        await desk.call(cell, "select", {"windowId": a})
+        baseline = cell.current.observation_id
+        request = desk.request
+        samples = []
+
+        async def delayed(**kwargs):
+            reply = await request(**kwargs)
+            if kwargs["method"] == "observe":
+                samples.append(kwargs["data"]["observationId"])
+                if len(samples) == 1:
+                    if gap == "ancestor":
+                        reply["nodes"][1]["name"] = "Preparing"
+                    elif gap == "partial":
+                        reply["complete"] = False
+                    else:
+                        return {"ok": False, "error": {"code": gap, "message": "Busy"}}
+                else:
+                    reply["nodes"][2]["value"] = "updated"
+            return reply
+
+        desk.request = delayed
+        locator = {"name": "Title", "within": {"name": "Form"}}
+        condition = (
+            {"element": locator}
+            if gap == "ancestor"
+            else {
+                "changed": locator,
+                "field": "value",
+                "since": baseline,
+            }
+        )
+        result = await desk.call(cell, "waitFor", condition, {"timeoutMs": 2000})
+        meta = result.public_fields["meta"]
+        assert meta["satisfied"] and meta["complete"] and len(samples) == 2
+        assert (
+            meta["observationId"] == samples[1]
+            and cell.current.observation_id == baseline
+        )
+        assert (
+            samples[0] not in cell.samples
+            and samples[0] not in desk.runtime._native_samples
+        )
+        assert not desk.count["invoke"] and not desk.count["click"]
+
+    asyncio.run(run())
+
+
+def test_wait_timeout_distinguishes_unreadable_sample_from_revoked_permission():
+    async def run():
+        desk = Desktop()
+        cell = desk.cell()
+        a, _ = await desk.discover(cell)
+        await desk.call(cell, "select", {"windowId": a})
+        request = desk.request
+        denied = False
+
+        async def unavailable(**kwargs):
+            result = await request(**kwargs)
+            if kwargs["method"] != "observe":
+                return result
+            if denied:
+                return {
+                    "ok": False,
+                    "error": {"code": "permission_required", "message": "Denied"},
+                    "requiredGrant": "accessibility",
+                }
+            return {"ok": False, "error": {"code": "incomplete", "message": "Busy"}}
+
+        desk.request = unavailable
+        condition = {"element": {"role": "button"}, "is": "absent"}
+        timed_out = await desk.call(cell, "waitFor", condition, {"timeoutMs": 0})
+        meta = timed_out.public_fields["meta"]
+        assert not meta["satisfied"] and not meta["complete"]
+        assert meta["reason"] == "incomplete" and "observationId" not in meta
+        assert set(cell.samples) == {cell.current.observation_id}
+        denied = True
+        refused = await desk.call(
+            cell,
+            "waitFor",
+            condition,
+            {"timeoutMs": 2000},
+            expected="APPLICATION_ERROR",
+        )
+        assert refused.public_fields["meta"]["requiredGrant"] == "accessibility"
+        assert desk.count["observe"] == 3
 
     asyncio.run(run())
 

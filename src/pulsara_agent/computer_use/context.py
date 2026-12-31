@@ -21,6 +21,8 @@ class Snapshot:
     nodes: list[dict] | None
     complete: bool
     options: dict
+    traversal_complete: bool = False
+    partial_actions: frozenset[int] = frozenset()
     previous: dict[int, int] = field(default_factory=dict)
     frame: dict | None = None
     image: LLMImagePart | None = None
@@ -34,6 +36,7 @@ class Snapshot:
             self.nodes,
             self.options,
             self.previous,
+            tuple(self.partial_actions),
             self.frame,
         )
         encoded = json.dumps(

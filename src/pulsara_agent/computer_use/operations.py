@@ -62,21 +62,6 @@ def _action(method: str, reply: dict, target: dict | None = None) -> Answer:
                 )
             else:
                 messages.append("已派发，无法读回控件值。请先核对结果。")
-        elif (
-            method
-            in {
-                "click",
-                "drag",
-                "scroll",
-                "invoke",
-                "perform",
-                "setValue",
-                "typeText",
-                "pressKey",
-            }
-            and not messages
-        ):
-            messages.append("已派发，应用效果未核实。")
     return Answer({"effect": effect}, list(map(text, messages)), target)
 
 

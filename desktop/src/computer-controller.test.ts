@@ -111,6 +111,10 @@ test('first use is direct and a new user turn restores control after handoff', a
   const h = harness();
   assert.equal((await h.call('status')).control,'agent');
   assert.equal((await h.call('releaseAll')).ok,true);
+  const empty = await h.call('up',{input:{key:'shift'}});
+  assert.equal(empty.ok,true);
+  assert.equal((empty.effect as Reply).dispatch,'none');
+  assert.deepEqual((empty.effect as Reply).released,[]);
   assert.deepEqual(h.calls.map(c => c.method), ['status']);
   assert.equal((await h.call('apps')).ok,true);
   assert.equal((await h.call('handoff',{reason:'密码请手动输入'})).ok,true);

@@ -96,8 +96,8 @@ return await computer.launch({appId:apps[0].appId})
   in `content`. If uncertain, [wait for
   the window](search.md) before selecting it. Avoid launching twice.
 - `show` asks to restore the selected window or reopen a window in the selected app.
-  Check `meta.restored` and `meta.effect`. In app scope, explicitly select a returned
-  window’s `target`. Rediscover a closed window.
+  If `meta.restored` is null, check `windows()` before repeating. In app scope,
+  explicitly select a returned window’s `target`.
 - `activate` requests foreground placement of the current app or exact window.
   Check `meta.effect.foregroundChanged` and actual focus. A null change is unknown.
   All three actions can change focus.

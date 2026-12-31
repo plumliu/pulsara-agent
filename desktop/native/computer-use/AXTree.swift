@@ -24,7 +24,10 @@ private struct AXVisit {
 private struct AXReadResult {
   var nodes = [JSON]()
   var elements = [Int: AXUIElement]()
+  // Only gaps in traversal can hide entire candidates. Missing attributes
+  // remain unknown on the affected node, for the locator to evaluate.
   var notes = [String]()
+  var fieldIssues = [String]()
   var bytes = 0
 
   mutating func append(_ row: JSON, element: AXUIElement) throws {
@@ -37,7 +40,7 @@ private struct AXReadResult {
   func sample() -> AXSample {
     let focused = nodes.filter { ($0["state"] as? JSON)?["focused"] as? Bool == true }
     return AXSample(
-      nodes: nodes, elements: elements, complete: notes.isEmpty, notes: notes,
+      nodes: nodes, elements: elements, traversalComplete: notes.isEmpty, notes: notes + fieldIssues,
       focusedIndex: focused.count == 1 ? focused[0]["index"] as? Int : nil)
   }
 }
@@ -221,7 +224,13 @@ extension Driver {
     let parentRole = visit.parent.flatMap { result.nodes[$0 - 1]["role"] as? String }
     let text = node.kind.hasText && !node.kind.secure
     if !node.failed.isEmpty {
-      result.notes.append("[\(index)] Could not read \(node.failed.joined(separator: ", ")).")
+      let issue = "[\(index)] Could not read \(node.failed.joined(separator: ", "))."
+      let counts = [kAXRowCountAttribute, kAXARIARowCountAttribute, kAXARIASetSizeAttribute]
+      if node.failed.contains(where: counts.contains) {
+        result.notes.append(issue)
+      } else {
+        result.fieldIssues.append(issue)
+      }
     }
     var row = node.project(
       index: index, parent: visit.parent, parentRole: parentRole,
@@ -233,9 +242,12 @@ extension Driver {
       do {
         let actions = try actionList(element)
         row["actions"] = actions.names
-        if let issue = actions.issue { result.notes.append("[\(index)] \(issue)") }
+        if let issue = actions.issue {
+          row["actionsPartial"] = true
+          result.fieldIssues.append("[\(index)] \(issue)")
+        }
       } catch let error as NativeError where error.isPartialAXRead {
-        result.notes.append("[\(index)] AX actions unavailable. \(error.message)")
+        result.fieldIssues.append("[\(index)] AX actions unavailable. \(error.message)")
       }
     }
     try result.append(row, element: element)
@@ -257,7 +269,7 @@ extension Driver {
       }
     }
     var result = AXReadResult()
-    let focus = axAsElement(try axAttribute(target.appAX, kAXFocusedUIElementAttribute))
+    let focus = axAsElement(try? axAttribute(target.appAX, kAXFocusedUIElementAttribute))
     var seen = Set<AXUIElement>()
     var pending = [
       AXVisit(
@@ -339,7 +351,7 @@ extension Driver {
         let visit = AXVisit(
           element: hit, depth: 0, parent: nil, ordinal: 1, siblings: 1,
           window: windowFrame(window, in: target), visible: true)
-        let focus = axAsElement(try axAttribute(target.appAX, kAXFocusedUIElementAttribute))
+        let focus = axAsElement(try? axAttribute(target.appAX, kAXFocusedUIElementAttribute))
         try observeNode(
           visit, node: node, frame: visit.window, focus: focus, details: false,
           target: target, result: &result)

@@ -32,9 +32,9 @@ declare namespace PulsaraComputer {
 - `root` restricts the tree first. `within` selects strict descendants of a single
   ancestor inside that scope by index, Ref or match without another `within`.
   Depth, node count, menus and details use [observation defaults](start.md).
-  `unique` defaults to false. `find` returns all proven matches. An incomplete
-  result cannot establish absence or uniqueness. With `unique:true`, ambiguity,
-  incomplete evidence or no match throws. Narrow the scope and inspect candidates.
+  `find` returns proven matches. Its `meta.complete` concerns this query, so
+  unrelated missing fields are fine. With `unique:true`, ambiguous, incomplete
+  or empty results throw. Narrow the scope and inspect candidates.
 - `elementAt` takes a point on a live window and returns the deepest hit in
   `content[0].value.match` without moving the pointer. Only `null` with
   `meta.complete:true` establishes no hit. Use `{observationId,index}` for a
@@ -54,7 +54,8 @@ return (await computer.observe({root:{role:"group", name:"Export options"}, scre
   conditions default to `is:"present"`. `absent` requires complete zero matches and
   `unique` complete one. Window filters take `title` and/or `modal`, default to the
   current instance and accept `app` even before selection. `{foreground:windowId}`
-  only checks the foreground. Waiting leaves the current selection unchanged.
+  only checks the foreground. Temporary read gaps and missing ancestors can
+  resolve during the wait. Waiting leaves the current selection unchanged.
 - Prefer a known final state, e.g. `{element:{role:"text",value:"Complete"}}`.
   `changed` also matches progress. Locate the same unique control by stable attributes.
   Keep the baseline `find` and wait in one Cell. A sample ID alone cannot restore it.

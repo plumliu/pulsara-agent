@@ -76,7 +76,10 @@ import AppKit
     _ = try await driver.run(command("forget", ["observationIds": [id]], session: other))
     precondition(driver.session.samples[id] == nil)
     let foreign = try await driver.run(command("up", ["input": ["key": "shift"]], session: other))
-    precondition(foreign["ok"] as? Bool == false && order.isEmpty)
+    precondition(foreign["ok"] as? Bool == true && order.isEmpty)
+    let untouched = foreign["effect"] as! JSON
+    precondition(untouched["dispatch"] as? String == "none" && (untouched["released"] as! [JSON]).isEmpty)
+    precondition(driver.held.count == 1 && driver.held.first?.owner == first)
     precondition((foreign["held"] as? [JSON])?.isEmpty == true)
     let waiting = try command("actionSchema", ["name": "AXPress"], session: other)
     let cancelled = Task { @MainActor in await driver.run(waiting) }
@@ -100,6 +103,9 @@ import AppKit
     let cleaned = try await driver.run(
       command("releaseAll", ["onlyCell": true], session: first, cell: b))
     precondition(cleaned["ok"] as? Bool == true && order == ["B", "A"])
+    let repeated = try await driver.run(command("up", ["input": ["key": "A"]], session: first))
+    precondition(repeated["ok"] as? Bool == true && order == ["B", "A"])
+    precondition((repeated["effect"] as? JSON)?["dispatch"] as? String == "none")
     precondition(driver.held.count == 1 && driver.heldFlags == .maskShift)
     let mixed = try await driver.run(
       command("up", ["input": ["key": "shift", "button": "left"]], session: first))

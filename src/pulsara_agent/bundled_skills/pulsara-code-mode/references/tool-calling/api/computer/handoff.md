@@ -40,9 +40,9 @@ declare namespace PulsaraComputer {
   macOS and `ctrl` on Windows/Linux. `alt` is Option on macOS. Avoid duplicate
   modifiers after mapping. Check `status({keys:true})` for platform spellings.
   Use `typeText` for characters when keyboard layout matters.
-- `up` accepts only the original key or button. It releases on the original route
-  even when the target has gone. `releaseAll()` releases this ROOT's inputs in
-  reverse order and is safe when none remain. Inspect `meta.effect.released`
+- `up` releases a key or button on its original route. `releaseAll()` releases
+  this ROOT's inputs in reverse order. Both are safe when no matching hold
+  remains. Inspect `meta.effect.released`
   and `meta.held` for remaining or uncertain inputs.
 
 Explicit holds can survive successful Cells and turns. Avoid switching targets or

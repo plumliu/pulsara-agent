@@ -3,6 +3,20 @@ import ApplicationServices
 
 typealias Frame = (width: Int, height: Int, region: CGRect)
 
+// Focus can change inside a window without invalidating its geometry or
+// element identities. Never leave a stale focus predicate in the node list.
+func clearObservationFocus(_ fields: inout JSON) {
+  fields["focusedWindow"] = NSNull()
+  fields["focusedIndex"] = NSNull()
+  if var nodes = fields.removeValue(forKey: "nodes") as? [JSON] {
+    for i in nodes.indices {
+      guard var state = nodes[i]["state"] as? JSON, state.removeValue(forKey: "focused") != nil else { continue }
+      nodes[i]["state"] = state
+    }
+    fields["nodes"] = nodes
+  }
+}
+
 struct Snapshot {
   let target: NativeTarget
   let tree: AXSample?
@@ -102,10 +116,14 @@ extension Driver {
     var observed: AXSample?
     var frame: Frame?
     if readTree {
-      do {
-        if target.window == nil {
+      if target.window == nil {
+        do {
           fields["windows"] = try windows.list(target, observationId: id).rows
+        } catch let error as NativeError where error.code == "incomplete" || error.code == "native_error" {
+          issues.append(error.message)
         }
+      }
+      do {
         let result = try tree(target, root: root, options: options)
         let previous = (data["previousObservationId"] as? String).flatMap { session.samples[$0] }
         fields["nodes"] = mappedRows(result, previous: previous, target: target)
@@ -114,14 +132,15 @@ extension Driver {
         issues.append(contentsOf: result.notes)
       } catch let error as NativeError
         where ["incomplete", "unavailable", "unsupported", "native_error"].contains(error.code)
+          || (capture != nil && error.code == "resource_exhausted")
       {
         issues.append(error.message)
       }
     }
     if let capture {
       try check()
-      let crop = try root.map(axBounds)
       do {
+        let crop = try root.map(axBounds)
         let result = try await windows.capture(target, options: capture, root: crop, check: check)
         guard let image = result["frame"] as? JSON, let width = image["width"] as? Int,
           let height = image["height"] as? Int, let region = image["region"] as? JSON,
@@ -135,7 +154,7 @@ extension Driver {
         fields["frame"] = image
       } catch let error as NativeError
         where observed != nil
-        && ["incomplete", "unavailable", "unsupported", "permission_required", "native_error"]
+        && ["incomplete", "unavailable", "unsupported", "permission_required", "native_error", "resource_exhausted"]
           .contains(error.code)
       {
         issues.append(error.message)
@@ -145,17 +164,17 @@ extension Driver {
     try check()
     try windows.check(target)
     if let root { try checkElement(root, in: target) }
-    guard originalFocus == (try? WindowFocus(target)) else {
-      throw NativeError(
-        "interference", "Focus changed during observation. Check the target and observe again.",
-        meta: ["interference": ["focus"]])
-    }
-    fields["focusedWindow"] =
-      originalFocus?.window.flatMap {
+    if let originalFocus, originalFocus == (try? WindowFocus(target)) {
+      fields["focusedWindow"] = originalFocus.window.flatMap {
         windows.windowIdentity($0, in: target)
       } as Any? ?? NSNull()
-    fields["complete"] =
-      (!readTree || observed?.complete == true) && (capture == nil || frame != nil)
+    } else {
+      clearObservationFocus(&fields)
+      issues.append("Focus changed or could not be verified during observation.")
+    }
+    // The host combines traversal, field issues and image availability for
+    // observe(). Locators only depend on traversal and their own predicates.
+    fields["complete"] = !readTree || observed?.traversalComplete == true
     fields["issues"] = issues
     session.samples[id] = Snapshot(target: target, tree: observed, image: frame)
     return fields
@@ -170,7 +189,7 @@ extension Driver {
     try check()
     session.samples[id] = Snapshot(target: target, tree: result, image: nil)
     var reply: JSON = [
-      "node": result.nodes.first as Any? ?? NSNull(), "complete": result.complete,
+      "node": result.nodes.first as Any? ?? NSNull(), "complete": result.notes.isEmpty,
       "issues": result.notes,
     ]
     reply["receiverWindow"] = receiver

@@ -624,7 +624,9 @@ async def contention(d):
     try:
         held = one((await d.action("down", input=key, options={}))["held"])
         await d.state(until=lambda s: any(e["type"] == "keyDown" for e in s["events"]))
-        await other.call("up", input=key, error="input_conflict")
+        noop = await other.call("up", input=key)
+        assert noop["effect"]["dispatch"] == "none"
+        assert not noop["effect"]["released"] and not noop["held"]
         await other.call(
             "pressKey",
             **other.scope,

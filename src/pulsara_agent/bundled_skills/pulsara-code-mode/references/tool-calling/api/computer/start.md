@@ -59,8 +59,9 @@ app on supported hosts. A failed selection keeps the previous target. Inspect
 | See a window | `screenshot:true` | Adds an image. Use `tree:false` for image alone. |
 | Bind without reading | `tree:false` alone | Selection summary, only for `select`. |
 
-- Check `meta.complete`, focus and warnings. Even a complete window screenshot may
-  omit a dialog. Related window objects carry `target` for [selection](windows.md).
+- `select` and `observe` keep usable parts when `meta.complete` is false. Check
+  `meta.frame` before using pixels and recheck unknown focus before typing.
+  A window image may omit a dialog. Related dialogs carry a [target](windows.md).
   For a large tree limit `maxDepth` (root is zero) or `maxElements` (includes root). Both default to
   unrestricted. `includeMenus`, `details` and `screenshot` default to false.
 - Limit to a `root` subtree and its visible crop, or use

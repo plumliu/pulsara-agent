@@ -70,6 +70,10 @@ class Problem(Exception):
         return self.answer.result(self.state)
 
 
+class IncompleteRead(Problem):
+    """A live target could not be sampled. Only a read may be repeated."""
+
+
 def unique(rows: list[dict], complete: bool, what: str, next_step: str, **meta) -> dict:
     if len(rows) > 1:
         reason = f"匹配到 {len(rows)} 个{what}"
@@ -79,7 +83,8 @@ def unique(rows: list[dict], complete: bool, what: str, next_step: str, **meta) 
         reason = f"未找到{what}"
     else:
         return rows[0]
-    raise Problem(
+    failure = IncompleteRead if not complete and len(rows) < 2 else Problem
+    raise failure(
         f"{reason}，未执行。{next_step}",
         candidates=rows,
         meta={"complete": complete, **meta},

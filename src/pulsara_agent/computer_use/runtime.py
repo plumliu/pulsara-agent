@@ -25,7 +25,7 @@ from .context import Cell, ComputerInput, Selection, Snapshot
 from .evidence import CellEvidence
 from .features import USER_TAKEOVER
 from .inventory import Inventory
-from .results import Answer, Problem, text
+from .results import Answer, IncompleteRead, Problem, text
 from .schema import READ_ONLY_METHODS, validate_call
 from .trees import quote_text
 
@@ -501,7 +501,9 @@ class Call:
             ):
                 owner._hold_calls[self.cell.cell_id] = self.call_id
 
-    async def send(self, method: str, data: dict) -> dict:
+    async def send(
+        self, method: str, data: dict, *, multi_instance: bool = False
+    ) -> dict:
         self.check()
         owner = self.runtime
         if owner.host is None:
@@ -579,6 +581,25 @@ class Call:
                 message += " 当前选择已失效。请在新 Cell 用 computer.windows(app) 核对后重新选择。"
             if method == "status" and code in {"disconnected", "unavailable"}:
                 return {}
+            # Transient read gaps can be isolated by listings and waits. Never
+            # consume a stop, a permission failure or a lost selected target.
+            if (
+                method in {"apps", "windows", "observe"}
+                and not reply.get("requiredGrant")
+                and not self.cell.revoked.is_set()
+                and (
+                    code
+                    in {
+                        "incomplete",
+                        "native_error",
+                        "unavailable",
+                        "stale_observation",
+                    }
+                    or (multi_instance and code == "stale_target")
+                )
+            ):
+                self.check()
+                raise IncompleteRead(message)
             if reply.get("requiredGrant") == "capture":
                 message += " 控件树和菜单无法定位时，请用户在 Pulsara 设置 → 通用 → 系统权限中启用屏幕录制，勿猜坐标。"
             elif reply.get("requiredGrant") == "accessibility":

@@ -202,10 +202,8 @@ import Carbon.HIToolbox
   board.clearContents()
   let delayed = transaction()
   var attempts = 0
-  do {
-    try await delayed.paste(plain, monitor: {}, check: {}, dispatch: { _ in attempts += 1 }, confirmed: { false })
-    preconditionFailure("Missing clipboard reader was not reported")
-  } catch let error as NativeError { precondition(error.code == "native_error") }
+  try await delayed.paste(plain, monitor: {}, check: {}, dispatch: { _ in attempts += 1 },
+                          confirmed: { preconditionFailure("Confirmed without a reader") })
   precondition(delayed.outcome == "restored" && delayed.consumed == nil && attempts == 1)
   precondition(board.pasteboardItems?.isEmpty == true)
 
@@ -258,6 +256,18 @@ import Carbon.HIToolbox
     preconditionFailure("Lost receiver ignored")
   } catch let error as NativeError { precondition(error.code == "wrong_focus") }
   precondition(attempts == 1 && moved.consumed == nil && moved.outcome == "restored")
+  precondition(board.string(forType: .string) == original)
+
+  let busy = transaction()
+  attempts = 0
+  try await busy.paste(content, monitor: {}, check: {
+    if attempts > 0 { throw NativeError("incomplete", "Receiver is busy") }
+  }, dispatch: { owned in
+    try owned()
+    attempts += 1
+    precondition(board.string(forType: .string) == content.text)
+  }, confirmed: { preconditionFailure("Unverified receiver") })
+  precondition(attempts == 1 && busy.consumed == nil && busy.outcome == "restored")
   precondition(board.string(forType: .string) == original)
 
   // Losing ownership after dispatch ends the wait, including when a clipboard

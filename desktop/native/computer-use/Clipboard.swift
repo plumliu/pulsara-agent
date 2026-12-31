@@ -185,18 +185,23 @@ struct PasteEvidence {
       }
       guard ownsClipboard(count) else { return }
       if supplied == true {
-        try check()
+        do {
+          try check()
+        } catch let error as NativeError
+          where ["incomplete", "unavailable", "native_error"].contains(error.code)
+        {
+          // A busy receiver may not answer AX after accepting the gesture.
+          // Keep confirmed focus conflicts, revocation and cancellation fatal.
+          return
+        }
         if confirmed() {
           consumed = true
           return
         }
       }
-      if clock.now >= deadline {
-        guard supplied == true else {
-          throw NativeError("native_error", "No clipboard read was observed. A delayed paste may still run.")
-        }
-        return
-      }
+      // A reader can be late. End the temporary write with consumption
+      // unknown, just as when an unrelated reader requested the bytes.
+      if clock.now >= deadline { return }
       try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(20))))
     }
   }

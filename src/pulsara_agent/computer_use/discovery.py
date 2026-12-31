@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from pulsara_agent.identity import random_id
 
-from .results import Answer, Problem, notes, obj, text, unique
+from .results import Answer, IncompleteRead, Problem, notes, obj, text, unique
 
 if TYPE_CHECKING:
     from .runtime import Call
@@ -88,14 +88,22 @@ async def windows(
     call: Call, instance_ids: list[str], filters: dict | None = None
 ) -> Listing:
     result = Listing([], True, [])
+    sampled = False
     for instance_id in instance_ids:
-        response = await call.send(
-            "windows",
-            {
-                "instance": call.inventory.instances.resolve(instance_id),
-                "observationId": random_id("observation"),
-            },
-        )
+        try:
+            response = await call.send(
+                "windows",
+                {
+                    "instance": call.inventory.instances.resolve(instance_id),
+                    "observationId": random_id("observation"),
+                },
+                multi_instance=len(instance_ids) > 1,
+            )
+        except IncompleteRead as exc:
+            result.complete = False
+            result.issues.append(f"{instance_id} 窗口读取不完整。{exc}")
+            continue
+        sampled = True
         result.complete &= response["complete"]
         result.issues.extend(notes(response))
         for row in response["windows"]:
@@ -111,6 +119,8 @@ async def windows(
                     result.issues.append("部分窗口属性未知，无法确定是否符合筛选条件。")
                     continue
             result.rows.append(window)
+    if instance_ids and not sampled:
+        raise IncompleteRead(" ".join(result.issues))
     return result
 
 

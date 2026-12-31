@@ -164,7 +164,9 @@ async def read_sample(
     sample = Snapshot(observation_id, target, None, False, scope)
     call.retain(sample)
     reply = await call.send("observe", data)
-    sample.complete = reply["complete"]
+    # The backend reports traversal independently of missing attributes and
+    # capture. Only the requested observation as a whole depends on all three.
+    sample.complete = reply["complete"] and not reply.get("issues")
     reply["windows"] = [
         call.inventory.window(target["instanceId"], row)
         for row in reply.get("windows", ())
@@ -173,6 +175,10 @@ async def read_sample(
         rows = reply.pop("nodes")
         sample.nodes = [_node(call, target, row) for row in rows]
         validate_hierarchy(sample.nodes)
+        sample.traversal_complete = reply["complete"]
+        sample.partial_actions = frozenset(
+            row["index"] for row in rows if row.get("actionsPartial")
+        )
         sample.previous = {
             row["index"]: row["previousIndex"] for row in rows if "previousIndex" in row
         }
@@ -195,14 +201,13 @@ async def read_sample(
                 )
         if sample.image is None:
             sample.complete = False
-            selecting = call.method == "select"
             guidance = (
-                "未取得窗口截图，未切换。可用 computer.select(...) 不带截图重新选择。"
-                if selecting
-                else "未取得窗口截图。请通过控件树或菜单定位，无法确认时请用户协助，勿猜坐标。"
+                "未取得窗口截图，可继续使用控件树。"
+                if sample.nodes
+                else "未取得窗口截图，请改用控件树或缩小截图尺寸。"
             )
             reply.setdefault("issues", []).insert(0, guidance)
-            if not sample.nodes or selecting:
+            if not sample.nodes:
                 facts = (
                     {"requiredGrant": reply["requiredGrant"]}
                     if "requiredGrant" in reply
@@ -235,7 +240,8 @@ def matches(
     base: bool = False,
 ) -> tuple[list[dict], bool]:
     nodes = sample.nodes or []
-    complete = sample.complete
+    complete = sample.traversal_complete
+    waiting = call.method == "waitFor" and not base
     within = locator.get("within")
     ancestor = None
     if within is not None:
@@ -252,17 +258,27 @@ def matches(
                     i for i, old in sample.previous.items() if old == ref["index"]
                 ]
                 if len(candidates) != 1:
+                    if waiting and not complete:
+                        issues.append("本次未能确认原祖先控件。")
+                        return [], False
                     raise Problem(
                         "无法在读取范围中确认 within 对应的原始控件。请重新观察或限定祖先。"
                     )
                 ancestor = candidates[0]
         else:
-            ancestors, known = select_matches(nodes, within)
+            ancestors, known = select_matches(
+                nodes, within, partial_actions=sample.partial_actions
+            )
+            if waiting and (len(ancestors) != 1 or not (complete and known)):
+                issues.append("本次未能唯一定位祖先控件。")
+                return [], False
             ancestor = _match_error(
                 ancestors, complete and known, "祖先控件", sample, issues
             )["index"]
     match = {k: v for k, v in locator.items() if k != "within"}
-    rows, known = select_matches(nodes, match, within_index=ancestor)
+    rows, known = select_matches(
+        nodes, match, within_index=ancestor, partial_actions=sample.partial_actions
+    )
     if not known:
         issues.append("部分控件缺少所查询属性，无法排除更多匹配。")
     return rows, complete and known

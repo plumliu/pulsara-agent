@@ -77,6 +77,22 @@ private func expectWindowFailure(_ code: String, _ operation: () throws -> Void)
   expectWindowFailure("stale_target") { _ = try MacApplication.forLaunch(installation.json) }
 
   let frame = CGRect(x: -710, y: -30, width: 400, height: 200)
+  var show = WindowEffect(nil)
+  let selected: JSON = ["index": 1]
+  var submitted = 0
+  try show.submit("unhide", scope: "app") { submitted += 1; return true }
+  let missing = try show.showResult(window: selected) {
+    WindowList(rows: [["ref": ["index": 2], "visible": true]], issues: ["Unreadable window"])
+  }
+  precondition(missing["restored"] is NSNull && missing["window"] == nil)
+  let unreadable = try show.showResult(window: selected) { throw NativeError("native_error", "Busy") }
+  precondition(unreadable["restored"] is NSNull && show.dispatch == "sent" && submitted == 1)
+  expectWindowFailure("stale_target") {
+    _ = try show.showResult(window: selected) { WindowList(rows: [], issues: []) }
+  }
+  expectWindowFailure("permission_required") {
+    _ = try show.showResult(window: selected) { throw NativeError("permission_required", "Denied") }
+  }
   let a = WindowSurface(id: 380, bounds: frame, title: "Draft", visible: true, layer: 0)
   let b = WindowSurface(id: 381, bounds: frame, title: "Draft", visible: false, layer: 0)
   let c = WindowSurface(id: 382, bounds: frame.offsetBy(dx: 10, dy: 0), title: "Draft", visible: true, layer: 0)
@@ -99,6 +115,11 @@ private func expectWindowFailure(_ code: String, _ operation: () throws -> Void)
   precondition(scaled.width == 200 && scaled.height == 100 && scaled.region.origin == .zero)
   let original = try CapturePlan(bounds: frame, scale: 2, options: ["maxWidth": 1000], root: nil)
   precondition(original.width == 800 && original.height == 400)
+  let large = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+  let fit = try CapturePlan(bounds: large, scale: 2, options: [:], root: nil)
+  precondition(fit.region == large && fit.width * fit.height * 4 <= cellByteLimit)
+  precondition(fit.width > 2560 && abs(fit.height * 16 / 9 - fit.width) <= 2)
+  precondition(fit.sourceWidth == fit.width && fit.sourceHeight == fit.height)
   let root = CGRect(x: -720, y: -20, width: 140, height: 200)
   let clipped = try CapturePlan(bounds: frame, scale: 2, options: [:], root: root)
   precondition(clipped.region == CGRect(x: 0, y: 10, width: 130, height: 190))

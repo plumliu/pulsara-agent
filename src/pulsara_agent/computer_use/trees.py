@@ -53,6 +53,7 @@ class _NativeNode(TypedDict):
     nativeBounds: NotRequired[_Rect]
     nativeUnit: NotRequired[Literal["point", "physicalPixel", "logicalPixel"] | None]
     actions: NotRequired[list[str]]
+    actionsPartial: NotRequired[bool]
     description: NotRequired[str]
     subrole: NotRequired[str]
     placeholder: NotRequired[str]
@@ -88,6 +89,7 @@ def public_node(row: dict, *, window_id: str | None) -> dict:
         node["bounds"] = None
     node["windowId"] = window_id
     node.pop("previousIndex", None)
+    node.pop("actionsPartial", None)
     if node["state"].get("secure") is True:
         permitted = (
             "index",
@@ -126,7 +128,7 @@ def validate_hierarchy(nodes: list[dict]) -> None:
 _MATCH_FIELDS = {"contains": "name", "action": "actions"}
 
 
-def _matches(node: dict, match: dict) -> bool | None:
+def _matches(node: dict, match: dict, partial_actions: bool) -> bool | None:
     # A known mismatch rules this node out even if another field is unknown.
     result: bool | None = True
     for key, expected in match.items():
@@ -144,6 +146,9 @@ def _matches(node: dict, match: dict) -> bool | None:
             result = None
         elif key in _MATCH_FIELDS:
             if expected not in actual:
+                if key == "action" and partial_actions:
+                    result = None
+                    continue
                 return False
         # JS numbers have one kind. Python bool is a subclass of int.
         elif actual != expected or isinstance(actual, bool) != isinstance(
@@ -154,7 +159,11 @@ def _matches(node: dict, match: dict) -> bool | None:
 
 
 def select_matches(
-    nodes: list[dict], match: dict, *, within_index: int | None = None
+    nodes: list[dict],
+    match: dict,
+    *,
+    within_index: int | None = None,
+    partial_actions: frozenset[int] = frozenset(),
 ) -> tuple[list[dict], bool]:
     """Return proven matches and whether all in-scope candidates were decidable.
 
@@ -172,7 +181,7 @@ def select_matches(
             parent = node["parent"]
             if parent is None or parent < within_index:
                 break
-        result = _matches(node, match)
+        result = _matches(node, match, node["index"] in partial_actions)
         if result is None:
             complete = False
         elif result:

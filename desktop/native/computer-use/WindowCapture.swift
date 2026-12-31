@@ -44,8 +44,16 @@ struct CapturePlan {
       guard let maximum = limit as? Int, maximum > 0 else { throw NativeError.invalid }
       density = min(density, CGFloat(maximum) / region.height)
     }
-    guard let w = Int(exactly: (region.width * density).rounded()),
-      let h = Int(exactly: (region.height * density).rounded())
+    // Fit high-density windows into the existing per-Cell RGBA budget in
+    // one capture. The delivered dimensions still own the pixel mapping.
+    let pixelBudget = CGFloat(cellByteLimit / 4)
+    let fits = density * region.width * (density * region.height) <= pixelBudget
+    if !fits {
+      density = (pixelBudget / region.width / region.height).squareRoot()
+    }
+    let rounding: FloatingPointRoundingRule = fits ? .toNearestOrAwayFromZero : .down
+    guard let w = Int(exactly: (region.width * density).rounded(rounding)),
+      let h = Int(exactly: (region.height * density).rounded(rounding))
     else { throw NativeError.exhausted }
     width = max(1, w)
     height = max(1, h)
