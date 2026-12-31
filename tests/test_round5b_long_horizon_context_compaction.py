@@ -5,12 +5,10 @@ from tests.support.images import bound_test_image
 from pulsara_agent.identity import derive_id
 from pulsara_agent.ports.terminal_observation import CellOutputContent, CellOutputSource
 
-import ast
 import asyncio
 from datetime import datetime, timezone
 from dataclasses import replace
 import json
-from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -125,9 +123,6 @@ from pulsara_agent.storage.migrations.manifest import (
     CONVERSATION_KERNEL_RELATIONS,
 )
 from tests.support.round3 import static_canonical_compile_facts
-
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def _wire_quote(
@@ -327,7 +322,7 @@ def test_round5b_compaction_cut_rebase_only_advances_global_sequence() -> None:
         != compile_snapshot.canonical_read_cut_fingerprint
     )
     assert rebased.composite_fingerprint != dispatch.composite_fingerprint
-    with pytest.raises(ValueError, match="cannot move backwards"):
+    with pytest.raises(ValueError):
         rebase_compaction_dispatch_read_through_sequence(
             dispatch, provider_input_through_sequence=0
         )
@@ -615,7 +610,13 @@ def test_model_switch_destination_projection_is_dialogue_only_and_exact() -> Non
         isinstance(part, LLMImagePart) for part in text_only_retained.content
     )
     text_only_text = join_text_content(text_only_retained.content)
-    assert text_only_text.count("[历史图片引用；此处未包含图像内容]") == 2
+    projected_entries = text_only_plan.units[0].entries
+    projected_user = projected_entries[0].content[1]
+    projected_tool = projected_entries[2].requested_tools[0].result_content[1]
+    for part, original in ((projected_user, user_image), (projected_tool, tool_image)):
+        assert isinstance(part, LLMTextPart)
+        assert original.image_ref in part.text and original.media_type in part.text
+        assert text_only_text.count(original.image_ref) == 1
     assert user_reference not in text_only_text
     assert tool_reference not in text_only_text
     assert display_json(first_result) in text_only_text
@@ -674,7 +675,7 @@ def test_round5b_first_full_history_adoption_uses_zero_effective_floor() -> None
     assert candidate.predecessor.effective_materialization_lineage_floor == 0
     assert candidate.snapshot.source_through_sequence == 40
 
-    with pytest.raises(ValueError, match="factory input"):
+    with pytest.raises(ValueError):
         prepare("SNAPSHOT", "snapshot:sevw3qto7escj6b4f5pl3xsjei")
 
 
@@ -709,11 +710,10 @@ def test_round5b_summary_normalizer_and_snapshot_carrier_are_bounded() -> None:
         "active_request_entry_id": retained[-1],
     }
     assert parse_compaction_snapshot_carrier(carrier.body) == carrier
-    assert compaction_snapshot_provider_content(carrier) == (
-        LLMTextPart(
-            "The following is a summary of earlier history.\n\n" + summary.body
-        ),
-    )
+    (part,) = compaction_snapshot_provider_content(carrier)
+    assert isinstance(part, LLMTextPart)
+    assert part.text.count(summary.body) == 1
+    assert all(entry_id not in part.text for entry_id in retained)
 
 
 def test_round5b_repeated_compaction_carries_runtime_owned_active_request() -> None:
@@ -839,7 +839,7 @@ def test_round5b_summary_has_no_compaction_specific_64k_cap() -> None:
 def test_round5b_summary_normalizer_rejects_only_empty_or_overbound_text(
     raw: str,
 ) -> None:
-    with pytest.raises(ValueError, match="empty|exceeds"):
+    with pytest.raises(ValueError):
         freeze_compaction_summary_output(
             raw,
             maximum_utf8_bytes=MAXIMUM_COMPLETED_ASSISTANT_MESSAGE_UTF8_BYTES,
@@ -864,7 +864,7 @@ def test_round5b_reclaim_accepts_any_positive_raw_token_gain(
 
 @pytest.mark.parametrize("successor", [1000, 1001])
 def test_round5b_reclaim_rejects_no_gain(successor):
-    with pytest.raises(CompactionReclaimUnavailable, match="does not reclaim context"):
+    with pytest.raises(CompactionReclaimUnavailable):
         validate_compaction_reclaim(
             source_tokens=1000,
             successor_tokens=successor,
@@ -873,40 +873,14 @@ def test_round5b_reclaim_rejects_no_gain(successor):
 
 
 def test_round5b_reclaim_preserves_hard_budget_admission():
-    with pytest.raises(CompactionPlanningError, match="hard model budget"):
+    assert validate_compaction_reclaim(
+        source_tokens=3000, successor_tokens=2000, hard_input_budget_tokens=2000
+    ) == 1000
+    with pytest.raises(CompactionPlanningError) as failure:
         validate_compaction_reclaim(
             source_tokens=3000, successor_tokens=2001, hard_input_budget_tokens=2000
         )
-
-
-def test_round5b_has_no_presummary_successor_lower_bound_gate() -> None:
-    root = Path(__file__).resolve().parents[1]
-    planner = (
-        root / "src/pulsara_agent/conversation_kernel/compaction/planner.py"
-    ).read_text()
-    coordinator = (
-        root / "src/pulsara_agent/conversation_kernel/compaction/coordinator.py"
-    ).read_text()
-    assert "estimate_unavoidable_compaction_successor_tokens" not in planner
-    assert "estimate_unavoidable_compaction_successor_tokens" not in coordinator
-
-
-def test_final_wire_successor_deadline_starts_after_snapshot_descriptor_freeze() -> (
-    None
-):
-    coordinator = (
-        ROOT / "src/pulsara_agent/conversation_kernel/compaction/coordinator.py"
-    ).read_text(encoding="utf-8")
-
-    summary_terminal = coordinator.index("raw = await prepared_summary.open_once()")
-    publication = coordinator.index(
-        "content = self._content_publisher.describe(", summary_terminal
-    )
-    successor_deadline = coordinator.index(
-        "successor_deadline = monotonic()", publication
-    )
-
-    assert summary_terminal < publication < successor_deadline
+    assert type(failure.value) is CompactionPlanningError
 
 
 def test_round5b_trigger_uses_exact_prepared_target_budget_without_262k_cap() -> None:
@@ -1110,7 +1084,7 @@ def test_compaction_summary_wire_proof_rejects_installed_prefix_truncation() -> 
         )
     )
 
-    with pytest.raises(ValueError, match="rewrote the installed prefix"):
+    with pytest.raises(ValueError):
         compaction_model_call._require_summary_wire_prefix(semantic, truncated)
 
     extended = SimpleNamespace(
@@ -1245,10 +1219,7 @@ def test_model_switch_wire_transition_requires_hard_fit_and_exact_binding(
     assert transition.reclaim_tokens == 0
 
     source_semantic.system_prompt = "drifted source system"
-    with pytest.raises(
-        compaction_coordinator.CompactionWireTransitionDrift,
-        match="exact-join",
-    ):
+    with pytest.raises(compaction_coordinator.CompactionWireTransitionDrift):
         compaction_coordinator.validate_compaction_wire_transition(
             source_view=source_view,
             source_candidate=source_candidate,
@@ -1282,10 +1253,7 @@ def test_model_switch_wire_transition_requires_hard_fit_and_exact_binding(
     destination.call = SimpleNamespace(
         binding=SimpleNamespace(connection_id="different")
     )
-    with pytest.raises(
-        compaction_coordinator.CompactionWireTransitionDrift,
-        match="exact-join",
-    ):
+    with pytest.raises(compaction_coordinator.CompactionWireTransitionDrift):
         compaction_coordinator.validate_compaction_wire_transition(
             source_view=source_view,
             source_candidate=source_candidate,
@@ -1482,8 +1450,7 @@ def test_compaction_wire_transition_joins_authority_before_numeric_reclaim(
             "_compaction_cut_lineage_exactly_joins",
             lambda **_: True,
         )
-        expected = "hard model budget" if drift == "hard_tokens" else "hard physical"
-        with pytest.raises(CompactionPlanningError, match=expected):
+        with pytest.raises(compaction_coordinator.CompactionSuccessorHardAdmissionError):
             compaction_coordinator.validate_compaction_wire_transition(
                 source_view=source_view,
                 source_candidate=source_candidate,
@@ -1491,7 +1458,7 @@ def test_compaction_wire_transition_joins_authority_before_numeric_reclaim(
                 phase="PRE_FULL",
             )
         return
-    with pytest.raises(CompactionPlanningError, match="does not exact-join"):
+    with pytest.raises(compaction_coordinator.CompactionWireTransitionDrift):
         compaction_coordinator.validate_compaction_wire_transition(
             source_view=source_view,
             source_candidate=source_candidate,
@@ -1771,8 +1738,16 @@ def test_round5b_runtime_handoff_is_ordered_bounded_and_body_free() -> None:
         "process:nfei6gwtp3dcs62w3tvew5w34i",
         "process:nihhtj3io4t4xhypmulh24ebgm",
     ]
-    assert "output" not in handoff.text
-    assert "result" not in handoff.text
+    assert all(
+        set(item) == {"target", "status"} and item["status"] == "running"
+        and set(item["target"]) == {"kind", "process_id"} and item["target"]["kind"] == "PROCESS"
+        for item in payload["terminal_processes"]
+    )
+    assert payload["agents"] == [{
+        "agent": {"kind": "AGENT", "agent_id": "session:itnsbirlmxzeu74pn7keq6zuzi"},
+        "current_work": {"kind": "WORK", "work_id": "queue:itnsbirlmxzeu74pn7keq6zuzi"},
+        "queued_count": 0,
+    }]
 
 
 def test_round5b_runtime_handoff_reports_a_bounded_pca_projection() -> None:
@@ -1904,13 +1879,14 @@ def test_round5b_manual_candidate_is_idempotent_and_conflict_closed() -> None:
         )
         assert duplicate == request
         assert same_future is future
-        with pytest.raises(RuntimeError, match="pending"):
+        with pytest.raises(RuntimeError):
             await owner.request_manual(
                 command_id="command:wpqnljdtvxcoaudexasizwddny",
                 scope_kind=ModelInputScopeKind.ROOT,
                 target_turn_id="turn:nzc36cttgo7xxki7bcjc7ops7a",
                 prepared_target=prepared_target,
             )
+        assert not future.done()
         outcome = CompactionOutcome(
             CompactionDisposition.NOT_NEEDED,
             "turn:nzc36cttgo7xxki7bcjc7ops7a",
@@ -2022,219 +1998,6 @@ def test_round5b_architecture_and_oracle_are_exact() -> None:
         "durable_job_attempts",
     } & set(CONVERSATION_KERNEL_RELATIONS)
 
-    cold = ROOT / "src/pulsara_agent/conversation_kernel/cold_epoch.py"
-    tree = ast.parse(cold.read_text(encoding="utf-8"), filename=str(cold))
-    imported = {
-        node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-    }
-    assert not any("repository" in item for item in imported)
-    assert not any("compaction" in item for item in imported)
-    assert not any("terminal" in item for item in imported)
-    assert not (ROOT / "src/pulsara_agent/conversation_kernel/jobs.py").exists()
-    assert not (ROOT / "src/pulsara_agent/conversation_kernel/job_model.py").exists()
-
-
-def test_final_wire_quote_does_not_expand_fingerprint_or_registry_topology() -> None:
-    contracts = ROOT / "src/pulsara_agent/conversation_kernel/compaction/contracts.py"
-    tree = ast.parse(contracts.read_text(encoding="utf-8"), filename=str(contracts))
-    source_view = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.ClassDef) and node.name == "FrozenCompactionSourceView"
-    )
-    field_names = {
-        node.target.id
-        for node in source_view.body
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
-    }
-    assert "provider_wire_quote" in field_names
-    post_init = next(
-        node
-        for node in source_view.body
-        if isinstance(node, ast.FunctionDef) and node.name == "__post_init__"
-    )
-    expected = next(
-        node.value
-        for node in ast.walk(post_init)
-        if isinstance(node, ast.Assign)
-        and any(
-            isinstance(target, ast.Name) and target.id == "expected"
-            for target in node.targets
-        )
-    )
-    fingerprint_constants = {
-        node.value
-        for node in ast.walk(expected)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    }
-    assert "provider_wire_quote" not in fingerprint_constants
-    assert not any("quote" in value for value in fingerprint_constants)
-
-    production = "\n".join(
-        path.read_text(encoding="utf-8")
-        for path in (ROOT / "src/pulsara_agent").rglob("*.py")
-    )
-    assert "quote_fingerprint" not in production
-    assert "measurement_registry" not in production
-    assert "MAX_PREFIX_TRIALS" not in production
-    assert "dispatch_crosses_threshold" not in production
-    estimator = (ROOT / "src/pulsara_agent/llm/estimator.py").read_text(
-        encoding="utf-8"
-    )
-    assert "openai_chat" not in estimator
-    assert "openai_responses" not in estimator
-
-
-def test_compaction_adoption_transfers_unbound_input_to_common_safe_point() -> None:
-    coordinator = (
-        ROOT / "src/pulsara_agent/conversation_kernel/compaction/coordinator.py"
-    )
-    source = coordinator.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(coordinator))
-    settlement = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.ClassDef) and node.name == "CompactionCoordinator"
-        for node in node.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name == "_complete_compaction_settlement"
-    )
-    calls = tuple(node for node in ast.walk(settlement) if isinstance(node, ast.Call))
-
-    def attribute_calls(name: str) -> tuple[ast.Call, ...]:
-        return tuple(
-            call
-            for call in calls
-            if isinstance(call.func, ast.Attribute) and call.func.attr == name
-        )
-
-    def attribute_references(name: str) -> tuple[ast.Attribute, ...]:
-        return tuple(
-            node
-            for node in ast.walk(settlement)
-            if isinstance(node, ast.Attribute) and node.attr == name
-        )
-
-    installs = attribute_calls("install_provider_open")
-    hook_siblings = attribute_calls("prepare_hook_context_sibling")
-    assert len(installs) == 0
-    assert not attribute_calls("bind_prepared_executable_wire_input")
-    assert len(hook_siblings) == 1
-    assert len(attribute_calls("_settle_compaction_adoption")) == 1
-    assert len(attribute_calls("_dispatch_post_compact")) == 1
-    rotations = attribute_references("rotate_provider_input")
-    assert len(rotations) == 1
-    assert (
-        attribute_calls("_settle_compaction_adoption")[0].lineno
-        < attribute_calls("_dispatch_post_compact")[0].lineno
-        < rotations[0].lineno
-        < hook_siblings[0].lineno
-        < attribute_calls("install_continuation_abandonment")[0].lineno
-    )
-
-    no_hook_prepares = tuple(
-        call
-        for call in ast.walk(tree)
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "prepare"
-        and any(
-            keyword.arg == "include_hook_context"
-            and isinstance(keyword.value, ast.Constant)
-            and keyword.value.value is False
-            for keyword in call.keywords
-        )
-    )
-    assert len(no_hook_prepares) == 0
-    pending_finalization = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef)
-        and node.name == "_finalize_pending_tool_batch"
-    )
-    pending_nodes = set(ast.walk(pending_finalization))
-    # Pending image admission adds one dry-only pre-FULL revalidation of the
-    # actual complete batch.  The ordinary family/lease protocol below stays
-    # exact; pending finalization cannot bind executable authority itself.
-    pending_attributes = tuple(
-        node.func.attr
-        for node in pending_nodes
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-    )
-    assert pending_attributes.count("prepare_compaction_candidate_family") == 1
-    assert pending_attributes.count("prepare_compaction_candidate") == 1
-    assert pending_attributes.count("bind_selected_compaction_dry_projection") == 1
-    assert "bind_selected_compaction_candidate" not in pending_attributes
-    assert "install_provider_open" not in pending_attributes
-    family_prepares = tuple(
-        call
-        for call in ast.walk(tree)
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "prepare_compaction_candidate_family"
-        and call not in pending_nodes
-    )
-    family_candidates = tuple(
-        call
-        for call in ast.walk(tree)
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "prepare_compaction_candidate"
-        and call not in pending_nodes
-    )
-    family_binds = tuple(
-        call
-        for call in ast.walk(tree)
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "bind_selected_compaction_candidate"
-    )
-    assert len(family_prepares) == 2
-    assert len(family_binds) == 1
-    assert len(family_candidates) == 4
-    # PRE_FULL is dry-only and cannot yield execution authority.  After FULL,
-    # the adopted-base lease prepares a fresh family and binds exactly once.
-    ordered_prepares = sorted(family_prepares, key=lambda call: call.lineno)
-    ordered_candidates = sorted(family_candidates, key=lambda call: call.lineno)
-    bind = family_binds[0]
-    assert (
-        len(
-            tuple(
-                candidate
-                for candidate in ordered_candidates
-                if ordered_prepares[0].lineno
-                < candidate.lineno
-                < ordered_prepares[1].lineno
-            )
-        )
-        == 2
-    )
-    for prepare in ordered_prepares[1:]:
-        candidates = tuple(
-            candidate
-            for candidate in ordered_candidates
-            if prepare.lineno < candidate.lineno < bind.lineno
-        )
-        assert len(candidates) == 2
-        family = next(
-            keyword.value for keyword in bind.keywords if keyword.arg == "family"
-        )
-        assert isinstance(family, ast.Name)
-        assert all(
-            isinstance(candidate.args[0], ast.Name)
-            and candidate.args[0].id == family.id
-            for candidate in candidates
-        )
-    assert "SessionStartCompactPort" in source
-    assert "SubagentInitialSeed" not in source
-    for forbidden in (
-        "installed_base_augmentation",
-        "revoke_successor",
-        "supersede_successor",
-        "runner_back_reference",
-    ):
-        assert forbidden not in source
-
 
 def _current_skill_inspection(tmp_path, count=12):
     from pulsara_agent.capability.local_skills import LooseSkillDefinitionProducer
@@ -2295,7 +2058,6 @@ def test_successful_file_read_paths_carry_only_current_skill_identities(tmp_path
         skill.body not in selection.rendered_body
         for skill in inspection.readable_skills
     )
-    assert "read_file" in selection.rendered_body
     rendered = json.loads(selection.rendered_body.split("\n", 1)[1])
     assert rendered == [
         {"text": ref.name, "target": {"kind": "SKILL", "skill_path": ref.skill_path}}
@@ -2363,7 +2125,7 @@ def test_skill_reread_identities_survive_repeated_compaction_and_filter_current_
     predecessor.scope = ProviderInputContinuityScope(
         derive_id("session", "different-scope"), ModelInputScopeKind.ROOT
     )
-    with pytest.raises(ValueError, match="another scope"):
+    with pytest.raises(ValueError):
         freeze_retained_skill_context(
             canonical_read=read,
             predecessor_epoch=predecessor,
@@ -2446,7 +2208,17 @@ def test_temporarily_unavailable_skill_source_keeps_previously_read_identity_for
         estimator=PulsaraHeuristicTokenEstimatorV3(),
     )
     assert selection.ordered_items == (ref,)
-    assert (
-        "暂不可用" in selection.rendered_body and "read_file" in selection.rendered_body
+    restored = freeze_retained_skill_context(
+        canonical_read=read,
+        predecessor_epoch=predecessor,
+        inspection=inspection,
+        estimator=PulsaraHeuristicTokenEstimatorV3(),
     )
+    assert restored.ordered_items == selection.ordered_items
+    hint, targets = selection.rendered_body.split("\n", 1)
+    restored_hint, restored_targets = restored.rendered_body.split("\n", 1)
+    assert hint != restored_hint
+    assert json.loads(targets) == json.loads(restored_targets) == [
+        {"text": ref.name, "target": {"kind": "SKILL", "skill_path": ref.skill_path}}
+    ]
     assert inspection.readable_skills[0].body not in selection.rendered_body

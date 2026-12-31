@@ -153,20 +153,22 @@ def _batch(
     )
 
 
-def _assert_result(database, session_id, result_id, expected_text):
+def _assert_result(database, session_id, settlement):
     with psycopg.connect(database.runtime_dsn, row_factory=dict_row) as connection:
         result = connection.execute(
-            "SELECT * FROM pulsara_v3.tool_results WHERE id=%s", (result_id,)
+            "SELECT * FROM pulsara_v3.tool_results WHERE id=%s", (settlement.result_id,)
         ).fetchone()
+        assert result["result_entry_id"] == settlement.result_entry_id
+        assert result["result_state"] == settlement.result_state
         parts = read_content_parts(
             connection, session_id=session_id, entry_id=result["result_entry_id"]
         )
         assert len(parts) == 1 and parts[0].type == "text"
-        assert parts[0].value == expected_text
         assert result["result_facts"] == {}
         assert result["public_fields"] == {}
         value = read_accepted_tool_business_value(connection, result)
-        assert value["content"][0]["value"] == expected_text
+        assert value["content"] == [{"type": "text", "value": parts[0].value}]
+        assert value == json.loads(settlement.public_projection.canonical_body)
         return value
 
 
@@ -194,9 +196,9 @@ def test_plan_enter_and_rejected_results_save_only_public_parts(
         )
         == accepted
     )
-    value = _assert_result(
-        database, lease.guard.session_id, candidate.calls[0].result_id, "已进入计划模式。"
-    )
+    settlement, = accepted.tool_result_settlements
+    assert settlement.result_id == candidate.calls[0].result_id
+    value = _assert_result(database, lease.guard.session_id, settlement)
     assert value["meta"]["status"] == "SUCCESS"
     rejected = _batch(
         repository,
@@ -216,12 +218,10 @@ def test_plan_enter_and_rejected_results_save_only_public_parts(
         )
         == rejection
     )
-    assert (
-        _assert_result(
-            database, lease.guard.session_id, rejected.calls[0].result_id, "这项 Plan 操作已被 Hook 阻止。"
-        )["meta"]["status"]
-        == "ERROR"
-    )
+    settlement, = rejection.tool_result_settlements
+    assert settlement.result_id == rejected.calls[0].result_id
+    assert settlement.result_state == "PERMISSION_DENIED"
+    assert _assert_result(database, lease.guard.session_id, settlement)["meta"]["status"] == "ERROR"
 
 
 def test_plan_question_arguments_and_answer_use_the_shared_content_path(
@@ -283,9 +283,8 @@ def test_plan_question_arguments_and_answer_use_the_shared_content_path(
         deadline_monotonic=monotonic() + 30,
     )
     assert resolved.interaction_status == "ANSWERED"
-    value = _assert_result(
-        database, lease.guard.session_id, result_id, answer.free_text
-    )
+    assert resolved.tool_result_settlement.result_id == result_id
+    value = _assert_result(database, lease.guard.session_id, resolved.tool_result_settlement)
     assert value["content"][0]["value"] == answer.free_text
 
 
@@ -407,14 +406,15 @@ def test_plan_revision_transfers_full_feedback_and_stays_in_original_turn(
         from pulsara_agent.conversation_kernel._repository import plans
 
         transfer = plans.move_queue_content_parts
+        failure = RuntimeError("injected after content transfer")
 
         def moved_then_failed(*args, **kwargs):
             transfer(*args, **kwargs)
-            raise RuntimeError("injected after content transfer")
+            raise failure
 
         with monkeypatch.context() as context:
             context.setattr(plans, "move_queue_content_parts", moved_then_failed)
-            with pytest.raises(RuntimeError, match="after content transfer"):
+            with pytest.raises(RuntimeError) as raised:
                 repository.resolve_plan_draft_review(
                     lease.guard,
                     **parameters,
@@ -422,6 +422,7 @@ def test_plan_revision_transfers_full_feedback_and_stays_in_original_turn(
                     actor_id="user:test",
                     deadline_monotonic=monotonic() + 30,
                 )
+            assert raised.value is failure
         with psycopg.connect(database.runtime_dsn, row_factory=dict_row) as connection:
             assert (
                 read_content_parts(connection, queue_item_id=source_id)
@@ -459,13 +460,9 @@ def test_plan_revision_transfers_full_feedback_and_stays_in_original_turn(
         resolution.continuation_turn_id is None
         and resolution.continuation_entry_id is None
     )
-    value = json.loads(
-        resolution.tool_result_settlement.public_projection.canonical_body
-    )
-    assert value == {
-        "meta": {"status": "SUCCESS"},
-        "content": [{"type": "text", "value": "用户要求修订方案。"}],
-    }
+    assert resolution.interaction_status == "REVISION_REQUESTED"
+    value = _assert_result(database, lease.guard.session_id, resolution.tool_result_settlement)
+    assert set(value) == {"meta", "content"} and value["meta"] == {"status": "SUCCESS"}
     assert _permission(repository, lease, turn_id) == previous_permission
     with psycopg.connect(database.runtime_dsn, row_factory=dict_row) as connection:
         feedback_id = derive_id(

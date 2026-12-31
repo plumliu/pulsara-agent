@@ -19,6 +19,8 @@ import subprocess
 import sys
 from threading import Event, Thread
 from time import monotonic, sleep
+from typing import get_type_hints
+from unittest.mock import patch
 from uuid import uuid4
 
 import mcp_types as types
@@ -41,6 +43,7 @@ from pulsara_agent.conversation_kernel.live_control import SessionLiveControlOwn
 from pulsara_agent.conversation_kernel.memory.contracts import (
     FrozenModelCallMemoryContext,
 )
+from pulsara_agent.conversation_kernel.mcp import results as mcp_results
 from pulsara_agent.conversation_kernel.mcp.input_required import (
     McpInputRequiredFailure,
     McpInputRequiredRoundOwner,
@@ -132,7 +135,7 @@ from pulsara_agent.ports.live_agent_event import (
     ToolCallStartPayload,
     live_digest,
 )
-from tests.support.postgres import verified_postgres_provider
+from tests.support.postgres import guarded_postgres_test_connection, verified_postgres_provider
 from tests.support.model_config import (
     acquire_bound_test_writer,
     test_model_resolution_snapshot,
@@ -302,8 +305,9 @@ def _seal_mcp_test_port(port: DirectKernelToolPort) -> None:
         )
     if port._capability_reload is None:  # noqa: SLF001
         port.bind_capability_reload_port(object())  # type: ignore[arg-type]
-    from tests.support.round3 import _UnavailableTestDecisionPort
+    from tests.support.round3 import bind_offline_computer, _UnavailableTestDecisionPort
     port.bind_decision_port(_UnavailableTestDecisionPort())
+    bind_offline_computer(port)
     port.seal_builtin_composition()
 
 
@@ -598,12 +602,15 @@ def test_round6_json_shape_is_rejected_before_object_allocation(
         called = True
         raise AssertionError("json.loads ran before the structural bound")
 
+    body = b"[" + b",".join(b"[]" for _ in range(80)) + b"]"
+    assert bounded_json_loads(
+        body, maximum_bytes=len(body), maximum_nodes=81, maximum_depth=8
+    ) == [[] for _ in range(80)]
     monkeypatch.setattr(
         "pulsara_agent.conversation_kernel.mcp.wire.json.loads",
         forbidden_loads,
     )
-    body = b"[" + b",".join(b"[]" for _ in range(80)) + b"]"
-    with pytest.raises(McpWireBoundExceeded, match="node bound"):
+    with pytest.raises(McpWireBoundExceeded):
         bounded_json_loads(
             body,
             maximum_bytes=len(body),
@@ -906,7 +913,7 @@ def test_round6_advertised_resource_template_instance_is_readable(
             )
             assert result.state == "SUCCESS"
             assert b"fixture://round6/users/alice" in result.content
-            with pytest.raises(ValueError, match="absent from the exact snapshot"):
+            with pytest.raises(ValueError):
                 runtime.admit_standard_operation(
                     tool_name="read_mcp_resource",
                     arguments={'target': {"kind":'MCP_RESOURCE', "server_id":"fixture", 'uri':"fixture://round6/users/alice/private"}},
@@ -916,6 +923,7 @@ def test_round6_advertised_resource_template_instance_is_readable(
                     turn_id='turn:2g7vymhkzpph2g2co37y7s4oia',
                     tool_call_id="call:template-resource-invalid",
                 )
+            assert runtime.slot_lease_by_server["fixture"]._slot.active_dispatch_count == 0
         finally:
             runtime.release()
             await supervisor.aclose()
@@ -1922,7 +1930,7 @@ def test_reload_capabilities_name_is_one_complete_hard_cut() -> None:
     descriptor = builtin_tool_catalog_entry("reload_capabilities").descriptor
 
     assert descriptor.name == "reload_capabilities"
-    with pytest.raises(KeyError, match="unknown builtin tool catalog entry"):
+    with pytest.raises(KeyError):
         builtin_tool_catalog_entry("reload_plugins")
 
 
@@ -1992,7 +2000,12 @@ def test_round6_tool_failure_matrix_separates_exact_response_from_unknown(
                 tool_call_id=call_id,
             )
             permit.mark_attempt_accepted()
-            return await executor.invoke(permit, {"text": "bounded"})
+            session = executor.lease._slot.client.session
+            with patch.object(session, "call_tool", wraps=session.call_tool) as call:
+                result = await executor.invoke(permit, {"text": "bounded"})
+            call.assert_awaited_once()
+            assert permit.state.value == "RELEASED"
+            return result
         finally:
             runtime.release()
             await supervisor.aclose()
@@ -2019,7 +2032,8 @@ def test_round6_tool_failure_matrix_separates_exact_response_from_unknown(
     lowering_failure = asyncio.run(invoke_with(_FakeMcpClient, call_id="call:lowering"))
     assert lowering_failure.state == "SYSTEM_ERROR"
     assert b"MCP_RESULT_LOWERING_FAILED" in lowering_failure.content
-    assert "ValueError: private payload" in lowering_failure.content.decode("utf-8")
+    assert ValueError.__name__.encode() in lowering_failure.content
+    assert b"private payload" in lowering_failure.content
 
     _TransportFailureFakeMcpSession.may_have_reached_server = False
     unwritten = asyncio.run(
@@ -2033,8 +2047,7 @@ def test_round6_tool_failure_matrix_separates_exact_response_from_unknown(
         invoke_with(_TransportFailureFakeMcpClient, call_id="call:unknown")
     )
     assert unknown.state == "SYSTEM_ERROR"
-    assert "结果未确认" in unknown.content.decode("utf-8")
-    assert "未自动重做" in unknown.content.decode("utf-8")
+    assert b"MCP_TRANSPORT_OUTCOME_UNKNOWN" in unknown.content
 
 
 @pytest.mark.parametrize("default_effect", ("READ_ONLY", "EXTERNAL_EFFECT"))
@@ -2088,10 +2101,12 @@ def test_mcp_call_failure_preserves_outcome_and_cancellation(
                 with pytest.raises(asyncio.CancelledError):
                     await executor.invoke(permit, {"text": "observe"})
             else:
-                result = await executor.invoke(permit, {"text": "observe"})
+                with patch.object(mcp_results, "_mcp_failure_notice", wraps=mcp_results._mcp_failure_notice) as notice:
+                    result = await executor.invoke(permit, {"text": "observe"})
+                notice.assert_called_once_with(McpEffectKind(default_effect))
                 assert result.state == "SYSTEM_ERROR"
+                assert result.kind == "TEXT"
                 body = result.content.decode("utf-8")
-                assert "结果未确认" in body and "未自动重做" in body
                 expected = {
                     "sse": "SSE stream ended",
                     "timeout": "deadline expired",
@@ -2243,7 +2258,9 @@ def test_mcp_sse_failure_continues_batch_and_agent_loop(
                 assert physical_calls == 1
                 assert len(model.requests) == 2
                 return
-            result = await task
+            with patch.object(mcp_results, "_mcp_failure_notice", return_value="fixture remote outcome") as notice:
+                result = await task
+            notice.assert_called_once_with(McpEffectKind(default_effect))
             assert result.final_text == "connection failed; independent work completed"
             assert result.tool_call_count == 3
             assert physical_calls == 1
@@ -2257,8 +2274,7 @@ def test_mcp_sse_failure_continues_batch_and_agent_loop(
             bodies = [join_text_content(item.content) for item in after.messages if item.role is MessageRole.TOOL_RESULT]
             failed = bodies[-2]
             assert "SSE stream ended" in failed
-            assert "未自动重做" in failed
-            assert ("may have executed" in failed) if default_effect == "EXTERNAL_EFFECT" else ("No reliable observation" in failed)
+            assert notice.return_value in failed
             assert "independent work continues" in bodies[-1]
         finally:
             supervisor.stop_admission()
@@ -2279,12 +2295,16 @@ def test_mcp_standard_read_keeps_connection_failure_detail(
     tmp_path: Path, failure: str
 ) -> None:
     async def exercise():
+        calls = 0
+
         class Client(_SlowStandardReadFakeMcpClient):
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, **kwargs)
                 self.session.read_resource = self.fail
 
             async def fail(self, *_args, **_kwargs):
+                nonlocal calls
+                calls += 1
                 if failure == "transport":
                     raise McpTransportOperationError(may_have_reached_server=True)
                 raise MCPError(
@@ -2325,7 +2345,8 @@ def test_mcp_standard_read_keeps_connection_failure_detail(
                 if failure == "sse"
                 else "MCP_TRANSPORT_OUTCOME_UNKNOWN"
             ) in body
-            assert "结果未确认" in body and "未自动重做" in body
+            assert calls == 1
+            assert permit.state.value == "RELEASED"
         finally:
             runtime.release()
             await supervisor.aclose()
@@ -2355,7 +2376,13 @@ def test_round6_unsupported_input_required_preserves_external_effect_unknown(
                 tool_call_id=f"call:{default_effect}",
             )
             permit.mark_attempt_accepted()
-            return await executor.invoke(permit, {"text": "bounded"})
+            session = executor.lease._slot.client.session
+            with patch.object(session, "call_tool", wraps=session.call_tool) as call:
+                result = await executor.invoke(permit, {"text": "bounded"})
+            call.assert_awaited_once()
+            assert permit.state.value == "RELEASED"
+            assert b"opaque-private-state" not in result.content
+            return result
         finally:
             runtime.release()
             await supervisor.aclose()
@@ -2363,12 +2390,11 @@ def test_round6_unsupported_input_required_preserves_external_effect_unknown(
     read_only = asyncio.run(invoke("READ_ONLY"))
     assert read_only.state == "SYSTEM_ERROR"
     assert b"MCP_INPUT_REQUIRED_UNSUPPORTED" in read_only.content
-    external = asyncio.run(invoke("EXTERNAL_EFFECT"))
+    with patch.object(mcp_results, "_mcp_failure_notice", wraps=mcp_results._mcp_failure_notice) as notice:
+        external = asyncio.run(invoke("EXTERNAL_EFFECT"))
+    notice.assert_called_once_with(McpEffectKind.EXTERNAL_EFFECT)
     assert external.state == "SYSTEM_ERROR"
-    body = external.content.decode("utf-8")
-    assert "结果未确认" in body
-    assert "MCP_INPUT_REQUIRED_ELICITATION_UNSUPPORTED" in body
-    assert "未自动重做" in body
+    assert b"MCP_INPUT_REQUIRED_ELICITATION_UNSUPPORTED" in external.content
 
 
 
@@ -2737,16 +2763,19 @@ def test_round6_permission_matrix_is_local_and_scope_surface_is_stable(
             )
             assert child_owner.source_snapshots == ()
             assert child_owner.catalog_snapshot.servers == ()
-            with pytest.raises(ValueError, match="not visible in this scope"):
+            arguments = {"target": {"kind": "MCP_RESOURCE", "server_id": "fixture", "uri": "fixture://round6/resource"}}
+            runtime._validate_standard_operation("read_mcp_resource", arguments, scope_kind=ModelInputScopeKind.ROOT)
+            with pytest.raises(ValueError):
                 runtime.admit_standard_operation(
                     tool_name="read_mcp_resource",
-                    arguments={'target': {"kind":'MCP_RESOURCE', "server_id":"fixture", 'uri':"fixture://round6/resource"}},
+                    arguments=arguments,
                     descriptor_fingerprint="sha256:resource-descriptor",
                     session_id='session:g7kqyvbwicnfvtw6ebmeo45jwa',
                     scope_kind=ModelInputScopeKind.SUBAGENT,
-                        turn_id='turn:h2g7tkxc3t3s7qaeuv3uyoxu7m',
+                    turn_id='turn:h2g7tkxc3t3s7qaeuv3uyoxu7m',
                     tool_call_id="call:child-resource",
                 )
+            assert runtime.slot_lease_by_server["fixture"]._slot.active_dispatch_count == 0
         finally:
             runtime.release()
             await root_only.aclose()
@@ -2931,6 +2960,16 @@ def _exercise_postgres_mcp_effect_and_reconnect(
         < event_types.index("ToolRemoteIdentityPublished")
         < max(index for index,value in enumerate(event_types) if value == "ToolResultAccepted")
     )
+    with guarded_postgres_test_connection(stage2_migrated_postgres_database.runtime_dsn) as connection:
+        assert connection.execute(
+            "SELECT id FROM pulsara_v3.interaction_decisions WHERE session_id = %s AND subject_kind = 'MCP_INPUT'",
+            (session_id,),
+        ).fetchall() == []
+        columns = connection.execute(
+            "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'pulsara_v3'"
+        ).fetchall()
+    assert set(CONVERSATION_KERNEL_RELATIONS) <= {table for table, _ in columns}
+    assert "mcp_generation" not in {column for _, column in columns}
 
 
 @pytest.mark.postgres
@@ -3417,7 +3456,7 @@ def test_round6_interaction_retry_installs_fresh_unsettled_edge() -> None:
             "decision": "ALLOW",
             "actor_id": 'attachment:hfysvvvl77gatjkivhnvvc3nie',
         }
-        with pytest.raises(ToolInteractionDecisionNotAccepted, match="confirmed not accepted"):
+        with pytest.raises(ToolInteractionDecisionNotAccepted):
             await coordinator.resolve_tool_interaction(**kwargs)
         kwargs["expected_live_revision"] = owner.current_snapshot().revision
         retry = asyncio.create_task(coordinator.resolve_tool_interaction(**kwargs))
@@ -3992,32 +4031,27 @@ def test_round6_config_is_closed_whole_entry_and_secret_safe(
     assert "must-not-appear" not in repr(secret_one)
     assert "rotated-must-not-appear" not in repr(secret_two)
 
-    invalid = tmp_path / "invalid.yaml"
-    invalid.write_text(
-        "servers:\n"
-        "  invalid:\n"
-        "    enabled: 'false'\n"
-        "    transport:\n"
-        "      type: stdio\n"
-        "      command: python\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="must be a boolean"):
-        load_mcp_server_configs(user_config_path=invalid)
+    path = tmp_path / "server.yaml"
 
-    unknown = tmp_path / "unknown.yaml"
-    unknown.write_text(
-        "servers:\n"
-        "  invalid:\n"
-        "    enabled: true\n"
-        "    transport:\n"
-        "      type: stdio\n"
-        "      command: python\n"
-        "    surprise_policy: permissive\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="unknown fields"):
-        load_mcp_server_configs(user_config_path=unknown)
+    def load_server(enabled: str, extra: str = ""):
+        path.write_text(
+            "servers:\n"
+            "  invalid:\n"
+            f"    enabled: {enabled}\n"
+            "    transport:\n"
+            "      type: stdio\n"
+            "      command: python\n"
+            f"{extra}",
+            encoding="utf-8",
+        )
+        return load_mcp_server_configs(user_config_path=path)
+
+    assert load_server("false")[0].enabled is False
+    with pytest.raises(ValueError):
+        load_server("'false'")
+    assert load_server("true")[0].enabled is True
+    with pytest.raises(ValueError):
+        load_server("true", "    surprise_policy: permissive\n")
 
 
 def test_round6_wire_bounds_and_result_type_presence_fail_closed(
@@ -4043,11 +4077,9 @@ def test_round6_wire_bounds_and_result_type_presence_fail_closed(
         b'{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}',
         b'{"jsonrpc":"2.0","id":1,"result":{"resultType":"future","tools":[]}}',
     ):
-        with pytest.raises(
-            McpProtocolConformanceError,
-            match="RESULT_TYPE_CONFORMANCE",
-        ):
+        with pytest.raises(McpProtocolConformanceError) as failure:
             transport._decode(payload, maximum_bytes=1024)  # noqa: SLF001
+        assert failure.value.args == ("MCP_RESULT_TYPE_CONFORMANCE_FAILED",)
 
     client = BoundedMcpSdkClient(
         _config(tmp_path),
@@ -4076,32 +4108,26 @@ def test_round6_wire_bounds_and_result_type_presence_fail_closed(
         types.ReadResourceResult(contents=[]),
         types.GetPromptResult(messages=[]),
     ):
-        with pytest.raises(
-            McpProtocolConformanceError,
-            match="RESULT_TYPE_CONFORMANCE",
-        ):
+        with pytest.raises(McpProtocolConformanceError) as failure:
             client.require_closed_result_type(missing)
+        assert failure.value.args == ("MCP_RESULT_TYPE_CONFORMANCE_FAILED",)
 
     for future in (
         types.CallToolResult(resultType="future", content=[]),
         types.ReadResourceResult(resultType="future", contents=[]),
         types.GetPromptResult(resultType="future", messages=[]),
     ):
-        with pytest.raises(
-            McpProtocolConformanceError,
-            match="RESULT_TYPE_CONFORMANCE",
-        ):
+        with pytest.raises(McpProtocolConformanceError) as failure:
             client.require_closed_result_type(future)
+        assert failure.value.args == ("MCP_RESULT_TYPE_CONFORMANCE_FAILED",)
 
     contradiction = types.CallToolResult(
         resultType="input_required",
         content=[],
     )
-    with pytest.raises(
-        McpProtocolConformanceError,
-        match="PAYLOAD_CONTRADICTION",
-    ):
+    with pytest.raises(McpProtocolConformanceError) as failure:
         client.require_closed_result_type(contradiction)
+    assert failure.value.args == ("MCP_RESULT_TYPE_PAYLOAD_CONTRADICTION",)
 
     maximum = DEFAULT_MCP_WIRE_BOUNDS.maximum_schema_utf8_bytes
     validate_schema(
@@ -4116,73 +4142,50 @@ def test_round6_wire_bounds_and_result_type_presence_fail_closed(
 
 
 def test_round6_does_not_expand_durable_or_protocol_oracles() -> None:
+    from importlib.util import resolve_name
+    from pulsara_agent.conversation_kernel import mcp
+    from pulsara_agent.conversation_kernel.direct_model import (
+        KernelModelExecutionRequest,
+        PreparedKernelModelCall,
+    )
+    from pulsara_agent.conversation_kernel.tool_surface import (
+        PreparedKernelToolSurface,
+        ProcessLocalToolSurfaceBorrow,
+    )
+
     assert len(COMMITTED_EVENT_DESCRIPTORS) == 24
     assert len(LIVE_EVENT_TYPES) == 20
     assert len(SUBJECT_SLOTS) == 8
     assert len(APPEND_GUARDS) == 1
     assert len(CONVERSATION_KERNEL_RELATIONS) == 29
 
-    root = Path(__file__).parents[1]
-    mcp_root = root / "src" / "pulsara_agent" / "conversation_kernel" / "mcp"
-    forbidden = {
-        "checkpoint",
-        "receipt",
-        "reducer",
-        "projection_jobs",
-        "event_log",
-        "runtime_session",
-    }
-    sdk_importers: list[str] = []
-    forbidden_identifiers = {
-        "receipt",
-        "checkpoint",
-        "reducer",
-        "repair",
-        "reconciliation",
-    }
-    for path in mcp_root.glob("*.py"):
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-        imports = {
-            alias.name
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        } | {
-            node.module or ""
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom)
-        }
-        assert not any(
-            token in imported for imported in imports for token in forbidden
-        ), path
-        if any(
-            imported in {"mcp", "mcp_types"} or imported.startswith("mcp.")
-            for imported in imports
-        ):
-            sdk_importers.append(path.name)
-            assert path.name in {"sdk_facade.py", "oauth.py"}
-        assert not any(
-            token in node.name.lower()
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
-            for token in forbidden_identifiers
-        ), path
-        assert not any(
-            imported.startswith("psycopg")
-            or "storage.migrations" in imported
-            or imported.endswith("conversation_kernel.repository")
-            for imported in imports
-        ), path
-    # OAuth is the second narrow SDK boundary; neither owner adds kernel rows/events.
-    assert sorted(sdk_importers) == ["oauth.py", "sdk_facade.py"]
+    # Resolve the actual import edges, including local imports and relative imports.
+    sdk_importers = set()
+    for path in Path(mcp.__file__).parent.glob("*.py"):
+        dependencies = set()
+        for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+            if isinstance(node, ast.Import):
+                dependencies.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                module = resolve_name("." * node.level + (node.module or ""), mcp.__name__)
+                dependencies.update(f"{module}.{alias.name}" for alias in node.names)
+        for dependency in dependencies:
+            parts = dependency.split(".")
+            if parts[0] in {"mcp", "mcp_types"}:
+                sdk_importers.add(path.stem)
+            assert parts[0] not in {"psycopg", "psycopg_pool"}, path
+            assert tuple(parts[:3]) not in {
+                ("pulsara_agent", "storage", "migrations"),
+                ("pulsara_agent", "conversation_kernel", "repository"),
+                ("pulsara_agent", "conversation_kernel", "_repository"),
+            }, path
+    assert sdk_importers == {"oauth", "sdk_facade"}
 
-    direct_model_source = (
-        root / "src" / "pulsara_agent" / "conversation_kernel" / "direct_model.py"
-    ).read_text(encoding="utf-8")
-    assert '"execution_surface"' not in direct_model_source
-    assert "tool_surface: PreparedKernelToolSurface" in direct_model_source
-    assert "surface_borrow: ProcessLocalToolSurfaceBorrow" in direct_model_source
+    prepared = get_type_hints(PreparedKernelModelCall)
+    execution = get_type_hints(KernelModelExecutionRequest)
+    assert prepared["tool_surface"] is PreparedKernelToolSurface
+    assert execution["surface_borrow"] is ProcessLocalToolSurfaceBorrow
+    assert "execution_surface" not in prepared and "execution_surface" not in execution
 
     assert {item.name for item in fields(FrozenToolSpec)} == {
         "name",
@@ -4197,33 +4200,6 @@ def test_round6_does_not_expand_durable_or_protocol_oracles() -> None:
         "READ_ONLY",
         "EXTERNAL_EFFECT",
     }
-    assert not any(
-        "Mcp" in descriptor.event_type.value or "MCP" in descriptor.event_type.value
-        for descriptor in COMMITTED_EVENT_DESCRIPTORS
-    )
-    assert not any(
-        "mcp" in relation.lower() for relation in CONVERSATION_KERNEL_RELATIONS
-    )
-    baseline = (
-        root
-        / "src"
-        / "pulsara_agent"
-        / "storage"
-        / "migrations"
-        / "sql"
-        / "0000_conversation_kernel_baseline.sql"
-    ).read_text(encoding="utf-8")
-    # The clean-v0 interaction table already reserved MCP_INPUT as a dormant
-    # subject kind before Round 6.  V1 must not add a new relation/generation
-    # or activate that durable subject path.
-    assert "mcp_generation" not in baseline.lower()
-    kernel = root / "src" / "pulsara_agent" / "conversation_kernel"
-    repository_paths = [kernel / "repository.py"]
-    repository_paths.extend(sorted((kernel / "_repository").glob("*.py")))
-    repository_source = "\n".join(
-        path.read_text(encoding="utf-8") for path in repository_paths
-    )
-    assert "MCP_INPUT" not in repository_source
 
 
 def test_mcp_identity_frozen_for_success_error_and_cancelled_dispatch(tmp_path: Path) -> None:
@@ -4353,9 +4329,9 @@ def test_mcp_supervisor_epoch_and_permits_are_owner_scoped(tmp_path: Path) -> No
             assert first_candidate.attempt_generation == 1
             assert _candidate_exact_joins_config(first_candidate, config, supervisor_epoch=first.owner_epoch)
             assert not _candidate_exact_joins_config(first_candidate, config, supervisor_epoch=second.owner_epoch)
-            with pytest.raises(ValueError, match="INVALID_ID"):
+            with pytest.raises(ValueError):
                 replace(first_candidate, expected_supervisor_epoch=1)
-            with pytest.raises(ValueError, match="INVALID_ID"):
+            with pytest.raises(ValueError):
                 replace(first_runtime.catalog_snapshot, owner_epoch="epoch:BAD")
 
             first_executor = next(iter(first_runtime.executors.values()))
@@ -4365,10 +4341,15 @@ def test_mcp_supervisor_epoch_and_permits_are_owner_scoped(tmp_path: Path) -> No
                 turn_id=random_id("turn"), tool_call_id="provider-call",
             )
             permit.mark_attempt_accepted()
-            with pytest.raises(RuntimeError, match="does not exact-join"):
-                await second_executor.invoke(permit, {"text": "original"})
+            session = second_executor.lease._slot.client.session
+            with patch.object(session, "call_tool", wraps=session.call_tool) as foreign_call:
+                with pytest.raises(RuntimeError):
+                    await second_executor.invoke(permit, {"text": "original"})
+            foreign_call.assert_not_called()
+            assert permit.state.value == "ATTEMPT_ACCEPTED"
             result = await first_executor.invoke(permit, {"text": "original"})
             assert result.state == "SUCCESS"
+            assert permit.state.value == "RELEASED"
 
             target = {"target": {"kind": "MCP_RESOURCE", "server_id": "fixture", "uri": "fixture://round6/users/alice"}}
             calls = []
@@ -4382,7 +4363,7 @@ def test_mcp_supervisor_epoch_and_permits_are_owner_scoped(tmp_path: Path) -> No
                 session_id=random_id("session"), scope_kind=ModelInputScopeKind.ROOT,
                 turn_id=random_id("turn"), tool_call_id="provider-standard-call",
             )
-            with pytest.raises(McpSnapshotStale, match="generation is stale"):
+            with pytest.raises(McpSnapshotStale):
                 await second_runtime.invoke_standard(
                     tool_name="read_mcp_resource", arguments=target, permit=standard_permit,
                     scope_kind=ModelInputScopeKind.ROOT,

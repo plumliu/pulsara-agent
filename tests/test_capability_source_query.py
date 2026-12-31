@@ -7,7 +7,7 @@ from threading import Event
 import pytest
 from jsonschema import Draft202012Validator
 from pulsara_agent.capability.source_query import parse_query, query_output_schema
-from pulsara_agent.conversation_kernel.capability_query import CapabilitySourceQuery
+from pulsara_agent.conversation_kernel.capability_query import CapabilitySourceQuery, _status
 from pulsara_agent.model_input.contracts import ModelInputScopeKind
 from pulsara_agent.plugins.contracts import (
     PluginInspectionOutcome,
@@ -74,10 +74,8 @@ def test_root_lists_local_and_bundled_definitions_as_minimal_records(tmp_path):
         )
         target = installed.business_value.public_fields["target"]
         listing = await query(service, {"kind": "SKILL"})
-        assert listing["content"][0] == {
-            "type": "text",
-            "value": "技能列表按来源列出定义，范围包括已禁用和当前未选择的副本。\n",
-        }
+        assert listing["meta"]["status"] == "SUCCESS"
+        assert listing["content"][0]["type"] == "text"
         row = next(item for item in records(listing) if item["target"] == target)
         assert set(row) == {"target", "name", "description", "source", "status"}
         assert row["source"] == {"kind": "LOCAL", "scope": "WORKSPACE"}
@@ -172,18 +170,13 @@ def test_current_project_selection_applies_to_the_user_and_workspace_copies(tmp_
         )
         listing = await query(service, {"kind": "SKILL"})
         by_target = {row["target"]["skill_path"]: row for row in records(listing)}
-        assert (
-            "当前未选择"
-            in by_target[user.business_value.public_fields["target"]["skill_path"]][
-                "status"
-            ]
-        )
-        assert (
-            "当前已选择"
-            in by_target[project.business_value.public_fields["target"]["skill_path"]][
-                "status"
-            ]
-        )
+        user_row = by_target[user.business_value.public_fields["target"]["skill_path"]]
+        project_row = by_target[project.business_value.public_fields["target"]["skill_path"]]
+        assert user_row["source"]["scope"] == "USER"
+        assert project_row["source"]["scope"] == "WORKSPACE"
+        assert user_row["status"] == _status(enabled=True, selected=False)
+        assert project_row["status"] == _status(enabled=True, selected=True)
+        assert user_row["status"] != project_row["status"]
         await service.mcp.aclose()
 
     asyncio.run(run())
@@ -280,10 +273,10 @@ def test_local_declaration_list_does_not_materialize_credentials_or_runtime_conf
         unknown = await query(
             service, {"kind": "MCP", "target": mcp_target(service, "private-docs")}
         )
-        assert (
-            unknown["meta"]["status"] == "ERROR"
-            and "目录未知" in unknown["content"][0]["value"]
-        )
+        assert unknown["meta"]["status"] == "ERROR"
+        assert [part["type"] for part in unknown["content"]] == ["text"]
+        assert "bearer" not in json.dumps(unknown)
+        assert "https://docs.example/mcp" not in json.dumps(unknown)
         await service.mcp.aclose()
 
     asyncio.run(run())
@@ -300,15 +293,18 @@ def test_exact_current_plugin_configuration_reports_corrupt_state(tmp_path, kind
             else hook_target(service, plugin="example")
         )
         store = service.plugins._store()
-        store.layout(installed.identity).state_path.write_text("broken JSON")
+        layout = store.layout(installed.identity)
+        assert store.read_state(layout) is not None
+        layout.state_path.write_text("broken JSON")
+        with pytest.raises(ValueError) as failure:
+            store.read_state(layout)
         value = await query(service, {"kind": kind, "target": target})
         assert (
             value["meta"]["status"] == "ERROR" and value["content"][0]["type"] == "text"
         )
-        assert (
-            "JSON" in value["content"][0]["value"]
-            or "Expecting" in value["content"][0]["value"]
-        )
+        assert str(failure.value) in value["content"][0]["value"]
+        assert not records(value)
+        assert layout.state_path.read_text() == "broken JSON"
         await service.mcp.aclose()
 
     asyncio.run(run())

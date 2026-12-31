@@ -12,6 +12,7 @@ from pulsara_agent.conversation_kernel.tool_outputs import assemble_tool_busines
 from pulsara_agent.conversation_kernel.content_parts import ResultPart
 from pulsara_agent.identity import random_id
 from tests.support.images import bound_test_image
+from tests.support.tool_outputs import reassemble_split_object
 
 
 @pytest.fixture
@@ -58,9 +59,7 @@ def test_long_object_splits_its_deterministic_json_without_structural_shards(ide
     selected = list(pages(identities, value))
     assert len(selected) > 3
     assert all(page.estimated_tokens <= 12000 for page in selected)
-    assert all("[JSON 正文片段]" in page.body for page in selected)
-    plain = "".join(page.body.replace("[JSON 正文片段]\n", "") for page in selected)
-    assert plain.encode() == project_tool_result_export(value)
+    assert reassemble_split_object(selected).encode() == project_tool_result_export(value)
     assert all(page.status == "ERROR" for page in selected)
 
 
@@ -111,7 +110,11 @@ def test_unsupported_image_text_projection_advances_and_is_frozen(identities):
     page = project_native_tool_page(session_id=identities[0], entry_id=identities[1], value=value,
         image_reader=never_read, image_dimensions=lambda _ref: (8,9), supports_images=False)
     assert page.status == "ERROR" and page.images == () and page.next is None
-    assert page.body.index("before") < page.body.index("当前模型不支持图片输入，未交付实际图片。") < page.body.index("after")
+    (segment, error), = page.range.image_errors
+    (image_segment, offset), = page.image_positions
+    assert image_segment == segment == 2
+    assert page.body[:offset].index("before") < page.body[:offset].index(saved.image_ref)
+    assert page.body[offset:] == error + "\nafter"
     restored = project_native_tool_page(session_id=identities[0], entry_id=identities[1], value=value,
         image_reader=never_read, image_dimensions=lambda _ref: (8,9), frozen_range=page.range, frozen_next=page.next)
     assert restored.body == page.body and restored.range == page.range

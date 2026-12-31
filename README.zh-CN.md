@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.4"><strong>下载桌面版</strong></a> ·
+  <a href="https://github.com/plumliu/pulsara-agent/releases"><strong>下载桌面版</strong></a> ·
   <a href="INSTALL.zh-CN.md">安装说明</a> ·
   <a href="#从草图到会转动的土星">演示</a> ·
   <a href="README.md">English</a>
@@ -64,9 +64,9 @@ https://github.com/user-attachments/assets/9d4eded1-ab7a-4756-bbaa-67c1f77b019a
 
 ## 安装和开始使用
 
-[下载 Pulsara 0.2.0-alpha.4 的 macOS 安装包](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.4/Pulsara-0.2.0-alpha.4-macos-arm64.dmg) · macOS 15 或更高版本 · Apple Silicon
+[查看已发布的 macOS 安装包](https://github.com/plumliu/pulsara-agent/releases) · macOS 15 或更高版本 · Apple Silicon
 
-**从 alpha.3 或更早的发布版升级前，请先备份。** 新版需要重置旧版数据库，会永久删除本地配置、会话、附件和数据目录内的快速开始文件。详情见[安装说明](INSTALL.zh-CN.md)。
+升级前请完全退出 Pulsara。若新版提示数据不兼容，重置会永久删除本地配置、会话、附件和快速开始文件。详情见[安装说明](INSTALL.zh-CN.md)。
 
 1. 打开 DMG，把 Pulsara 拖到「应用程序」，推出 DMG 后启动应用。
 2. 进入「设置 → 模型连接 → 添加连接」，选择提供方、模型和 API 协议，按提示完成认证。

@@ -106,7 +106,7 @@ def test_replaced_input_definition_cannot_keep_obsolete_instance_reference():
         "docs", "https://example.org/mcp", (), connection_inputs=inputs
     )
     assert resolve_connection_overlay(server, old, owner=owner).auth == old.auth
-    with pytest.raises(ValueError, match="immutable"):
+    with pytest.raises(ValueError):
         resolve_connection_overlay(
             replace(server, connection_inputs=type(inputs)()), old, owner=owner
         )

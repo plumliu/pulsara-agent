@@ -23,6 +23,7 @@ import { SessionSearchDialog } from '../components/session-search-dialog';
 import { SessionRenameDialog } from '../components/session-rename-dialog';
 import { SessionDeletionDialog } from '../components/session-deletion-dialog';
 import { SettingsView, type SettingsSection } from '../components/settings-view';
+import { PermissionSettings } from '../components/system-permissions';
 import { ToolResultDisplayContext, readSavedToolResultDisplay } from '../lib/tool-result-display';
 import { PromptDraftStore } from '../lib/prompt-draft';
 import { SessionSuggestionCache, SessionToolDecisionStore } from '../lib/session-ephemeral-results';
@@ -1341,6 +1342,7 @@ export default function PulsaraApp({ adapter = defaultAdapter, onStartupSettled 
       {activeView === 'scheduled' && <ScheduledTasksView onNotify={notify} focusTaskId={focusScheduledTaskId} modelCatalogLoading={bootstrap?.model_catalog_loading} modelConfigurations={bootstrap?.model_configurations ?? []} onCreateSession={createScheduledSession} api={scheduledApi} sessions={sessionList} ready={databaseState === 'ready' && userServiceStatus === 'online'} onOpenSettings={section => navigate('settings', section)} onOpenSession={openSession} />}
       {activeView === 'memory' && <MemoryView onNotify={notify} api={adapter.memory} databaseState={databaseState} runtimeStatus={userServiceStatus} onReconnect={reconnectUserService} onOpenSettings={() => navigate('settings', 'local')} />}
 
+      {startupSettled && <PermissionSettings guide />}
       {searchOpen && <SessionSearchDialog adapter={adapter} available={databaseState === 'ready' && Boolean(bootstrap)}
         onClose={() => setSearchOpen(false)} onOpen={session => {
           changeSessionList(current => current.some(item => item.id === session.id)

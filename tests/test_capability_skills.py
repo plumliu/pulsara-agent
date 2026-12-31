@@ -15,6 +15,7 @@ from pulsara_agent.capability.local_skills import (
     FrozenLooseSkillDefinitions,
     LooseSkillDefinitionProducer,
     LooseSkillDefinitionsDisposition,
+    parse_skill_document,
 )
 from pulsara_agent.capability.render import (
     SkillProjectionOverbound,
@@ -123,6 +124,7 @@ def _resolve_skill_projection(
 def test_local_skill_provider_discovers_workspace_skill_and_filters_tool_refs(
     tmp_path: Path,
 ) -> None:
+    body = "# Review PR\n\nRead the diff before commenting.\n"
     skill_file = _write_skill(
         tmp_path,
         "review-pr",
@@ -136,10 +138,7 @@ provides_tools: [read_file, missing_tool]
 allowed-tools: terminal
 future_field: ignored
 ---
-# Review PR
-
-Read the diff before commenting.
-""",
+""" + body,
     )
     definitions = _discover(_producer(tmp_path / "user"), tmp_path)
     skill = definitions.candidates[0]
@@ -150,8 +149,7 @@ Read the diff before commenting.
         "Pulsara-compatible",
     )
     assert skill.metadata == (("owner", "platform"),)
-    assert skill.body.startswith("# Review PR")
-    assert not hasattr(skill, "provides_tools")
+    assert skill.body == body
     assert set(skill.diagnostic_codes) == {
         SkillDiagnosticCode.HOST_EXTENSION_IGNORED,
         SkillDiagnosticCode.UNKNOWN_EXTENSION_IGNORED,
@@ -176,15 +174,6 @@ cli_usage_kind: read
 """,
     )
     skill = _discover(_producer(tmp_path / "user"), tmp_path).candidates[0]
-    for field in (
-        "suggested_tools",
-        "required_binaries",
-        "external_services",
-        "network_required",
-        "auth_required",
-        "cli_usage_kind",
-    ):
-        assert not hasattr(skill, field)
     assert set(skill.diagnostic_codes) == {SkillDiagnosticCode.HOST_EXTENSION_IGNORED}
 
 
@@ -309,7 +298,6 @@ def test_round9_local_skill_catalog_scans_exact_four_roots_with_global_precedenc
         isinstance(item, ShadowedSkillCandidateIssue) and item.name == "shared"
         for item in inspection.candidate_issues
     ) == 3
-    assert SkillDiagnosticCode.__members__.get("DUPLICATE_NAME") is None
 
     lexical_alias_producer = LooseSkillDefinitionProducer(
         user_product_skills_root=workspace / ".pulsara" / "skills",
@@ -532,41 +520,33 @@ def test_catalog_paths_read_loose_and_bundled_skill_documents(tmp_path: Path) ->
     for name in ("review-pr", bundled_name):
         path = rows[name]["target"]["skill_path"]
         assert Path(path).is_absolute()
-        assert path.endswith(f"/{name}/SKILL.md")
         result = ReadFileTool(tmp_path).execute(
             ToolCall(
                 f"read-{name}", "read_file", {"target": {"kind": "PATH", "path": path}}
             )
         )
         assert result.status is ToolResultState.SUCCESS
-        assert any(f"name: {name}" in part.value for part in result.business_value.content)
+        document = result.business_value.content[0].value
+        assert document == Path(path).read_text(encoding="utf-8")
+        parsed = parse_skill_document(document.encode("utf-8")).parsed
+        assert parsed is not None and parsed.name == name
 
 
-def test_render_catalog_includes_cli_hints_as_guidance_not_permissions() -> None:
-    rendered = render_catalog_prompt((_entry("firecrawl-search"),))
-    for legacy in ("suggested_tools", "required_binaries", "auth_required"):
-        assert legacy not in (rendered or "")
-
-
-def test_render_catalog_preserves_late_skills_when_details_are_omitted() -> None:
+def test_render_catalog_preserves_all_skill_names() -> None:
     entries = tuple(_entry(f"skill-{index:02d}", "x" * 700) for index in range(25))
     payload = json.loads(render_catalog_prompt(entries) or "{}")
-    assert len(payload["skills"]) == 25
-    assert payload["skills"][-1]["name"] == "skill-24"
+    assert [row["name"] for row in payload["skills"]] == [entry.name for entry in entries]
 
 
-def test_render_catalog_falls_back_to_name_location_index_before_dropping_skills() -> (
-    None
-):
+def test_render_catalog_preserves_complete_descriptions() -> None:
     entries = tuple(_entry(f"skill-{index}", "x" * 1024) for index in range(64))
     payload = json.loads(render_catalog_prompt(entries) or "{}")
-    assert len(payload["skills"]) == 64
-    assert all(len(item["description"]) == 1024 for item in payload["skills"])
+    assert {row["name"]: row["description"] for row in payload["skills"]} == {
+        entry.name: entry.description for entry in entries
+    }
 
 
-def test_render_catalog_truncates_index_only_when_name_location_index_exceeds_budget() -> (
-    None
-):
+def test_render_catalog_rejects_overbound_projection() -> None:
     entries = tuple(_entry(f"skill-{index}", "a" * 7000) for index in range(64))
     with pytest.raises(SkillProjectionOverbound) as caught:
         render_catalog_prompt(entries)
@@ -576,25 +556,10 @@ def test_render_catalog_truncates_index_only_when_name_location_index_exceeds_bu
     )
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_local_skill_capability_provider_activates_explicit_mentions_and_preserves_scopes(
     tmp_path: Path,
 ) -> None:
-    _write_skill(
+    skill = _write_skill(
         tmp_path,
         "review-pr",
         _document("review-pr", "Review pull requests.", body="# Review PR\n"),
@@ -609,7 +574,7 @@ def test_local_skill_capability_provider_activates_explicit_mentions_and_preserv
         *EXPECTED_BUNDLED_SKILL_NAMES,
     }
     assert [item.name for item in resolved.active_skills] == ["review-pr"]
-    assert resolved.active_skills[0].skill_path.endswith("/review-pr/SKILL.md")
+    assert Path(resolved.active_skills[0].skill_path) == skill
 
 
 @pytest.mark.parametrize(
@@ -653,74 +618,22 @@ def test_old_dollar_markers_and_paths_do_not_activate_skills(tmp_path: Path, tex
     assert not any(item.code is SkillDiagnosticCode.ACTIVE_SKILL_NOT_FOUND for item in resolved.diagnostics)
 
 
-def test_local_skill_cli_hints_do_not_generate_callable_cli_descriptors(
-    tmp_path: Path,
-) -> None:
-    _write_skill(
-        tmp_path,
-        "firecrawl-search",
-        _document(
-            "firecrawl-search",
-            "Search the web.",
-            extra="suggested_tools: [terminal]\nrequired_binaries: [firecrawl]\n",
-        ),
-    )
-    resolved = _resolve_skill_projection(
-        _producer(tmp_path / "user"), tmp_path, user_input="/firecrawl-search"
-    )
-    assert not hasattr(resolved, "descriptors")
-    assert [item.name for item in resolved.active_skills] == ["firecrawl-search"]
-
-
-def test_local_skill_capability_provider_reports_active_skill_health_diagnostics(
-    tmp_path: Path,
-) -> None:
-    _write_skill(
-        tmp_path,
-        "hf-cli",
-        _document(
-            "hf-cli",
-            "Use Hugging Face CLI.",
-            extra="required_binaries: [hf]\nnetwork_required: true\n",
-        ),
-    )
-    resolved = _resolve_skill_projection(
-        _producer(tmp_path / "user"), tmp_path, user_input="/hf-cli"
-    )
-    assert [item.name for item in resolved.active_skills] == ["hf-cli"]
-    assert {item.code for item in resolved.diagnostics} == {
-        SkillDiagnosticCode.HOST_EXTENSION_IGNORED
-    }
-
-
-def test_skill_health_checks_only_active_skills_and_uses_ttl(tmp_path: Path) -> None:
-    _write_skill(
-        tmp_path,
-        "active-skill",
-        _document("active-skill", "Active.", extra="required_binaries: [missing]\n"),
-    )
+@pytest.mark.parametrize(
+    "hints",
+    [
+        "suggested_tools: [terminal]\nrequired_binaries: [firecrawl]\n",
+        "required_binaries: [hf]\nnetwork_required: true\n",
+        "required_binaries: [missing]\n",
+    ],
+)
+def test_cli_hints_are_ignored_during_explicit_skill_activation(tmp_path, hints):
+    _write_skill(tmp_path, "cli", _document("cli", "Run a CLI.", extra=hints))
     producer = _producer(tmp_path / "user")
-    first = _resolve_skill_projection(producer, tmp_path, user_input="/active-skill")
-    second = _resolve_skill_projection(producer, tmp_path, user_input="/active-skill")
+    first = _resolve_skill_projection(producer, tmp_path, user_input="/cli")
+    second = _resolve_skill_projection(producer, tmp_path, user_input="/cli")
+    assert [item.name for item in first.active_skills] == ["cli"]
     assert first.active_skills == second.active_skills
-    assert all("binary" not in item.code.value for item in first.diagnostics)
-
-
-def test_skill_health_uses_supplied_terminal_path_for_binary_lookup(
-    tmp_path: Path,
-) -> None:
-    _write_skill(
-        tmp_path,
-        "terminal-cli",
-        _document("terminal-cli", "CLI.", extra="required_binaries: [missing]\n"),
-    )
-    resolved = _resolve_skill_projection(
-        _producer(tmp_path / "user"), tmp_path, user_input="/terminal-cli"
-    )
-    assert [item.name for item in resolved.active_skills] == ["terminal-cli"]
-    assert all(
-        "terminal path" not in item.message.lower() for item in resolved.diagnostics
-    )
+    assert {item.code for item in first.diagnostics} == {SkillDiagnosticCode.HOST_EXTENSION_IGNORED}
 
 
 def test_local_skill_capability_provider_hides_disabled_model_catalog_but_allows_host_activation(

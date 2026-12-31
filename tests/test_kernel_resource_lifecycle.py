@@ -126,17 +126,19 @@ def test_failed_initialization_retries_only_after_complete_cleanup(monkeypatch):
         core, leases, _entered, release = resources(monkeypatch)
         release.set()
         attempts = 0
+        failure = OSError("constructor failed")
 
         def repository(*_args, **_kwargs):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                raise OSError("constructor failed")
+                raise failure
             return SimpleNamespace()
 
         monkeypatch.setattr(host, "ConversationKernelRepository", repository)
-        with pytest.raises(OSError, match="constructor failed"):
+        with pytest.raises(OSError) as caught:
             await core.prepare_resources()
+        assert caught.value is failure
         assert leases[0].released and core._resource_initialization.cleanup_complete
         assert core._repository is None
         await core.prepare_resources()
@@ -156,18 +158,27 @@ def test_unconfirmed_candidate_cleanup_retains_lease_and_forbids_retry(monkeypat
             async def aclose(self, **_kwargs):
                 raise OSError("physical history cleanup unconfirmed")
 
+        failure = RuntimeError("IO construction failed")
+
+        def fail_io(**_kwargs):
+            raise failure
+
         monkeypatch.setattr(host, "HistoryProjectionMaintainer", UnstoppedHistory)
-        monkeypatch.setattr(host, "KernelSessionIO", lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("IO construction failed")))
+        monkeypatch.setattr(host, "KernelSessionIO", fail_io)
         for _ in range(2):
-            with pytest.raises(RuntimeError, match="IO construction failed"):
+            with pytest.raises(RuntimeError) as caught:
                 await core.prepare_resources()
+            assert caught.value is failure
         initialization = core._resource_initialization
         assert len(leases) == 1 and not leases[0].released
         assert initialization.access is leases[0]
         assert initialization.history is not None and not initialization.cleanup_complete
         assert core._repository is None and core.has_database_resources
-        with pytest.raises(RuntimeError, match="physical close is unconfirmed"):
+        with pytest.raises(RuntimeError) as closing:
             await core.shutdown()
+        assert closing.value is not failure
+        assert initialization.history is not None and not initialization.history.physical_close_complete
+        assert not initialization.cleanup_complete and core.has_database_resources
         assert not leases[0].released and not core._closed
         # The fake owns no worker; manually release only after the assertions.
         leases[0].release()

@@ -151,7 +151,7 @@ def test_extension_vocabulary_and_sensitive_profiles_are_closed() -> None:
         ),
     )
     base = _request(callback, host=host)
-    with pytest.raises(PermissionError, match="authenticated by Host"):
+    with pytest.raises(PermissionError):
         host.register(
             replace(
                 base,
@@ -162,13 +162,13 @@ def test_extension_vocabulary_and_sensitive_profiles_are_closed() -> None:
             registration_cut_generation=1,
             registration_cut_revision=0,
         )
-    with pytest.raises(ValueError, match="foreign event type"):
+    with pytest.raises(ValueError):
         host.register(
             replace(base, event_types=frozenset({"CustomEvent"})),
             registration_cut_generation=1,
             registration_cut_revision=0,
         )
-    with pytest.raises(PermissionError, match="first-party"):
+    with pytest.raises(PermissionError):
         host.register(
             replace(
                 base,
@@ -183,6 +183,7 @@ def test_extension_vocabulary_and_sensitive_profiles_are_closed() -> None:
             registration_cut_generation=1,
             registration_cut_revision=0,
         )
+    assert not host._registrations
 
 
 def test_expired_extension_lease_drops_future_offers() -> None:

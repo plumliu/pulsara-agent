@@ -48,9 +48,11 @@ for (const present of [true, false]) for (const mode of ['keep','all']) {
 }
 
 test('cleanup failure reaches the uninstaller and invalid modes do nothing', async () => {
-  const value = fixture(true, new Error('busy'));
-  await assert.rejects(value.run('all'), /busy/);
+  const failure = new Error('busy');
+  const value = fixture(true, failure);
+  await assert.rejects(value.run('all'), error => error === failure);
+  assert.deepEqual(value.calls, ['inspect', 'cleanup:all']);
   const invalid = fixture(true);
-  await assert.rejects(invalid.run('other'), /无效/);
+  await assert.rejects(invalid.run('other'), {name:'Error'});
   assert.deepEqual(invalid.calls, []);
 });

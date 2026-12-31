@@ -17,11 +17,14 @@ from typing import TYPE_CHECKING, Mapping, Protocol
 
 from jsonschema import ValidationError
 
-from pulsara_agent.code_mode.contracts import CellParticipationObserver
+from pulsara_agent.code_mode.contracts import CellParticipationObserver, CodeModeInvocation
 
 if TYPE_CHECKING:
     from pulsara_agent.code_mode.host import CodeModeHost
+    from pulsara_agent.computer_use.context import ComputerInput
+    from pulsara_agent.computer_use.runtime import ComputerRuntime
     from pulsara_agent.conversation_kernel.decision_tools import KernelDecisionToolPort
+    from pulsara_agent.model_input.contracts import FrozenCompiledModelInput, FrozenProviderInputItem
     from .capability_management_execution import CapabilityManagementCall
 
 
@@ -103,7 +106,11 @@ from pulsara_agent.llm.input import (
 )
 from pulsara_agent.tools.builtins.workspace import WritePathScope
 from pulsara_agent.tools.builtins.media import MEDIA_TOOL_NAMES, MediaTool
-from pulsara_agent.conversation_kernel.tool_invocations import current_tool_invocation, ToolInvocationSourceKind
+from pulsara_agent.conversation_kernel.tool_invocations import (
+    current_code_invocation,
+    current_tool_invocation,
+    ToolInvocationSourceKind,
+)
 from pulsara_agent.tools.builtins.presentation import OpenInPulsaraTool
 from pulsara_agent.tools.builtins.todo import (
     TodoTool,
@@ -200,6 +207,7 @@ from .mcp.meta import (
 
 
 from .tool_runtime_bindings import (
+    computer_effect_class,
     _TERMINAL_PROCESS_ACTION_EFFECTS as _TERMINAL_PROCESS_ACTION_EFFECTS,
     ProductionBuiltinExecutorBinding as ProductionBuiltinExecutorBinding,
     _builtin_physical_effect_contract as _builtin_physical_effect_contract,
@@ -227,7 +235,6 @@ from .tool_runtime_surface import _ToolSurfaceOperations, _mcp_executor_capabili
 from .tool_runtime_schema import (
     _tool_argument_error_message,
     _validate_builtin_call_schema as _validate_builtin_call_schema,
-    _json_schema_value as _json_schema_value,
     _thaw_json as _thaw_json,
 )
 
@@ -642,6 +649,7 @@ class DirectKernelToolPort(
             WriteFileTool(
                 root,
                 result_source_reader=result_source_reader,
+                image_reader=image_reference_read_port,
                 user_home_resolution=frozen_user_home,
             ),
             OpenInPulsaraTool(root, user_home_resolution=frozen_user_home, host_session_id=host_owner_id, root_session_id=session_id),
@@ -706,6 +714,7 @@ class DirectKernelToolPort(
         self._code_mode_read_outcome = None
         self._memory: KernelMemoryToolPort | None = None
         self._decision: KernelDecisionToolPort | None = None
+        self._computer: ComputerRuntime | None = None
         self._interaction: KernelToolInteractionPort | None = None
         self._capability_reload: KernelCapabilityReloadPort | None = None
         self._capability_management = None
@@ -768,6 +777,40 @@ class DirectKernelToolPort(
                 raise RuntimeError("Decision tool port is already bound")
             self._decision = port
             self._surface_generation += 1
+
+    def bind_computer_port(self, port: ComputerRuntime) -> None:
+        with self._surface_lock:
+            self._require_builtin_composition_preparing_locked()
+            if (self._computer is not None or port.tool_names != frozenset({"computer"})
+                    or port.session_id != self._session_id):
+                raise RuntimeError("computer requires exactly one script execution owner")
+            self._computer = port
+            self._surface_generation += 1
+
+    def freeze_computer_input(
+        self, items: tuple[FrozenProviderInputItem, ...], compiled: FrozenCompiledModelInput, epoch_nonce: object
+    ) -> ComputerInput:
+        if self._computer is None:
+            raise RuntimeError("computer is not bound")
+        return self._computer.freeze_input(items, compiled, epoch_nonce)
+
+    def computer_select_failed(self, cell_id: str) -> None:
+        if self._computer is not None:
+            self._computer.select_failed(cell_id)
+
+    async def computer_compacted(self) -> str | None:
+        if self._computer is not None:
+            return await self._computer.compacted()
+        return None
+
+    def require_computer_invocation(self, invocation: CodeModeInvocation) -> None:
+        if (self._code_mode is None or not self._code_mode.owns_invocation(invocation)
+                or invocation.tool_name != "computer"
+                or invocation.snapshot.request.session_id != self._session_id
+                or invocation.snapshot.canonical_identity.conversation_scope_kind is not ModelInputScopeKind.ROOT
+                or invocation.snapshot.canonical_facts.run_permission_snapshot.effective_mode
+                is not PermissionMode.BYPASS_PERMISSIONS):
+            raise RuntimeError("computer requires a live ROOT bypass-permissions Cell")
 
     def decision_available(self) -> bool:
         if self._decision is None:
@@ -904,13 +947,22 @@ class DirectKernelToolPort(
         return self._terminal.workspace_root
 
 
-    @staticmethod
-    def _entry_unavailable(tool_name: str, borrow: ProcessLocalToolSurfaceBorrow, arguments: Mapping[str, object]) -> str | None:
+    def _entry_unavailable(self, tool_name: str, borrow: ProcessLocalToolSurfaceBorrow, arguments: Mapping[str, object]) -> str | None:
         scope = borrow.prepared.access.conversation_scope_kind
         source = current_tool_invocation.get()
         code = (borrow.code_cell_id is not None and source is not None
             and source.kind is ToolInvocationSourceKind.CODE_MODE_CALL
             and source.tool_name == tool_name and scope is ModelInputScopeKind.ROOT)
+        if tool_name == "computer":
+            invocation = current_code_invocation.get()
+            if (not code or invocation is None or self._code_mode is None
+                    or not self._code_mode.owns_invocation(invocation)
+                    or invocation.tool_name != tool_name or invocation.cell_id != borrow.code_cell_id
+                    or invocation.snapshot.tool_directory.execution_bindings is not borrow.prepared.execution_bindings
+                    or source.source_exec_attempt_id != invocation.source_exec_attempt_id
+                    or source.call_sequence != invocation.sequence
+                    or source.original_arguments != freeze_json(arguments)):
+                return "tool unavailable: computer"
         if tool_name in {"decide", "run_agent", "wait_agent"}:
             if not code:
                 if scope is ModelInputScopeKind.SUBAGENT:
@@ -982,9 +1034,8 @@ class DirectKernelToolPort(
             execution_catalog_entry(tool_name, code_mode=surface_borrow.code_cell_id is not None) if isinstance(binding.execution_policy, BuiltinExecutionPolicyRef) else None
         )
         if entry is not None:
-            schema = _json_schema_value(execution_catalog_entry(tool_name, code_mode=surface_borrow.code_cell_id is not None).descriptor.input_schema)
             try:
-                _validate_builtin_call_schema(tool_name, schema, arguments)
+                _validate_builtin_call_schema(tool_name, entry.descriptor.input_schema, arguments)
             except ValidationError as exc:
                 return reject(
                     KernelToolAuthorizationKind.INVALID_ARGUMENTS,
@@ -1391,7 +1442,11 @@ class DirectKernelToolPort(
             self._media_tasks.discard(current)
 
     async def _invoke_code_mode_control(self, tool_name, arguments, context):
-        from pulsara_agent.code_mode.contracts import CodeModeError
+        from pulsara_agent.code_mode.contracts import (
+            CodeModeError,
+            EXEC_CELL_DEFAULT_YIELD_MS,
+            MANAGE_CELL_DEFAULT_YIELD_MS,
+        )
         from pulsara_agent.conversation_kernel.content_parts import ResultPart
         from pulsara_agent.ports.tool_execution import ToolBusinessValue
         target = None
@@ -1417,12 +1472,29 @@ class DirectKernelToolPort(
                 await self._code_mode_freeze_source(attempt_id=context.attempt_id, source=source)
                 directory = context.code_mode_snapshot.tool_directory
                 catalog = {spec.name:{'parameters':thaw_json(spec.parameters)} for spec in directory.tool_specs}
-                cell_id = await self._code_mode.start(source=source, source_exec_attempt_id=context.attempt_id,
+                launch = await self._code_mode.start(source=source, source_exec_attempt_id=context.attempt_id,
                     turn_id=context.turn_id, snapshot=context.code_mode_snapshot,
                     decision_available=context.code_mode_snapshot.decision_available,
                     tool_catalog=catalog, invoke=self._code_mode_invoke)
-                target = {'kind':'CELL','cell_id':cell_id}
-                business = ToolBusinessValue(public_fields={'target':target}, content=(ResultPart('text','已接纳脚本执行。'),))
+                target = {'kind': 'CELL', 'cell_id': launch.cell_id}
+                caller_cancelled = False
+                try:
+                    launch = await self._code_mode.wait_for_launch(
+                        launch, arguments.get('yield_time_ms', EXEC_CELL_DEFAULT_YIELD_MS)
+                    )
+                except asyncio.CancelledError:
+                    # Admission has already succeeded. Settle the known target
+                    # before the executor propagates the caller's cancellation.
+                    caller_cancelled = True
+                    launch = self._code_mode.find_cell_snapshot(launch.cell_id) or launch
+                return KernelToolResult(
+                    state='SUCCESS',
+                    content=ToolBusinessValue(public_fields={
+                        'target': target,
+                        'meta': {'cell_status': launch.state, 'pending_calls': launch.pending_calls},
+                    }, content=()),
+                    caller_cancelled_while_running=caller_cancelled,
+                )
             else:
                 cell_id = arguments['target']['cell_id']
                 action = arguments['action']
@@ -1445,7 +1517,7 @@ class DirectKernelToolPort(
                     captured = self._code_mode.capture_cell(cell_id)
                     target = arguments['target']
                     observation = (await self._code_mode.stop(cell_id) if action == 'stop'
-                                   else await self._code_mode.wait_state(cell_id, arguments.get('yield_time_ms', 1000)))
+                                   else await self._code_mode.wait_state(cell_id, arguments.get('yield_time_ms', MANAGE_CELL_DEFAULT_YIELD_MS)))
                     state, pending_calls = observation['state'], observation['pending_calls']
                     parts = []
                     if action == 'stop':
@@ -1514,8 +1586,8 @@ class DirectKernelToolPort(
         entry_error = self._entry_unavailable(tool_name, invocation_context.surface_borrow, arguments)
         if entry_error:
             raise RuntimeError(entry_error)
-        if tool_name == "decide" and invocation_context.effective_permission_mode is not PermissionMode.BYPASS_PERMISSIONS:
-            raise RuntimeError("decide requires ROOT bypass-permissions mode")
+        if tool_name in {"decide", "computer"} and invocation_context.effective_permission_mode is not PermissionMode.BYPASS_PERMISSIONS:
+            raise RuntimeError(f"{tool_name} requires ROOT bypass-permissions mode")
         binding = invocation_context.surface_borrow.execution_binding(tool_name)
         if invocation_context.cell_cancel_event is not None and invocation_context.cell_cancel_event.is_set():
             self.discard_tool_admission(
@@ -1677,6 +1749,23 @@ class DirectKernelToolPort(
                 physical_observation=_freeze_physical_observation(
                     invocation_started, observation_origin
                 ),
+            )
+        if tool_name == "computer":
+            invocation = current_code_invocation.get()
+            source = current_tool_invocation.get()
+            if invocation is None or self._computer is None:
+                raise RuntimeError("computer has no admitted Cell invocation")
+            if (source is None or source is not invocation_context.invocation_source
+                    or source.invocation_id != tool_call_id or source.turn_id != turn_id
+                    or assistant_entry_id is not None
+                    or invocation_context.code_cell_id != invocation.cell_id
+                    or invocation_context.cell_cancel_event is not invocation.cancelled):
+                raise RuntimeError("computer call does not match its admitted Cell invocation")
+            result = await self._computer.invoke(arguments=arguments, invocation_context=invocation_context)
+            return replace(
+                result,
+                effect_class=_physical_effect_class(tool_name, arguments),
+                physical_observation=_freeze_physical_observation(invocation_started, observation_origin),
             )
         if self._decision is not None and tool_name in self._decision.tool_names:
             result = await self._decision.invoke(arguments=arguments, invocation_context=invocation_context)
@@ -2314,10 +2403,6 @@ def _execute_tool_call(
     *,
     deadline_monotonic: float,
 ) -> ToolExecutionResult:
-    # The closed Tool API predates absolute deadlines.  KernelSessionIO owns
-    # the physical thread and makes a close timeout explicit; adapters with
-    # their own timeouts continue to enforce them inside execute().
-    del deadline_monotonic
     if isinstance(tool, (EditFileTool, WriteFileTool)):
         write_scope = (
             WritePathScope.HOST_LOCAL
@@ -2325,6 +2410,8 @@ def _execute_tool_call(
             or permission_confirmation_granted
             else WritePathScope.WORKSPACE
         )
+        if isinstance(tool, WriteFileTool):
+            return tool.execute(call, write_scope=write_scope, deadline_monotonic=deadline_monotonic)
         return tool.execute(call, write_scope=write_scope)
     return tool.execute(call)
 
@@ -2371,6 +2458,8 @@ def _read_canonical_image_reference(
 
 
 def _physical_effect_class(tool_name: str, arguments: Mapping[str, object]) -> str:
+    if tool_name == "computer":
+        return computer_effect_class(arguments["method"])
     if tool_name == "manage_process":
         action = arguments.get("action")
         for candidate, effect_class in _TERMINAL_PROCESS_ACTION_EFFECTS:

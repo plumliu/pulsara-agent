@@ -1,7 +1,8 @@
 from __future__ import annotations
 from tests.support.images import bound_test_image
 
-from hashlib import sha256
+import psycopg
+from psycopg.rows import dict_row
 
 import pytest
 
@@ -55,37 +56,48 @@ def test_canonical_expanded_bytes_counts_each_original_image_occurrence():
     assert tuple(part.image for part in prompt.image_occurrences) == (image, image)
 
 
-def test_blob_exact_read_guards_body_projection_with_expected_metadata() -> None:
-    class _Result:
-        def fetchone(self):
-            return {
-                "workspace_id": 'workspace:wdl6b3mtrkghwnvjo4an3ekbau',
-                "logical_digest": "sha256:" + "0" * 64,
-                "logical_size": 1024,
-                "media_type": "image/png",
-                "codec": "binary",
-                "body": None,
-            }
+@pytest.mark.postgres
+def test_blob_exact_read_guards_body_projection_with_expected_metadata(
+    stage2_migrated_postgres_database,
+) -> None:
+    image = _image(b"small")
+    projected = []
 
-    class _Connection:
-        sql = ""
+    def observe_projection(cursor):
+        build_row = dict_row(cursor)
 
-        def execute(self, sql, parameters):
-            del parameters
-            self.sql = sql
-            return _Result()
+        def capture(values):
+            row = build_row(values)
+            projected.append(row["body"])
+            return row
 
-    connection = _Connection()
-    expected = "sha256:" + sha256(b"small").hexdigest()
-    with pytest.raises(ConversationKernelConflict, match="integrity mismatch"):
-        PostgresCanonicalBlobStore.read_exact_in_connection(
-            connection,
-            blob_id="blob:test",
-            expected_digest=expected,
-            expected_size=5,
-            expected_workspace_id='workspace:wdl6b3mtrkghwnvjo4an3ekbau',
-            expected_media_type="image/png",
-            expected_codec="binary",
+        return capture
+
+    with psycopg.connect(
+        stage2_migrated_postgres_database.runtime_dsn, row_factory=dict_row,
+    ) as connection:
+        PostgresCanonicalBlobStore.publish_in_connection(
+            connection, workspace_id=None, validated_image=image,
+            content=image.immutable_bytes, media_type=image.media_type, codec="binary",
         )
-    assert "CASE WHEN logical_digest" in connection.sql
-    assert "octet_length(body)" in connection.sql
+        expected = dict(
+            blob_id=image.image_ref, expected_digest=image.content_digest,
+            expected_size=len(image.immutable_bytes),
+            expected_media_type=image.media_type, expected_codec="binary",
+        )
+        connection.row_factory = observe_projection
+        read = PostgresCanonicalBlobStore.read_exact_in_connection
+        assert read(connection, **expected) == image.immutable_bytes
+        assert projected == [image.immutable_bytes]
+        for mismatch in (
+            dict(expected_digest=_image(b"other").content_digest),
+            dict(expected_size=len(image.immutable_bytes) + 1),
+            dict(expected_media_type="image/jpeg"),
+            dict(expected_codec="utf-8"),
+            dict(expected_workspace_id="workspace:wdl6b3mtrkghwnvjo4an3ekbau"),
+        ):
+            projected.clear()
+            with pytest.raises(ConversationKernelConflict):
+                read(connection, **(expected | mismatch))
+            assert projected == [None]
+        connection.rollback()

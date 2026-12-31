@@ -1,4 +1,5 @@
 import { isCanonicalIdentity, randomIdentity } from './identity';
+import { ComputerTransport, CONTROL_LINE_BYTES, type ComputerController } from './computer-transport';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { HostOperations } from './host-operations';
 import type { DesktopResourcePaths } from './resource-paths';
@@ -18,8 +19,13 @@ export class PythonRuntime {
   private exit?: Promise<{code: number | null; signal: NodeJS.Signals | null; startSent: boolean; stopped: boolean; settlementFailure: boolean; cleanStartupSettlement: boolean; failure?: string}>;
   private inspections = new Map<string, (value: RuntimeEvent) => void>();
   private certificate?: string;
-  constructor(readonly resources: DesktopResourcePaths, readonly home: string, readonly onEvent: (event: RuntimeEvent) => void, private readonly host: HostOperations, private readonly wsl?: WslRuntimeOptions) {}
+  private computerChannel?: ComputerTransport;
+  private closeComputer?: () => Promise<void>;
+  constructor(readonly resources: DesktopResourcePaths, readonly home: string, readonly onEvent: (event: RuntimeEvent) => void, private readonly host: HostOperations, private readonly wsl?: WslRuntimeOptions, private readonly computer?: ComputerController) {}
   get certificatePem(): string | undefined { return this.certificate; }
+  stopComputer(sessionId: string, reason: string): void {
+    this.computerChannel?.stop(sessionId, reason);
+  }
   async waitForPreviousOwner(): Promise<void> {
     await this.host.execFile(this.resources.pythonExecutable, ['-m', 'pulsara_agent.desktop_runtime', '--wait-owner'], {env:{...process.env,PULSARA_HOME:this.home}});
   }
@@ -44,8 +50,21 @@ export class PythonRuntime {
       let settlementFailure = false;
       let controlFailure = false;
       let failure: string | undefined;
-      this.exit = new Promise(resolve => child.once('close', (code, signal) => { this.child = undefined; resolve({code, signal, startSent, stopped, settlementFailure, cleanStartupSettlement, failure}); }));
+      let closing: Promise<void> | undefined;
+      const closeComputer = this.closeComputer = () => closing ??= this.computerChannel!.close().catch(() => {
+        settlementFailure = true;
+        cleanStartupSettlement = false;
+        failure ??= '无法确认桌面控制已安全结束。';
+      });
+      this.exit = new Promise(resolve => child.once('close', async (code, signal) => {
+        await closeComputer();
+        this.computerChannel = undefined;
+        this.closeComputer = undefined;
+        this.child = undefined;
+        resolve({code, signal, startSent, stopped, settlementFailure, cleanStartupSettlement, failure});
+      }));
       child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+        void closeComputer();
         // A child closing its inherited pipe is an ordinary exit race. Shutdown
         // still waits for 'close'; a pipe failure never authorizes force-killing.
         if (!['EPIPE', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_WRITE_AFTER_END'].includes(error.code ?? '')) {
@@ -68,7 +87,9 @@ export class PythonRuntime {
         let invalid = false;
         const decoder = new TextDecoder('utf-8', {fatal:true});
         const invalidFrame = () => {
+          if (invalid) return;
           invalid = true;
+          void closeComputer();
           controlFailure = true;
           cleanStartupSettlement = false;
           startupFailure = false;
@@ -76,10 +97,24 @@ export class PythonRuntime {
           this.send(child, {type:'shutdown'}, true);
           reject(new Error('内核返回了无效的宿主消息，正在关闭该进程。'));
         };
+        const computer = this.computerChannel = new ComputerTransport(this.computer, frame => new Promise((resolve, reject) => {
+          if (this.child !== child || child.stdin.destroyed || child.stdin.writableEnded) {
+            reject(new Error('内核控制通道已关闭。'));
+            return;
+          }
+          // Await each physical write, so a slow child cannot queue an entire
+          // screenshot ahead of cancellation, OAuth, inspection or shutdown.
+          child.stdin.write(JSON.stringify(frame) + '\n', error => error ? reject(error) : resolve());
+        }), invalidFrame);
         const accept = (line: string) => {
           let event: RuntimeEvent;
           try {
             event = JSON.parse(line);
+            if (['computer-request', 'computer-chunk', 'computer-cancel', 'computer-human-turn'].includes(event?.type)) {
+              if (!startSent) throw new Error('Computer request before startup');
+              computer.accept(event);
+              return;
+            }
             if (!event || typeof event !== 'object' || typeof event.type !== 'string' || !['starting','ready','failed','stopping','stopped','quit-state','open-oauth-browser'].includes(event.type)) throw new Error('Invalid frame');
             if ((event.type === 'quit-state' || event.type === 'open-oauth-browser' || event.requestId !== undefined) && !isCanonicalIdentity(event.requestId, 'request')) throw new Error('Invalid request identity');
           } catch {
@@ -122,6 +157,7 @@ export class PythonRuntime {
             settlementFailure ||= event.clean === false;
             cleanStartupSettlement = startupFailure && !announced && !controlFailure && !settlementFailure && event.clean === true;
           }
+          if (event.type === 'stopping' || event.type === 'stopped') void closeComputer();
           if (event.type === 'failed') {
             if (!controlFailure) failure = event.error ?? '内核报告失败。';
             if (!announced && event.phase !== 'startup') controlFailure = true;
@@ -140,11 +176,14 @@ export class PythonRuntime {
             while (!invalid && (newline = pending.indexOf('\n')) >= 0) {
               const line = pending.slice(0, newline);
               pending = pending.slice(newline + 1);
+              if (Buffer.byteLength(line) + 1 > CONTROL_LINE_BYTES) { invalidFrame(); return; }
               accept(line);
             }
+            if (Buffer.byteLength(pending) >= CONTROL_LINE_BYTES) invalidFrame();
           } catch { invalidFrame(); }
         });
         child.stdout.on('end', () => {
+          void closeComputer();
           try { pending += decoder.decode(); if (pending) invalidFrame(); }
           catch { invalidFrame(); }
         });
@@ -157,6 +196,7 @@ export class PythonRuntime {
       let postgres: RuntimePostgres;
       try {
         postgres = await preparePostgres();
+        if (!closing) this.computer?.connect?.();
       } catch (error) {
         // No start frame was sent. EOF lets the original child owner exit
         // without acquiring a writer or touching an unready database.
@@ -201,6 +241,7 @@ export class PythonRuntime {
   async stop(options: {workbenchExit?: boolean} = {}): Promise<void> {
     await this.preparation;
     const child = this.child;
+    void this.closeComputer?.();
     if (child) this.send(child, {type:options.workbenchExit ? 'shutdown-workbench' : 'shutdown'}, true);
     const result = await this.exit;
     const settledStartupFailure = result?.cleanStartupSettlement && result.code === 1 && result.signal === null;

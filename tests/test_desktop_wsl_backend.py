@@ -123,8 +123,9 @@ def test_wsl_canonical_admission_rejects_swap_after_picker_check(directories, mo
 
     async def exercise():
         try:
-            with pytest.raises(ValueError, match="path identity changed"):
+            with pytest.raises(ValueError):
                 await core.open_session(HostWorkspaceInput("project", selected))
+            assert selected.is_symlink() and selected.resolve() == outside
             resource_owner.assert_not_awaited()
             assert core._open_attempts == {}
         finally:
@@ -147,7 +148,10 @@ def test_tls_http_and_user_directory_routes_keep_security_and_create_admission(t
         )
         await server.start()
         try:
-            assert server.origin.startswith("https://127.0.0.1:")
+            from urllib.parse import urlsplit
+            endpoint = urlsplit(server.origin)
+            assert (endpoint.scheme, endpoint.hostname) == ("https", "127.0.0.1")
+            assert endpoint.port is not None and endpoint.port > 0
             trusted = ssl.create_default_context(cadata=identity.certificate_pem)
             headers = {"X-Pulsara-Connection-Id": "connection-1", "X-Pulsara-Connection-Generation": "1", "Origin": server.origin, "Sec-Fetch-Site": "same-origin"}
             async with ClientSession(connector=TCPConnector(ssl=trusted), headers=headers) as client:
@@ -188,7 +192,7 @@ def test_wsl_start_tls_and_oauth_finite_bridge_settle_through_original_close(des
         reader = asyncio.StreamReader()
         postgres = {"runtime_dsn": f"host={home}/desktop/socket dbname=pulsara user=pulsara_runtime", "admin_dsn": f"host={home}/desktop/socket dbname=pulsara user=pulsara_admin"}
         reader.feed_data((json.dumps({"type": "start", "initialize": False, "postgres": postgres, "host": profile}) + "\n").encode())
-        events, closed = [], []
+        events, closed, certificates = [], [], []
 
         class App:
             database_state = DatabaseDataPlaneState.READY
@@ -196,7 +200,9 @@ def test_wsl_start_tls_and_oauth_finite_bridge_settle_through_original_close(des
             def __init__(self, **kwargs):
                 self.options = kwargs
                 assert kwargs["host"] == profile
-                assert kwargs["tls_identity"].certificate_pem.startswith("-----BEGIN CERTIFICATE-----")
+                certificate = kwargs["tls_identity"].certificate_pem
+                ssl.create_default_context(cadata=certificate)
+                certificates.append(certificate)
             async def start(self):
                 await self.options["open_browser"]("https://local-test.invalid/authorize")
             async def aclose(self):
@@ -212,7 +218,7 @@ def test_wsl_start_tls_and_oauth_finite_bridge_settle_through_original_close(des
                 else:
                     reader.feed_data((json.dumps({"type": "open-oauth-browser-result", "requestId": event["requestId"], "opened": answer}) + "\n").encode())
             elif event["type"] == "ready":
-                assert event["certificatePem"].startswith("-----BEGIN CERTIFICATE-----")
+                assert certificates == [event["certificatePem"]]
                 reader.feed_eof()
             elif event["type"] == "stopped":
                 assert closed == [True]

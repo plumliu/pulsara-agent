@@ -236,8 +236,9 @@ def test_r13_r15_real_commit_rollback_readonly_confirmation(
                 assert (await waiter).reference == "interaction:expired"
                 assert facts == []
             else:
-                with pytest.raises(ConversationKernelConflict, match="unknown"):
+                with pytest.raises(ConversationKernelConflict) as rejected:
                     await waiter
+                assert pending.future.exception() is rejected.value
                 assert len(facts) == 1  # DB commit survived an unavailable read.
         assert len(writes) == len(reads) == 1
         assert writes[0]["actor_id"] == reads[0]["actor_id"] == "controller:1"

@@ -10,7 +10,7 @@ from tests.support.capability_management_targets import (
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from yaml.parser import ParserError
@@ -345,8 +345,9 @@ def test_missing_mcp_config_uses_add_without_an_artificial_remove(tmp_path, miss
                 target=mcp_target(service, "demo", scope="USER"),
             )
         ).state == "SUCCESS"
-        service.mcp.user_config_path.write_text("servers: [")
-        with pytest.raises(ParserError):
+        invalid = "servers: ["
+        service.mcp.user_config_path.write_text(invalid)
+        with pytest.raises(ParserError) as failure:
             await service.prepare(
                 {
                     "action": "ADD_LOCAL_MCP",
@@ -356,19 +357,20 @@ def test_missing_mcp_config_uses_add_without_an_artificial_remove(tmp_path, miss
                     "target": mcp_target(service, "demo", scope="USER"),
                 }
             )
+        mark = failure.value.problem_mark
+        assert (mark.line, mark.column) == (0, len(invalid))
 
         unavailable = await query_sources(
             service, kind="MCP", target=mcp_target(service, "demo", scope="USER")
         )
         assert unavailable["meta"]["status"] == "ERROR"
         assert any(
-            "servers" in item["value"]
-            and str(service.mcp.user_config_path) in item["value"]
-            and "line 1, column 11" in item["value"]
+            str(service.mcp.user_config_path) in item["value"]
+            and str(failure.value) in item["value"]
             for item in unavailable["content"]
             if item["type"] == "text"
         )
-        assert service.mcp.user_config_path.read_text() == "servers: ["
+        assert service.mcp.user_config_path.read_text() == invalid
         await service.mcp.aclose()
 
     asyncio.run(run())
@@ -555,6 +557,7 @@ def test_gui_mcp_create_and_remove_preserves_credential_ownership(
     ["bad_definition", "bad_trust", "unreadable_trust", "untrusted", "disabled"],
 )
 def test_hook_model_projections_share_unknown_enablement(tmp_path, damage):
+    from pulsara_agent.hooks import presentation
     from pulsara_agent.hooks.contracts import HookSourceKind
     from pulsara_agent.hooks.presentation import hook_snapshot_model_public
 
@@ -588,21 +591,22 @@ def test_hook_model_projections_share_unknown_enablement(tmp_path, damage):
             True if damage == "untrusted" else False if damage == "disabled" else None
         )
         # Check the damaged state BEFORE mutation can replace its trust rows.
-        detail = await query_sources(
-            service, kind="HOOK", target=hook_target(service, scope="USER")
-        )
-        status = next(
-            item["value"]["status"]
-            for item in detail["content"]
-            if item["type"] == "object"
-        )
-        assert (
-            "已启用" in status
-            if expected is True
-            else "已停用" in status
-            if expected is False
-            else "未知" in status
-        )
+        target = hook_target(service, scope="USER")
+
+        async def projected_status():
+            detail = await query_sources(service, kind="HOOK", target=target)
+            record, = [part["value"] for part in detail["content"] if part["type"] == "object"]
+            assert record["target"] == target
+            return record["status"]
+
+        actual = await projected_status()
+        # Keep the trust disposition fixed while isolating the three enablement states.
+        projections = {}
+        for state in (True, False, None):
+            with patch.object(presentation, "hook_model_enabled", return_value=state):
+                projections[state] = await projected_status()
+        assert len(set(projections.values())) == len(projections)
+        assert actual == projections[expected]
         assert hook_snapshot_model_public(snapshot)["enabled"] is expected
         host = SimpleNamespace(
             _hooks=SimpleNamespace(reload=AsyncMock(return_value=view)),

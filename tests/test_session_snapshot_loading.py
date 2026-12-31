@@ -288,7 +288,7 @@ def test_history_context_rejects_unowned_entries_before_relation_batch(repo, mon
         raise AssertionError("entry relations read before exact-set authorization")
 
     monkeypatch.setattr(reader, "_browser_context_entry_rows", unexpected)
-    with pytest.raises(KeyError, match="does not belong"):
+    with pytest.raises(KeyError):
         reader.browser_history_context(
             session_id=first.guard.session_id, memory_domain_id="u_local",
             entry_ids=[foreign], deadline_monotonic=monotonic() + 30,

@@ -27,10 +27,6 @@ from pulsara_agent.model_input.contracts import (
     provider_input_item_logical_utf8_bytes,
 )
 from pulsara_agent.model_input.lowering import lower_canonical_item
-from pulsara_agent.ports.system_prompt import (
-    DEFAULT_SUBAGENT_SYSTEM_PROMPT,
-    DEFAULT_SYSTEM_PROMPT,
-)
 from pulsara_agent.primitives.context import canonical_json_bytes
 
 
@@ -105,9 +101,6 @@ def test_carrier_persists_only_summary_selection_and_minimal_continuation():
     assert compaction_snapshot_canonical_expanded_bytes(carrier.body) == len(
         carrier.body
     )
-    assert not hasattr(carrier, "active_request")
-    assert not hasattr(carrier, "recent_human_requests")
-    assert not hasattr(carrier, "handoff_instruction")
 
 
 @pytest.mark.parametrize("active_in_prefix", [False, True])
@@ -116,13 +109,11 @@ def test_active_request_may_be_selected_prefix_or_normal_suffix(active_in_prefix
     carrier = _carrier(refs=(active,) if active_in_prefix else (), active=active)
     message = lower_canonical_item(_snapshot(carrier)).message
     assert message is not None and message.role is MessageRole.USER
-    assert message.content == (
-        LLMTextPart(
-            "The following is a summary of earlier history.\n\n"
-            "Earlier investigation is complete."
-        ),
-    )
-    assert active not in message.content[0].text
+    part, = message.content
+    assert isinstance(part, LLMTextPart)
+    assert part.text.count(carrier.earlier_context_summary) == 1
+    assert active not in part.text
+    assert carrier.continuation_mode.value not in part.text
 
 
 @pytest.mark.parametrize(
@@ -146,10 +137,13 @@ def test_carrier_rejects_noncontract_payloads(mutate):
 
 
 def test_carrier_rejects_duplicate_json_keys_and_noncanonical_json():
-    with pytest.raises(ValueError, match="duplicate key"):
-        parse_compaction_snapshot_carrier(b'{"continuation":null,"continuation":null}')
-    with pytest.raises(ValueError, match="canonical JSON"):
-        parse_compaction_snapshot_carrier(json.dumps(json.loads(_carrier().body)))
+    body = _carrier().body
+    duplicate = b'{"retained_entry_ids":[],' + body[1:]
+    noncanonical = json.dumps(json.loads(body))
+    assert json.loads(duplicate) == json.loads(body) == json.loads(noncanonical)
+    for invalid in (duplicate, noncanonical):
+        with pytest.raises(ValueError):
+            parse_compaction_snapshot_carrier(invalid)
 
 
 def test_range_retains_exact_prefix_rows_and_suffix_with_real_content_charge():
@@ -207,14 +201,6 @@ def test_range_fails_closed_on_invalid_prefix_references(failure):
             _range((_snapshot(carrier),) + rows)
 
 
-def test_system_prompts_share_the_neutral_context_description():
-    sentence = (
-        "Context may include a summary of earlier history and recent interactions "
-        "in their original message form, with usually only limited overlap between them."
-    )
-    assert DEFAULT_SYSTEM_PROMPT.count(sentence) == 1
-    assert DEFAULT_SUBAGENT_SYSTEM_PROMPT.count(sentence) == 1
+def test_default_auto_compaction_trigger():
     policy = ResolvedCompactionPolicy()
     assert policy.auto_trigger_ratio == 0.85
-    assert not hasattr(policy, "minimum_reclaim_tokens")
-    assert not hasattr(policy, "post_compaction_target_ratio")

@@ -8,7 +8,8 @@ from psycopg.rows import dict_row
 import pytest
 
 from pulsara_agent.conversation_kernel.content_parts import ResultPart, read_content_parts
-from pulsara_agent.conversation_kernel.native_tool_delivery import NativeResultPosition, render_native_tool_page
+from pulsara_agent.conversation_kernel.native_tool_delivery import NativeResultPosition, render_native_tool_page, tool_result_segments
+from pulsara_agent.conversation_kernel.repository_errors import ConversationKernelConflict
 from pulsara_agent.conversation_kernel.repository import AssistantToolCallBlock, ConversationKernelRepository, build_prepared_tool_result_acceptance
 from pulsara_agent.conversation_kernel.tool_outputs import (
     PostgresToolOutputReadPort, prepare_native_tool_observation, project_tool_result_export,
@@ -16,8 +17,9 @@ from pulsara_agent.conversation_kernel.tool_outputs import (
 )
 from pulsara_agent.identity import random_id
 from pulsara_agent.ports.tool_execution import ToolBusinessValue, thaw_tool_json_object
+from pulsara_agent.ports.tool_output import ToolOutputContentError
 from pulsara_agent.primitives.context import freeze_json
-from pulsara_agent.primitives.tool_observation import ToolObservationOrigin
+from pulsara_agent.primitives.tool_observation import ToolObservationOrigin, canonical_utc_timestamp
 from pulsara_agent.storage.postgres_connection_provider import PostgresConnectionLane
 from tests.support.images import bound_test_image
 from tests.support.postgres import verified_postgres_provider
@@ -91,7 +93,8 @@ def test_native_first_page_next_export_and_exact_history_never_copy_page_body(re
     row,parts,restored,text = stored(repo,source.result_entry_id)
     assert restored.body == first.body and restored.next == first.next
     assert row["source_result_entry_id"] == source.result_entry_id and len(parts)==1
-    assert "1|a\r\n2|b\n" in first.body and "tool_result:" in text and "observed_at_utc:" in text
+    assert "1|a\r\n2|b\n" in first.body and first.body in text
+    assert source.result_entry_id in text and canonical_utc_timestamp(row["observed_at"]) in text
     # A future page chooser must not enlarge any already frozen observation.
     monkeypatch.setattr("pulsara_agent.conversation_kernel.native_tool_delivery.NATIVE_TOOL_PAGE_TOKENS",1000)
     again = admit_page(repo,lease.guard,workspace_id=source.workspace_id,result_entry_id=source.result_entry_id,deadline_monotonic=monotonic()+30)
@@ -106,10 +109,9 @@ def test_native_first_page_next_export_and_exact_history_never_copy_page_body(re
     assert next_row["public_fields"] == {} and next_parts == ()
     assert replayed.range.start == first.range.end and replayed.body == next_page.body
     assert replayed.source_entry_id == source.result_entry_id and replayed.next == next_page.next
-    assert '"entry_id":"'+source.result_entry_id+'"' in next_text
-    assert '"entry_id":"'+observed.result_entry_id+'"' not in next_text
+    assert source.result_entry_id in next_text and observed.result_entry_id not in next_text
     assert next_text == render_native_tool_page(next_page,observed_at=next_row["observed_at"],duration_microseconds=1234,continuation=True)
-    with pytest.raises(RuntimeError,match="continuation"):
+    with pytest.raises(ToolOutputContentError):
         port.read_result({"kind":"SESSION_ENTRY","entry_id":observed.result_entry_id})
     complete = port.read_result({"kind":"SESSION_ENTRY","entry_id":source.result_entry_id}).value
     assert complete["content"][0]["value"] == raw
@@ -123,9 +125,13 @@ def test_failed_long_object_has_frozen_pages_and_js_value_stays_complete(repo):
     object_value = {"huge":"中"*32000,"next":{"external_page":2},"typed":[None,False,2.5]}
     source = save(repo,lease,intent.turn_id,state="APPLICATION_ERROR",value=ToolBusinessValue({},(ResultPart("object",object_value),)))
     page = admit_page(repo,lease.guard,workspace_id=source.workspace_id,result_entry_id=source.result_entry_id,deadline_monotonic=monotonic()+30)
-    assert page.status == "ERROR" and page.next is not None and "[JSON 正文片段]" in page.body
+    assert page.status == "ERROR" and page.next is not None
     complete = PostgresToolOutputReadPort(repo.connection_provider,session_id=source.session_id,workspace_id=source.workspace_id).read_result({"kind":"SESSION_ENTRY","entry_id":source.result_entry_id})
     assert thaw_tool_json_object(complete.value)["content"][0]["value"] == object_value
+    end = page.range.end
+    segment = tool_result_segments(complete.value)[end.segment]
+    assert segment.kind == "object" and 0 < end.offset < len(segment.text)
+    assert page.body.endswith(segment.text[:end.offset])
     _,_,restored,_ = stored(repo,source.result_entry_id)
     assert restored.body == page.body and restored.range == page.range
 
@@ -141,10 +147,14 @@ def test_pending_images_publish_atomically_and_capability_projection_preserves_b
         supports_images=False,deadline_monotonic=monotonic()+30)
     assert page.status == "ERROR" and page.images == () and page.next is None
     _,_,restored,text = stored(repo,source.result_entry_id)
-    assert restored.body == page.body and "当前模型不支持图片输入，未交付实际图片。" in text
+    assert restored.body == page.body and restored.range == page.range
+    (index, reason), = restored.range.image_errors
+    assert reason in text
     complete = PostgresToolOutputReadPort(repo.connection_provider,session_id=source.session_id,workspace_id=source.workspace_id).read_result({"kind":"SESSION_ENTRY","entry_id":source.result_entry_id}).value
     assert complete["meta"]["status"] == "SUCCESS" and complete["content"][1]["type"] == "image"
-    assert "当前模型不支持图片" not in project_tool_result_export(complete).decode()
+    assert tool_result_segments(complete)[index].image_ref == asset.image_ref
+    exported = project_tool_result_export(complete).decode()
+    assert reason not in exported and asset.image_ref in exported
 
 
 def test_projection_slot_is_single_assignment_and_does_not_change_business_result(repo):
@@ -155,10 +165,13 @@ def test_projection_slot_is_single_assignment_and_does_not_change_business_resul
     from pulsara_agent.conversation_kernel.native_tool_delivery import next_tool_result_target
     changed = {**page.projection_facts(),"end":[0,1], "next":next_tool_result_target(
         session_id=source.session_id,entry_id=source.result_entry_id,position=NativeResultPosition(0,1))}
-    with pytest.raises(RuntimeError,match="frozen differently"):
-        from dataclasses import replace
-        changed_page=replace(page,range=type(page.range).parse({key:changed[key] for key in ("start","end","image_errors")}),next=changed["next"])
+    from dataclasses import replace
+    changed_page=replace(page,range=type(page.range).parse({key:changed[key] for key in ("start","end","image_errors")}),next=changed["next"])
+    with pytest.raises(ConversationKernelConflict):
         freeze_page(repo,lease.guard,result_entry_id=source.result_entry_id,page=changed_page)
+    _, parts, restored, _ = stored(repo, source.result_entry_id)
+    assert restored.projection_facts() == page.projection_facts()
+    assert parts[0].value == "small"
 
 
 def test_provider_read_and_lowering_use_only_frozen_page_with_associated_image(repo):
@@ -181,8 +194,8 @@ def test_provider_read_and_lowering_use_only_frozen_page_with_associated_image(r
     message=lowered.message
     assert message.tool_call_id==source.tool_call_id
     assert message.content[0].text==item.tool_result_body_text
-    assert "pulsara_tool_result" not in message.content[0].text
-    assert "图片引用：" in message.content[0].text and "tool_result:" in message.content[0].text
+    assert source.result_entry_id in message.content[0].text
+    assert asset.image_ref in message.content[0].text
     assert [part for part in item.content if isinstance(part,LLMImagePart)]==list(page.images)
     attachment=_tool_attachment_message(ToolAttachmentSource(source.assistant_entry_id,(ToolAttachmentSourceMember(0,item),)))
     assert attachment.content[0].text.find(source.tool_call_id)>=0

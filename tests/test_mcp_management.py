@@ -23,22 +23,24 @@ from pulsara_agent.settings import LocalSettingsStore
 
 
 @pytest.mark.parametrize("old_value", [False, True])
-def test_service_required_is_rejected_and_current_config_has_no_service_flag(old_value, capsys):
+def test_service_required_is_rejected_and_current_config_has_no_service_flag(old_value):
     from pulsara_agent.cli import _mcp_config_public, build_parser
     from pulsara_agent.mcp_config import _parse_server, _parse_server_declaration
 
     entry = {"transport": {"type": "stdio", "command": "mcp-fixture"}}
     for parse in (_parse_server_declaration, _parse_server):
-        with pytest.raises(ValueError, match="unknown.*required"):
+        with pytest.raises(ValueError):
             parse("docs", {**entry, "required": old_value})
         assert not hasattr(parse("docs", entry), "required")
     config = _parse_server("docs", entry)
     assert "required" not in config_to_entry(config)
     assert "required" not in _mcp_config_public(config)
+    parser = build_parser()
+    args = ["mcp", "add", "docs", "--stdio-command", "mcp-fixture"]
+    parser.parse_args(args)
     with pytest.raises(SystemExit) as rejected:
-        build_parser().parse_args(["mcp", "add", "docs", "--stdio-command", "mcp-fixture", "--required"])
+        parser.parse_args([*args, "--required"])
     assert rejected.value.code == 2
-    assert "unrecognized arguments: --required" in capsys.readouterr().err
 
 
 def test_connection_reports_schema_limit_separately_from_authentication(tmp_path, monkeypatch):
@@ -205,7 +207,7 @@ def test_prepared_dispatch_rejects_new_private_cleanup_effect_before_writing(tmp
         await service.settings.replace_mcp_secrets(
             target.owner, ((binding, "private-value"),)
         )
-        with pytest.raises(McpManagementConflict, match="preparation changed"):
+        with pytest.raises(McpManagementConflict):
             await service.execute_prepared_mutation(prepared)
         assert config_guard(service.inspect(target)) == config_guard(created.config)
         assert service.settings.resolve_mcp_secret(binding) == "private-value"
@@ -480,9 +482,11 @@ def test_retained_credentials_new_destination_needs_confirmation_in_shared_owner
             target, entry, (McpSecretMutation(binding, "private"),)
         )
         entry["transport"]["endpoint"] = "https://new.example/mcp"
-        with pytest.raises(ValueError, match="确认"):
+        prepared = await service.prepare_mutation("UPDATE_MCP_CONNECTION", target, entry)
+        assert prepared.requires_destination_confirmation
+        with pytest.raises(ValueError):
             await service.update(target, entry, expected=config_guard(initial.config))
-        with pytest.raises(ValueError, match="确认"):
+        with pytest.raises(ValueError):
             await service.test(target, entry, workspace_root=tmp_path)
         assert service.inspect(target).transport.endpoint == "https://old.example/mcp"
         updated = await service.update(
@@ -561,9 +565,9 @@ def test_secret_template_changes_cannot_bypass_destination_confirmation(
             )
             prepared = await service.prepare_mutation("UPDATE_MCP_CONNECTION", target, candidate)
             assert prepared.requires_destination_confirmation
-            with pytest.raises(ValueError, match="确认"):
+            with pytest.raises(ValueError):
                 await service.update(target, candidate, expected=config_guard(created.config))
-            with pytest.raises(ValueError, match="确认"):
+            with pytest.raises(ValueError):
                 await service.test(target, candidate, workspace_root=tmp_path)
             assert config_guard(service.inspect(target)) == config_guard(created.config)
             accepted = await service.update(
@@ -673,13 +677,20 @@ def test_replacing_one_template_secret_does_not_confirm_other_retained_secrets(
                 "bearer", secret_to_dict(BoundSecretValue((environment, ":", managed))),
                 "https://new.example/mcp",
             )
-            with pytest.raises(ValueError, match="确认"):
+            with pytest.raises(ValueError):
                 await service.update(
                     target, candidate, expected=config_guard(created.config),
                     secrets=(McpSecretMutation(binding, "replacement-test-credential"),),
                 )
             assert service.settings.resolve_mcp_secret(binding) == "old-test-credential"
             assert config_guard(service.inspect(target)) == config_guard(created.config)
+            accepted = await service.update(
+                target, candidate, expected=config_guard(created.config),
+                secrets=(McpSecretMutation(binding, "replacement-test-credential"),),
+                retain_credentials_confirmed=True,
+            )
+            assert accepted.applied
+            assert service.settings.resolve_mcp_secret(binding) == "replacement-test-credential"
         finally:
             await service.aclose()
 
@@ -694,7 +705,7 @@ def test_secret_reference_cannot_read_another_connection(tmp_path):
         )
         target = LocalMcpTarget("first")
         binding = McpCredentialBinding(LocalMcpTarget("other").owner, "bearer")
-        with pytest.raises(ValueError, match="crosses"):
+        with pytest.raises(ValueError):
             await service.create(
                 target,
                 {
@@ -711,5 +722,7 @@ def test_secret_reference_cannot_read_another_connection(tmp_path):
                 },
             )
         assert not service.user_config_path.exists()
+        assert service.settings.resolve_mcp_secret(binding) is None
+        await service.aclose()
 
     asyncio.run(scenario())

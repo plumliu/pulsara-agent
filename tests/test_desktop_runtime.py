@@ -55,8 +55,10 @@ def test_managed_database_rejects_external_targets_and_privilege_role_swap(deskt
         with pytest.raises(ValueError):
             module.validate_managed_postgres(value)
     (desktop_home / "desktop" / "socket").chmod(0o755)
-    with pytest.raises(ValueError, match="private"):
+    with pytest.raises(ValueError):
         module.validate_managed_postgres(config(desktop_home))
+    (desktop_home / "desktop" / "socket").chmod(0o700)
+    module.validate_managed_postgres(config(desktop_home))
 
 
 def test_kernel_lock_prevents_second_owner_until_existing_close(desktop_home):
@@ -99,7 +101,9 @@ def test_host_channel_readiness_and_parent_loss_use_existing_close(desktop_home,
             def workbench_exit_ready(self):
                 return self.core.workbench_exit_ready
 
-            def __init__(self, *, settings, permission_policy):
+            def __init__(self, *, settings, permission_policy, computer_host):
+                from pulsara_agent.computer_use.transport import DesktopComputerHost
+                assert isinstance(computer_host, DesktopComputerHost)
                 assert settings.read().postgres == config(desktop_home)
                 assert permission_policy.to_dict()["execution_boundary"] == "host"
 
@@ -164,7 +168,7 @@ async def exercise():
             print(json.dumps({"type": "close-started"}), flush=True)
             self.core.workbench_exit_ready = True
             if sys.argv[2] == "True":
-                raise RuntimeError("physical owner retained after close failure")
+                raise RuntimeError(sys.argv[3])
             await asyncio.Future()
     def emit(value):
         print(json.dumps(value), flush=True)
@@ -174,21 +178,24 @@ async def exercise():
                                   database_preparer=lambda *a, **k: None)
 asyncio.run(exercise())
 '''
+    marker = desktop_home / "desktop" / "accepted.data"
+    marker.write_text("already confirmed")
+    diagnostic = "close-fixture-721"
     result = subprocess.run(
-        [sys.executable, "-c", code, json.dumps(frame(desktop_home)), str(close_fails)],
+        [sys.executable, "-c", code, json.dumps(frame(desktop_home)), str(close_fails), diagnostic],
         capture_output=True, text=True, timeout=10,
     )
     assert result.returncode == 1, result.stderr
     events = [json.loads(line) for line in result.stdout.splitlines()]
-    assert "close-started" in [event["type"] for event in events]
-    assert events[-1]["type"] == "failed"
-    assert events[-1]["phase"] == "shutdown"
-    assert "已确认数据保留" in events[-1]["error"]
-    assert "未确认的操作不自动重做" in events[-1]["error"]
+    assert [event["type"] for event in events] == [
+        "starting", "ready", "stopping", "close-started",
+        *(["failed"] if close_fails else []), "failed",
+    ]
+    assert all(event["phase"] == "shutdown" for event in events[4:])
+    assert marker.read_text() == "already confirmed"
     if close_fails:
-        assert any("physical owner retained after close failure" in event.get("error", "") for event in events[:-1])
-        assert "physical owner retained after close failure" in result.stderr
-    assert not any(event["type"] == "stopped" for event in events)
+        assert diagnostic in events[-2]["error"]
+        assert diagnostic in result.stderr
     # The OS lifetime lock is released by this exact child's actual exit.
     os.close(module.acquire_kernel_lock())
 
@@ -235,11 +242,10 @@ asyncio.run(exercise())
     )
     assert result.returncode == 1, result.stderr
     events = [json.loads(line) for line in result.stdout.splitlines()]
-    assert any(item["type"] == "temporary-cleanup-wait" for item in events)
-    assert events[-1]["type"] == "failed" and events[-1]["phase"] == "shutdown"
-    assert "未完成的临时收尾已丢弃" in events[-1]["error"]
-    assert "结果未确认" not in events[-1]["error"]
-    assert not any(item["type"] == "stopped" for item in events)
+    assert [event["type"] for event in events] == [
+        "starting", "ready", "stopping", "temporary-cleanup-wait", "failed",
+    ]
+    assert events[-1]["phase"] == "shutdown"
     assert marker.read_text() == "already confirmed"
     os.close(module.acquire_kernel_lock())
 
@@ -319,13 +325,16 @@ def test_database_failure_never_announces_ready_or_deletes_data(desktop_home):
         reader.feed_data((json.dumps(frame(desktop_home)) + "\n").encode())
         events = []
 
+        diagnostic = "pg_search extension is missing"
+
         def failure(*args, **kwargs):
-            raise RuntimeError("pg_search extension is missing")
+            raise RuntimeError(diagnostic)
 
         result = await module.run_desktop_child(reader, events.append, database_preparer=failure)
         assert result == 1
         assert [item["type"] for item in events] == ["starting", "failed", "stopping", "stopped"]
-        assert "pg_search" in events[1]["error"]
+        assert diagnostic in events[1]["error"]
+        assert events[1]["resetRequired"] is False
         assert events[1]["phase"] == "startup" and events[-1]["clean"] is True
         assert marker.read_text() == "preserve"
 
@@ -349,7 +358,8 @@ def test_clean_schema_startup_failure_reports_physical_settlement(desktop_home):
         assert result == 1
         assert [item["type"] for item in events] == ["starting", "failed", "stopping", "stopped"]
         assert events[1]["phase"] == "startup"
-        assert "schema_migration_universe_reset_required" in events[1]["error"]
+        assert events[1]["resetRequired"] is True
+        assert PostgresSchemaFailureCode.MIGRATION_UNIVERSE_RESET_REQUIRED.value in events[1]["error"]
         assert events[-1] == {"type": "stopped", "clean": True}
         os.close(module.acquire_kernel_lock())
     asyncio.run(exercise())
@@ -441,25 +451,32 @@ def test_installed_launcher_resolves_relative_product_manifest(tmp_path):
     (resources / "desktop-launch.json").write_text(json.dumps({"executable": "../MacOS/Pulsara"}))
     assert installed_launch_command(interpreter) == [str(target), "--pulsara-launch"]
     (resources / "desktop-launch.json").unlink()
-    with pytest.raises(RuntimeError, match="not installed"):
+    with pytest.raises(RuntimeError):
         installed_launch_command(interpreter)
 
 
-def test_installed_launcher_wsl_manifest_gives_windows_instruction_without_launch(tmp_path):
+def test_installed_launcher_rejects_wsl_and_malformed_manifests_without_launch(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from pulsara_agent import desktop_launcher
+
     resources = tmp_path / "resources"
     interpreter = resources / "python" / "bin" / "python3"
     interpreter.parent.mkdir(parents=True)
     manifest = resources / "desktop-launch.json"
     manifest.write_text(json.dumps({"execution_domain": "wsl"}))
-    with pytest.raises(RuntimeError, match="Windows Pulsara 图标启动/聚焦"):
-        installed_launch_command(interpreter)
+    spawn = Mock()
+    monkeypatch.setattr(desktop_launcher.sys, "executable", str(interpreter))
+    monkeypatch.setattr(desktop_launcher.subprocess, "Popen", spawn)
+    with pytest.raises(RuntimeError):
+        desktop_launcher.launch_desktop()
     for invalid in (
         {"execution_domain": "other"},
         {"execution_domain": "wsl", "executable": "arbitrary"},
     ):
         manifest.write_text(json.dumps(invalid))
-        with pytest.raises(ValueError, match="manifest is invalid"):
-            installed_launch_command(interpreter)
+        with pytest.raises(ValueError):
+            desktop_launcher.launch_desktop()
+    spawn.assert_not_called()
 
 
 def test_lost_status_pipe_still_closes_application(desktop_home):
@@ -522,13 +539,17 @@ def test_bootstrap_reuses_migration_owner_and_never_resets(desktop_home, monkeyp
     monkeypatch.setattr(migrations, "PostgresMigrationRunner", Runner)
     module.prepare_database(config(desktop_home), initialize=True)
     assert migrations_called == [True]
-    creates = [query for query in statements if query.startswith("CREATE")]
+    creates = [tokens for query in statements if (tokens := query.split())[0].upper() == "CREATE"]
     if existing:
         assert creates == []
     else:
-        assert len(creates) == 2
-        assert "NOSUPERUSER NOCREATEDB NOCREATEROLE" in creates[0]
-        assert creates[1] == "CREATE DATABASE pulsara OWNER pulsara_admin"
+        role, database = creates
+        assert role[1:3] == ["ROLE", "pulsara_runtime"]
+        assert set(role[3:]) == {
+            "LOGIN", "NOSUPERUSER", "NOCREATEDB", "NOCREATEROLE", "NOREPLICATION", "NOBYPASSRLS",
+        }
+        assert database[1:3] == ["DATABASE", "pulsara"]
+        assert database[database.index("OWNER") + 1] == "pulsara_admin"
 
 
 def test_control_requests_keep_correlation_and_reject_old_encoding(desktop_home, monkeypatch):
@@ -569,6 +590,8 @@ def test_control_requests_keep_correlation_and_reject_old_encoding(desktop_home,
         one = asyncio.create_task(callbacks['open']('https://example.test/one'))
         two = asyncio.create_task(callbacks['open']('https://example.test/two'))
         first, second = await outgoing.get(), await outgoing.get()
+        assert first["url"] == "https://example.test/one"
+        assert second["url"] == "https://example.test/two"
         assert all(is_valid_id(item['requestId'], 'request') for item in (first, second))
         assert first['requestId'] != second['requestId']
         inspect = 'request:' + 'a' * 26
@@ -580,13 +603,14 @@ def test_control_requests_keep_correlation_and_reject_old_encoding(desktop_home,
             reader.feed_data((json.dumps(request) + '\n').encode())
         assert (await outgoing.get())['requestId'] == inspect
         await one
-        with pytest.raises(RuntimeError, match='could not open'):
+        with pytest.raises(RuntimeError):
             await two
         pending = asyncio.create_task(callbacks['open']('https://example.test/pending'))
-        await outgoing.get()
+        assert (await outgoing.get())['url'] == 'https://example.test/pending'
+        assert not pending.done()
         reader.feed_data(b'{"type":"inspect-quit","requestId":"oauth-1"}\n')
         assert await task == 1
-        with pytest.raises(ConnectionError, match='channel closed'):
+        with pytest.raises(ConnectionError):
             await pending
     asyncio.run(exercise())
 
@@ -617,3 +641,67 @@ def test_startup_failure_carries_only_typed_reset_eligibility(desktop_home, kind
         assert failure['phase'] == 'startup'
         assert failure['resetRequired'] is reset
     asyncio.run(exercise())
+
+
+def test_slow_quit_inspection_does_not_block_desktop_stop_settlement_or_eof(desktop_home, monkeypatch):
+    from pulsara_agent.computer_use.transport import encode_frame
+    from pulsara_agent.identity import random_id
+
+    async def exercise():
+        reader = asyncio.StreamReader()
+        reader.feed_data(encode_frame(frame(desktop_home)))
+        outgoing = asyncio.Queue()
+        callbacks = []
+        inspecting, cancelled = asyncio.Event(), asyncio.Event()
+        ports = {}
+
+        class App:
+            database_state = DatabaseDataPlaneState.READY
+            origin = "http://127.0.0.1:12345"
+
+            def __init__(self, computer_host, **kwargs):
+                ports["host"] = computer_host
+                computer_host.subscribe_stop(lambda *args: callbacks.append(args))
+
+            async def start(self):
+                pass
+
+            async def aclose(self):
+                assert cancelled.is_set()
+
+        async def inspect(application):
+            inspecting.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        monkeypatch.setattr(module, "inspect_quit", inspect)
+        child = asyncio.create_task(module.run_desktop_child(
+            reader, outgoing.put_nowait, application_factory=App, database_preparer=lambda *a, **kw: None,
+        ))
+        assert (await outgoing.get())["type"] == "starting"
+        assert (await outgoing.get())["type"] == "ready"
+        session = random_id("session")
+        call = asyncio.create_task(ports["host"].request(
+            session_id=session, cell_id=random_id("cell"), call_id=random_id("call"), method="click", data={},
+        ))
+        request = await outgoing.get()
+        assert request["type"] == "computer-request"
+        # Different frame types have independent ownership even if IDs collide.
+        reader.feed_data(encode_frame({"type": "inspect-quit", "requestId": request["requestId"]}))
+        await inspecting.wait()
+        reader.feed_data(encode_frame({"type": "computer-stop", "sessionId": session, "reason": "locked"}))
+        reader.feed_data(encode_frame({"type": "computer-result", "requestId": request["requestId"],
+                                       "ok": False, "error": {"code": "cancelled", "message": "已停止"},
+                                       "effect": {"dispatch": "partial"}}))
+        assert (await call)["effect"]["dispatch"] == "partial"
+        assert callbacks == [(session, "locked")]
+        reader.feed_eof()
+        assert await child == 0
+        assert callbacks[-1] == (None, "disconnected")
+        assert (await outgoing.get())["type"] == "stopping"
+        assert (await outgoing.get())["type"] == "stopped"
+        assert outgoing.empty()
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=10))

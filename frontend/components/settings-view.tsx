@@ -2,6 +2,7 @@ import { BrandMark } from './brand-mark';
 import { DialogHeader } from './dialog-header';
 import { ModelIdInput } from './model-id-input';
 import { CliSettings } from './cli-settings';
+import { PermissionSettings } from './system-permissions';
 import {
   Archive, Bot, Check, ChevronLeft, ChevronRight, CircleAlert, Boxes, Brain, Globe, HardDrive,
   LoaderCircle, Pencil, Plus, RefreshCw,
@@ -638,7 +639,7 @@ export function SettingsView({ initialSection, highlightHome, theme, bootstrap, 
                   onClick={() => void setCacheWarming(!settings?.local_settings.cache_warming_enabled)}><span /></button>
             </PreferenceRow>
           </div>
-        </section></>}
+        </section><PermissionSettings /></>}
         {section === 'local' && <>
           <section className="settings-group" aria-label="本地服务">
             <header><h2>本地服务</h2></header>

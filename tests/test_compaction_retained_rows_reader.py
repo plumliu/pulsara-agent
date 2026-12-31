@@ -270,13 +270,13 @@ def test_prefix_never_moves_floor_to_recover_missing_active_request():
     from types import SimpleNamespace
 
     row = _original_row()
-    with pytest.raises(ConversationKernelConflict, match="active request is absent"):
+    with pytest.raises(ConversationKernelConflict):
         _require_snapshot_active_request(
             SimpleNamespace(active_request_entry_id=row["id"]),
             entries=(),
             scope_kind="ROOT",
         )
-    with pytest.raises(ConversationKernelConflict, match="floor exceeds"):
+    with pytest.raises(ConversationKernelConflict):
         _read_prefix(row, source_through_sequence=7)
 
 
@@ -321,10 +321,11 @@ def test_snapshot_hydrates_only_body_and_exact_joins_its_owner():
         == carrier
     )
     assert connection.calls == []
-    with pytest.raises(ConversationKernelConflict, match="owner does not exact-join"):
+    with pytest.raises(ConversationKernelConflict):
         hydrate_canonical_snapshot_owner(
             connection, row=row, context_snapshot_id=random_id("snapshot")
         )
+    assert connection.calls == []
 
 
 @pytest.mark.parametrize(

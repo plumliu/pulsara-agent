@@ -5,6 +5,7 @@ import os
 from io import BytesIO
 from pathlib import Path
 from threading import Barrier, Thread
+from unittest.mock import patch
 
 from PIL import Image
 import pytest
@@ -15,6 +16,7 @@ from pulsara_agent.capability.pulsara_home import (
 )
 from pulsara_agent.message import ToolResultState
 from pulsara_agent.ports.tool_execution import ToolCall, ToolExecutionResult
+from pulsara_agent.tools.builtins import filesystem
 from pulsara_agent.tools.builtins.filesystem import (
     EditFileTool,
     ReadFileTool,
@@ -54,13 +56,16 @@ def test_read_preserves_source_text_and_file_facts(tmp_path, raw):
 
 
 @pytest.mark.parametrize(
-    "raw,reason", [(b"\xff\xfe", "UTF-8"), (b"alpha\x00beta", "NUL")]
+    "raw,code",
+    [(b"\xff\xfe", "UNSUPPORTED_TEXT_ENCODING"), (b"alpha\x00beta", "UNSUPPORTED_BINARY_FILE")],
 )
-def test_invalid_file_text_is_not_lossily_replaced(tmp_path, raw, reason):
+def test_invalid_file_text_is_not_lossily_replaced(tmp_path, raw, code):
     (tmp_path / "sample.txt").write_bytes(raw)
-    result = _call(ReadFileTool(tmp_path), {"target": path("sample.txt")})
+    with patch.object(filesystem, "_application_error_result", wraps=filesystem._application_error_result) as report:
+        result = _call(ReadFileTool(tmp_path), {"target": path("sample.txt")})
     assert result.status is ToolResultState.ERROR
-    assert reason in text(result)
+    assert result.business_value.public_fields["target"] == path("sample.txt")
+    assert report.call_args.args[-1].code == code
     assert (tmp_path / "sample.txt").read_bytes() == raw
 
 
@@ -98,16 +103,20 @@ def test_exact_edit_uses_current_body_without_a_prior_read(tmp_path):
     assert "-two" in text(result) and "+第二行" in text(result)
 
 
-@pytest.mark.parametrize("old,reason", [("missing", "not found"), ("one", "multiple")])
-def test_missing_or_ambiguous_match_does_not_write(tmp_path, old, reason):
+@pytest.mark.parametrize("old", ["missing", "one"])
+def test_missing_or_ambiguous_match_does_not_write(tmp_path, old):
     target = tmp_path / "sample.txt"
     target.write_text("one one\n")
-    result = _call(
-        EditFileTool(tmp_path),
-        {"target": path("sample.txt"), "old_text": old, "new_text": "changed"},
-    )
-    assert result.status is ToolResultState.ERROR and reason in text(result)
+    tool = EditFileTool(tmp_path)
+    arguments = {"target": path("sample.txt"), "old_text": old, "new_text": "changed"}
+    before = target.stat()
+    result = _call(tool, arguments)
+    assert result.status is ToolResultState.ERROR
+    assert os.path.samestat(before, target.stat())
     assert target.read_text() == "one one\n"
+    target.write_text(old + "\n")
+    assert _call(tool, arguments).status is ToolResultState.SUCCESS
+    assert target.read_text() == "changed\n"
 
 
 @pytest.mark.parametrize("raw", [b"one\r\ntwo", b"\xef\xbb\xbfone\r\ntwo"])
@@ -164,18 +173,18 @@ def test_atomic_edit_failure_preserves_original_and_cleans_temporary_file(
 ):
     target = tmp_path / "sample.txt"
     target.write_text("one\n")
+    failure = OSError(errno.EIO, "publication failed")
 
     def fail(*args, **kwargs):
-        raise OSError(errno.EIO, "publication failed")
+        raise failure
 
     monkeypatch.setattr(os, "replace", fail)
     result = _call(
         EditFileTool(tmp_path),
         {"target": path("sample.txt"), "old_text": "one", "new_text": "two"},
     )
-    assert result.status is ToolResultState.ERROR and "publication failed" in text(
-        result
-    )
+    assert result.status is ToolResultState.ERROR
+    assert failure.strerror in text(result)
     assert target.read_bytes() == b"one\n"
     assert list(tmp_path.glob(".sample.txt.*.tmp")) == []
 
@@ -188,23 +197,21 @@ def test_competing_exact_edits_serialize_against_current_body(tmp_path):
 
     def invoke(value):
         barrier.wait()
-        results.append(
-            _call(
-                EditFileTool(tmp_path),
-                {"target": path("sample.txt"), "old_text": "one", "new_text": value},
-            )
+        result = _call(
+            EditFileTool(tmp_path),
+            {"target": path("sample.txt"), "old_text": "one", "new_text": value},
         )
+        results.append((value, result))
 
     threads = [Thread(target=invoke, args=(value,)) for value in ("two", "three")]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert sum(r.status is ToolResultState.SUCCESS for r in results) == 1
-    assert "not found" in text(
-        next(r for r in results if r.status is ToolResultState.ERROR)
-    )
-    assert target.read_text() in {"two\n", "three\n"}
+    winner, = [value for value, result in results if result.status is ToolResultState.SUCCESS]
+    rejected, = [result for _, result in results if result.status is ToolResultState.ERROR]
+    assert rejected.business_value.public_fields["target"] == path("sample.txt")
+    assert target.read_text() == winner + "\n"
 
 
 @pytest.mark.parametrize("name,body", [("image.png", "text"), ("nul.txt", "a\x00b")])
@@ -240,16 +247,21 @@ def test_write_file_rejects_every_existing_directory_entry(
     else:
         target.symlink_to("missing.txt")
 
+    before = target.lstat()
     result = _call(
         WriteFileTool(tmp_path),
         {"target": {"kind": "PATH", "path": "occupied"}, "content": "new"},
     )
 
     assert result.status is ToolResultState.ERROR
-    assert "cannot overwrite" in text(result)
+    assert os.path.samestat(before, target.lstat())
+    if kind == "directory":
+        assert target.is_dir() and list(target.iterdir()) == []
     if kind == "symlink":
+        assert target.readlink() == Path("backing.txt")
         assert (tmp_path / "backing.txt").read_text(encoding="utf-8") == "original"
     if kind == "dangling_symlink":
+        assert target.readlink() == Path("missing.txt")
         assert not (tmp_path / "missing.txt").exists()
 
 
@@ -282,18 +294,22 @@ def test_write_file_concurrent_create_never_clobbers(tmp_path: Path) -> None:
 def test_write_file_reports_unsupported_atomic_no_clobber(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    failure = OSError(errno.EOPNOTSUPP, "unsupported")
+
     def unsupported(_source: str, _target: Path, **_binding) -> None:
-        raise OSError(errno.EOPNOTSUPP, "unsupported")
+        raise failure
 
     monkeypatch.setattr(os, "link", unsupported)
-    result = _call(
-        WriteFileTool(tmp_path),
-        {"target": {"kind": "PATH", "path": "new.txt"}, "content": "x"},
-    )
+    with patch.object(filesystem, "_application_error_result", wraps=filesystem._application_error_result) as report:
+        result = _call(
+            WriteFileTool(tmp_path),
+            {"target": {"kind": "PATH", "path": "new.txt"}, "content": "x"},
+        )
     assert result.status is ToolResultState.ERROR
-    assert "does not support atomic no-clobber" in text(result)
-    assert not (tmp_path / "new.txt").exists()
-    assert list(tmp_path.glob(".new.txt.*.tmp")) == []
+    cause = report.call_args.args[-1].__cause__
+    assert isinstance(cause, filesystem._AtomicNoClobberUnavailable)
+    assert cause.__cause__ is failure
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_view_image_reads_a_regular_file_by_content_not_extension(

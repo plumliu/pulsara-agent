@@ -8,7 +8,6 @@ from tests.support.capability_management_targets import plugin_target
 from inspect import signature
 import asyncio
 import json
-import os
 from pathlib import Path
 from time import monotonic
 
@@ -325,20 +324,17 @@ def test_round9_3_cli_and_dependency_direction_are_single_path() -> None:
     ):
         parsed = parser.parse_args(("plugins", *command))
         assert parsed.plugins_command == command[0]
+    from tests.test_round4_architecture import _imports
+
     root = Path(__file__).parents[1] / "src" / "pulsara_agent"
     for relative in (
         "capability",
         "hooks",
         "conversation_kernel/mcp",
     ):
-        text = "\n".join(
-            item.read_text(encoding="utf-8") for item in (root / relative).glob("*.py")
-        )
-        assert "pulsara_agent.plugins" not in text
-    assert not any(
-        name in os.environ
-        for name in ("PULSARA_PLUGIN_PROFILE", "PULSARA_PLUGIN_LAYOUT")
-    )
+        for path in (root / relative).glob("*.py"):
+            dependencies = {tuple(module.split(".")[:2]) for module in _imports(path)}
+            assert ("pulsara_agent", "plugins") not in dependencies, path
     assert "credential_boundary" in signature(KernelHostCore.production).parameters
 
 

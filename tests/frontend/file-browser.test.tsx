@@ -209,8 +209,10 @@ it("keeps file actions in one navigation row and copies the actual native path",
   fireEvent.click(screen.getByRole('link', { name: '手册' }));
   await screen.findByRole('button', { name: '复制路径' });
   const row = screen.getByRole('navigation', { name: '文件操作' });
-  expect(within(row).getAllByRole('button').map(button => button.getAttribute('aria-label')))
-    .toEqual(['后退', '前进', '刷新文件', '查看源码', '复制路径', '打开所在文件夹']);
+  expect(within(row).getByRole('button', {name: '后退'})).toHaveProperty('disabled', true);
+  expect(within(row).getByRole('button', {name: '前进'})).toHaveProperty('disabled', true);
+  expect(within(row).getByRole('button', {name: '刷新文件'})).toHaveProperty('disabled', false);
+  expect(within(row).getByRole('button', {name: '查看源码'})).toHaveProperty('disabled', false);
   expect(view.container.querySelector('.file-preview-title')).toBeNull();
   fireEvent.click(within(row).getByRole('button', { name: '复制路径' }));
   await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith('/project/SKILL.md'));
@@ -432,7 +434,7 @@ it("shows HTML source as text while preserving the preview frame", async () => {
   );
   fireEvent.click(screen.getByRole("link", { name: "图表" }));
   const toggle = await screen.findByRole("button", { name: "查看源码" });
-  expect(toggle.closest("nav")?.getAttribute("aria-label")).toBe("文件操作");
+  expect(screen.getByRole('navigation', {name: '文件操作'}).contains(toggle)).toBe(true);
   const frame = document.querySelector('iframe[title="plot.html"]')!;
   fireEvent.click(toggle);
   await screen.findByText(html);
@@ -650,7 +652,12 @@ it("navigates HTML to HTML to Markdown in one instance with its inherited root",
     ),
   );
   await waitFor(() => expect(reader.close).toHaveBeenCalledWith("entry"));
-  await waitFor(() => expect(document.querySelector("iframe")?.srcdoc).toContain("/child/resources/learner/index.html"));
+  await waitFor(() => {
+    const shell = new DOMParser().parseFromString(document.querySelector('iframe')!.srcdoc, 'text/html');
+    const policy = shell.querySelector<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]')!.content;
+    const sources = policy.split(';').map(rule => rule.trim().split(/\s+/)).find(([directive]) => directive === 'frame-src');
+    expect(sources?.slice(1)).toEqual([new URL('/api/file-previews/child/resources/learner/index.html', location.origin).href]);
+  });
   navigate("child", "learner/role_manuals/ACCESS-07.md");
   await screen.findByText("hello");
   expect(reader.open).toHaveBeenLastCalledWith(
@@ -856,13 +863,13 @@ it.each(['ready', 'error'] as const)('settles the shared HTML loader on %s witho
   vi.mocked(reader.open).mockResolvedValue({...file('plot.html'), kind: 'html', document_url: '/api/file-previews/preview/resources/plot.html'});
   render(<FilePreviewProvider api={reader} ownerKey="one" onNotify={notify}><MarkdownBody body="[图表](plot.html)" onNotify={notify}/></FilePreviewProvider>);
   fireEvent.click(screen.getByRole('link', {name:'图表'}));
-  await screen.findByText('正在加载...');
+  const loading = await screen.findByRole('status');
   const frame = document.querySelector('iframe[title="plot.html"]') as HTMLIFrameElement;
   expect(frame).toBeTruthy();
   act(() => window.dispatchEvent(new MessageEvent('message', {source: frame.contentWindow, data: {type: `pulsara-preview-${outcome}`}})));
-  expect(screen.queryByText('正在加载...')).toBeNull();
+  expect(loading.isConnected).toBe(false);
   expect(document.querySelector('iframe[title="plot.html"]')).toBe(frame);
-  if (outcome === 'error') expect(screen.getByText(/页面跳转已阻止或部分内容无法加载/)).toBeTruthy();
+  expect(screen.queryAllByRole('status')).toHaveLength(outcome === 'error' ? 1 : 0);
 });
 
 it.each(['load', 'error'] as const)('settles the shared image loader on %s', async (outcome) => {
@@ -870,10 +877,10 @@ it.each(['load', 'error'] as const)('settles the shared image loader on %s', asy
   vi.mocked(reader.open).mockResolvedValue({...file('plot.png'), kind:'image'});
   render(<FilePreviewProvider api={reader} ownerKey="one" onNotify={notify}><MarkdownBody body="[图片](plot.png)" onNotify={notify}/></FilePreviewProvider>);
   fireEvent.click(screen.getByRole('link', {name:'图片'}));
-  await screen.findByText('正在加载...');
+  const loading = await screen.findByRole('status');
   fireEvent[outcome](screen.getByRole('img', {name:'plot.png'}));
-  expect(screen.queryByText('正在加载...')).toBeNull();
-  if (outcome === 'error') expect(screen.getByText(/图片暂时无法解码/)).toBeTruthy();
+  expect(loading.isConnected).toBe(false);
+  expect(screen.queryAllByRole('status')).toHaveLength(outcome === 'error' ? 1 : 0);
 });
 
 beforeEach(() => {

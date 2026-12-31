@@ -136,7 +136,8 @@ def test_permission_preview_scrubs_before_clipping_and_preserves_the_request():
             card = live.current_snapshot().current_interaction
             assert card.public_prompt.startswith(scrub.scrub_text(prefix))
             assert secret not in card.public_prompt
-            assert card.public_prompt.endswith("…（仅展示开头）")
+            retained = card.public_prompt.removeprefix(scrub.scrub_text(prefix))
+            assert retained.startswith("参") and retained.lstrip("参").strip()
             assert len(card.public_prompt.encode()) <= limit
             await resolve(owner, live)
             assert (await waiter).decision == "ALLOW"
@@ -561,7 +562,7 @@ def test_r14_confirmation_failure_is_unknown_not_stale_at_gateway(tmp_path, fail
         assert response.error.stable_code == "INTERACTION_OUTCOME_UNKNOWN"
         assert repository.accepted.decision == "ALLOW"
         assert len(repository.reads) == len(repository.writes) == 1
-        with pytest.raises(ConversationKernelConflict, match="outcome is unknown"):
+        with pytest.raises(ConversationKernelConflict):
             await waiter
         assert owner._pending is None
         await owner.aclose()

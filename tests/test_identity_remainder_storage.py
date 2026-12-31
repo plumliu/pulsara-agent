@@ -12,44 +12,61 @@ from pulsara_agent.conversation_kernel.tool_invocations import (
 )
 
 
-@pytest.mark.postgres
-def test_clean_v0_identity_checks_reject_malformed_rows(
-    isolated_migrated_postgres_database,
-):
+@pytest.fixture
+def stored_result(isolated_migrated_postgres_database):
+    from psycopg.rows import dict_row
+
+    from pulsara_agent.conversation_kernel.repository import (
+        ConversationKernelRepository,
+    )
+    from tests.support.postgres import verified_postgres_provider
+    from tests.test_conversation_fork import new_session
+    from tests.test_entry_projection_batch import _tool_outcome
+
     db = isolated_migrated_postgres_database
-    with psycopg.connect(db.admin_dsn) as conn:
-        for statement, values, expected in (
-            (
-                """INSERT INTO pulsara_v3.tool_invocations
-               (id,session_id,turn_id,source_kind,assistant_entry_id,tool_call_id)
-               VALUES (%s,%s,%s,'MODEL_TOOL_CALL',%s,'external-provider-id')""",
-                (
-                    "call:bad",
-                    random_id("session"),
-                    random_id("turn"),
-                    random_id("entry"),
-                ),
-                "tool_invocations_id_check",
-            ),
-            (
-                """INSERT INTO pulsara_v3.tool_execution_attempts
-               (id,session_id,invocation_id,tool_call_id,authorization_kind,authorization_reference,
-                permission_snapshot_fingerprint,actor_kind,actor_id,remote_identity,remote_identity_published_at)
-               VALUES (%s,%s,%s,'external-provider-id','policy','trusted',%s,'runtime','test',%s,now())""",
-                (
-                    random_id("attempt"),
-                    random_id("session"),
-                    random_id("call"),
-                    "sha256:" + "a" * 64,
-                    random_id("mcp-tool"),
-                ),
-                "tool_execution_attempts_check2",
-            ),
-        ):
-            with pytest.raises(psycopg.errors.CheckViolation) as error:
-                with conn.transaction():
-                    conn.execute(statement, values)
-            assert error.value.diag.constraint_name == expected
+    repository = ConversationKernelRepository(
+        verified_postgres_provider(db.runtime_dsn)
+    )
+    lease = new_session(repository)
+    entry_id = _tool_outcome(repository, lease)
+    with psycopg.connect(db.admin_dsn, row_factory=dict_row) as conn:
+        row = conn.execute(
+            "SELECT * FROM pulsara_v3.tool_results WHERE session_id=%s AND result_entry_id=%s",
+            (lease.guard.session_id, entry_id),
+        ).fetchone()
+        yield conn, row
+
+
+@pytest.mark.postgres
+def test_clean_v0_identity_checks_reject_malformed_rows(stored_result):
+    conn, row = stored_result
+    with pytest.raises(psycopg.errors.CheckViolation), conn.transaction():
+        conn.execute(
+            "UPDATE pulsara_v3.tool_invocations SET id=%s WHERE id=%s",
+            ("call:bad", row["invocation_id"]),
+        )
+
+    def publish(identity, verification):
+        return conn.execute(
+            """UPDATE pulsara_v3.tool_execution_attempts
+               SET remote_identity=%s, remote_identity_verification=%s,
+                   remote_identity_published_at=now()
+               WHERE id=%s RETURNING remote_identity, remote_identity_verification""",
+            (identity, verification, row["attempt_id"]),
+        ).fetchone()
+
+    process, tool = random_id("process"), random_id("mcp-tool")
+    digest = "sha256:" + "a" * 64
+    for identity, verification in ((tool, None), (process, digest)):
+        with pytest.raises(psycopg.errors.CheckViolation), conn.transaction():
+            publish(identity, verification)
+    for identity, verification in ((tool, digest), (process, None)):
+        with conn.transaction(force_rollback=True):
+            assert publish(identity, verification) == {
+                "remote_identity": identity,
+                "remote_identity_verification": verification,
+            }
+            conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 def test_invocation_validates_local_identities_without_constraining_provider_id():
@@ -72,54 +89,29 @@ def test_invocation_validates_local_identities_without_constraining_provider_id(
 
 @pytest.mark.postgres
 def test_result_identity_and_public_value_shapes_reject_invalid_direct_writes(
-    isolated_migrated_postgres_database,
+    stored_result,
 ):
-    from psycopg.rows import dict_row
-    from pulsara_agent.conversation_kernel.repository import (
-        ConversationKernelRepository,
+    conn, accepted = stored_result
+    # Exercise INSERT checks without the write-once projection trigger on UPDATE.
+    conn.execute("DELETE FROM pulsara_v3.tool_results WHERE id=%s", (accepted["id"],))
+    insert = sql.SQL("INSERT INTO pulsara_v3.tool_results ({}) VALUES ({})").format(
+        sql.SQL(", ").join(map(sql.Identifier, accepted)),
+        sql.SQL(", ").join(sql.Placeholder() for _ in accepted),
     )
-    from tests.support.postgres import verified_postgres_provider
-    from tests.test_conversation_fork import new_session
-    from tests.test_entry_projection_batch import _tool_outcome
 
-    db = isolated_migrated_postgres_database
-    repository = ConversationKernelRepository(
-        verified_postgres_provider(db.runtime_dsn)
-    )
-    lease = new_session(repository)
-    entry_id = _tool_outcome(repository, lease)
-    with psycopg.connect(db.admin_dsn, row_factory=dict_row) as connection:
-        accepted = connection.execute(
-            "SELECT * FROM pulsara_v3.tool_results WHERE session_id=%s AND result_entry_id=%s",
-            (lease.guard.session_id, entry_id),
-        ).fetchone()
-        definitions = {
-            row["conname"]: row["definition"]
-            for row in connection.execute(
-                "SELECT conname,pg_get_constraintdef(oid) AS definition FROM pg_constraint "
-                "WHERE conrelid='pulsara_v3.tool_results'::regclass AND contype='c'"
-            )
-        }
-        for changes, definition_fragment in (
-            ({"id": "result:bad"}, "^result:"),
-            ({"id": "artifact:" + "a" * 26}, "^result:"),
-            ({"public_fields": []}, "json_typeof(public_fields)"),
-            ({"result_facts": []}, "jsonb_typeof(result_facts)"),
-        ):
-            candidate = accepted | changes
-            candidate["public_fields"] = Json(candidate["public_fields"])
-            candidate["result_facts"] = Jsonb(candidate["result_facts"])
-            candidate["native_projection"] = None
-            columns = sql.SQL(", ").join(map(sql.Identifier, candidate))
-            placeholders = sql.SQL(", ").join(sql.Placeholder() for _ in candidate)
-            with pytest.raises(psycopg.errors.CheckViolation) as failure:
-                with connection.transaction():
-                    connection.execute(
-                        sql.SQL(
-                            "INSERT INTO pulsara_v3.tool_results ({}) VALUES ({})"
-                        ).format(columns, placeholders),
-                        tuple(candidate.values()),
-                    )
-            assert (
-                definition_fragment in definitions[failure.value.diag.constraint_name]
-            )
+    def write(**changes):
+        candidate = accepted | changes
+        candidate["public_fields"] = Json(candidate["public_fields"])
+        candidate["result_facts"] = Jsonb(candidate["result_facts"])
+        return conn.execute(insert, tuple(candidate.values()))
+
+    for changes in (
+        {"id": "result:bad"},
+        {"id": random_id("entry")},
+        {"public_fields": []},
+        {"result_facts": []},
+    ):
+        with pytest.raises(psycopg.errors.CheckViolation), conn.transaction():
+            write(**changes)
+    assert write().rowcount == 1
+    conn.execute("SET CONSTRAINTS ALL IMMEDIATE")

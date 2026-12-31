@@ -52,8 +52,15 @@ def test_explicit_conflicting_owner_is_rejected(conflict):
             "model_runtime": other, "memory_domain_id": "other-domain",
         }[conflict]
         try:
-            with pytest.raises(ValueError, match="same"):
+            with pytest.raises(ValueError):
                 DesktopApplication(core=core, permission_policy=default_permission_policy(), **{conflict: value})
+            accepted = DesktopApplication(
+                core=core, settings=runtime.settings, catalog=runtime.catalog,
+                model_runtime=runtime, memory_domain_id=core.memory_domain_id,
+                permission_policy=default_permission_policy(),
+            )
+            assert accepted.core is core and accepted.model_runtime is runtime
+            await accepted.aclose()
         finally:
             await core.shutdown()
     asyncio.run(exercise())

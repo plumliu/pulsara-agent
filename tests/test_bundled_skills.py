@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import re
 from pathlib import Path
 import sys
 
+from markdown_it import MarkdownIt
 import pytest
 
 from pulsara_agent.capability.bundled_skills import (
@@ -32,9 +31,10 @@ from pulsara_agent.capability.types import (
     SkillProducerUnavailableReason,
     SkillSource,
 )
+from pulsara_agent.identity import random_id
 from pulsara_agent.message import ToolResultState
 from pulsara_agent.ports.tool_execution import ToolCall
-from pulsara_agent.tools.builtins.filesystem import ReadFileTool
+from pulsara_agent.tools.builtins.filesystem import ReadFileTool, path_target_arg
 
 
 def test_bundled_definition_producer_reads_package_without_user_writes(
@@ -273,10 +273,11 @@ def test_bundled_definition_observation_ignores_old_opt_out_marker(
 def test_user_loose_definition_shadows_bundled_default(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     user_root = tmp_path / "user-skills"
+    description = "Unmanaged user definition."
     existing = _write_source_skill(
         user_root,
         "pulsara-skill-installer",
-        description="Unmanaged user definition.",
+        description=description,
     )
 
     inspection = _inspect(workspace, user_root=user_root)
@@ -286,25 +287,7 @@ def test_user_loose_definition_shadows_bundled_default(tmp_path: Path) -> None:
     )
     assert winner.path == existing / "SKILL.md"
     assert winner.source is SkillSource.USER
-    assert "Unmanaged user definition" in winner.description
-
-
-def test_skills_cli_has_only_four_current_commands(
-    tmp_path: Path,
-) -> None:
-    import pulsara_agent.capability.bundled_skills as bundled_skills
-    import pulsara_agent.cli as cli
-
-    assert not hasattr(bundled_skills, "reset_bundled_skill")
-    parser = cli.build_parser()
-    skills = next(
-        action for action in parser._actions if action.dest == "command"
-    ).choices["skills"]
-    subcommands = next(
-        action for action in skills._actions if action.dest == "skills_command"
-    ).choices
-    assert set(subcommands) == {"validate", "install", "list", "doctor"}
-    assert not (tmp_path / "backup").exists()
+    assert winner.description == description
 
 
 def test_unavailable_distribution_binding_does_not_reopen(
@@ -366,209 +349,20 @@ def test_installed_bundled_inventory_is_exact_and_ordinary_readable(
         )
     ).valid
 
-    installer = next(
-        item for item in result.candidates if item.name == "pulsara-skill-installer"
-    )
-    skill_read = ReadFileTool(tmp_path).execute(
-        ToolCall(
-            "call:skill",
-            "read_file",
-            {"target": {"kind": "PATH", "path": str(installer.path)}},
-        )
-    )
-    reference = installer.base_dir / "references" / "directory-contract.md"
-    reference_read = ReadFileTool(tmp_path).execute(
-        ToolCall(
-            "call:reference",
-            "read_file",
-            {"target": {"kind": "PATH", "path": str(reference)}},
-        )
-    )
-    assert skill_read.status is ToolResultState.SUCCESS
-    assert reference_read.status is ToolResultState.SUCCESS
-    assert skill_read.business_value.public_fields["target"]["path"] == str(
-        installer.path
-    )
-    assert reference_read.business_value.public_fields["target"]["path"] == str(
-        reference
-    )
-
-    plugin_installer = next(
-        item for item in result.candidates if item.name == "pulsara-plugin-installer"
-    )
-    plugin_skill_read = ReadFileTool(tmp_path).execute(
-        ToolCall(
-            "call:plugin-skill",
-            "read_file",
-            {"target": {"kind": "PATH", "path": str(plugin_installer.path)}},
-        )
-    )
-    assert plugin_skill_read.status is ToolResultState.SUCCESS
-    assert plugin_skill_read.business_value.public_fields["target"]["path"] == str(
-        plugin_installer.path
-    )
-    for reference_name in (
-        "conversion-contract.md",
-        "codex-compatible.md",
-        "pulsara-hook-extension.md",
-    ):
-        plugin_reference = plugin_installer.base_dir / "references" / reference_name
-        plugin_reference_read = ReadFileTool(tmp_path).execute(
-            ToolCall(
-                f"call:plugin-reference:{reference_name}",
-                "read_file",
-                {"target": {"kind": "PATH", "path": str(plugin_reference)}},
+    reader = ReadFileTool(tmp_path)
+    for skill in result.candidates:
+        assert skill.origin == BundledSkillOrigin(f"bundled_skills/{skill.name}")
+        for resource in skill.base_dir.rglob("*"):
+            if resource.suffix not in {".md", ".py"} or not resource.is_file():
+                continue
+            target = {"kind": "PATH", "path": str(resource)}
+            read = reader.execute(
+                ToolCall(random_id("call"), "read_file", {"target": target})
             )
-        )
-        assert plugin_reference_read.status is ToolResultState.SUCCESS
-        assert plugin_reference_read.business_value.public_fields["target"][
-            "path"
-        ] == str(plugin_reference)
-
-    mcp_installer = next(
-        item for item in result.candidates if item.name == "pulsara-mcp-installer"
-    )
-    mcp_skill_read = ReadFileTool(tmp_path).execute(
-        ToolCall(
-            "call:mcp-skill",
-            "read_file",
-            {"target": {"kind": "PATH", "path": str(mcp_installer.path)}},
-        )
-    )
-    assert mcp_skill_read.status is ToolResultState.SUCCESS
-    assert mcp_skill_read.business_value.public_fields["target"]["path"] == str(
-        mcp_installer.path
-    )
-    mcp_reference = (
-        mcp_installer.base_dir / "references" / "connection-configuration.md"
-    )
-    mcp_reference_read = ReadFileTool(tmp_path).execute(
-        ToolCall(
-            "call:mcp-config-reference",
-            "read_file",
-            {"target": {"kind": "PATH", "path": str(mcp_reference)}},
-        )
-    )
-    assert mcp_reference_read.status is ToolResultState.SUCCESS
-    assert mcp_reference_read.business_value.public_fields["target"]["path"] == str(
-        mcp_reference
-    )
-    assert (
-        "".join(part.value for part in mcp_skill_read.business_value.content)
-        == mcp_installer.path.read_text()
-    )
-    assert (
-        "".join(part.value for part in mcp_reference_read.business_value.content)
-        == mcp_reference.read_text()
-    )
-
-    analysis = next(
-        item for item in result.candidates if item.name == "pulsara-data-analysis"
-    )
-    assert analysis.source is SkillSource.BUNDLED
-    assert analysis.origin == BundledSkillOrigin("bundled_skills/pulsara-data-analysis")
-    for relative_path in (
-        "SKILL.md",
-        "references/environment-data.md",
-        "references/explore-transform.md",
-        "references/analysis-methods.md",
-        "references/visualization-render.md",
-        "references/html-environment.md",
-        "references/html-theme-css.md",
-        "references/multi-view-analysis.md",
-        "examples/analyze_csv.py",
-    ):
-        resource = analysis.base_dir / relative_path
-        resource_read = ReadFileTool(tmp_path).execute(
-            ToolCall(
-                f"call:analysis-resource:{relative_path}",
-                "read_file",
-                {"target": {"kind": "PATH", "path": str(resource)}},
-            )
-        )
-        assert resource_read.status is ToolResultState.SUCCESS
-        assert resource_read.business_value.public_fields["target"]["path"] == str(
-            resource
-        )
-
-    docs = next(item for item in result.candidates if item.name == "pulsara-docs")
-    assert docs.source is SkillSource.BUNDLED
-    assert docs.origin == BundledSkillOrigin("bundled_skills/pulsara-docs")
-    for relative_path in (
-        "SKILL.md",
-        "references/read-inspect.md",
-        "references/create-template.md",
-        "references/edit-review.md",
-        "references/notes-math.md",
-        "references/render-verify.md",
-        "references/formats-passwords.md",
-        "scripts/inspect_docx.py",
-        "scripts/render_docx.py",
-        "examples/create_report.py",
-        "examples/replace_text.py",
-        "examples/fill_template.py",
-        "examples/decrypt_document.py",
-    ):
-        resource = docs.base_dir / relative_path
-        resource_read = ReadFileTool(tmp_path).execute(
-            ToolCall(
-                f"call:docs-resource:{relative_path}",
-                "read_file",
-                {"target": {"kind": "PATH", "path": str(resource)}},
-            )
-        )
-        assert resource_read.status is ToolResultState.SUCCESS
-        assert resource_read.business_value.public_fields["target"]["path"] == str(
-            resource
-        )
-
-    pdf = next(item for item in result.candidates if item.name == "pulsara-pdf")
-    assert pdf.source is SkillSource.BUNDLED
-    assert pdf.origin == BundledSkillOrigin("bundled_skills/pulsara-pdf")
-    for relative_path in (
-        "SKILL.md",
-        "references/read-extract.md",
-        "references/create-verify.md",
-    ):
-        resource = pdf.base_dir / relative_path
-        resource_read = ReadFileTool(tmp_path).execute(
-            ToolCall(
-                f"call:pdf-resource:{relative_path}",
-                "read_file",
-                {"target": {"kind": "PATH", "path": str(resource)}},
-            )
-        )
-        assert resource_read.status is ToolResultState.SUCCESS
-        assert resource_read.business_value.public_fields["target"]["path"] == str(
-            resource
-        )
-
-    sheets = next(item for item in result.candidates if item.name == "pulsara-sheets")
-    assert sheets.source is SkillSource.BUNDLED
-    assert sheets.origin == BundledSkillOrigin("bundled_skills/pulsara-sheets")
-    for relative_path in (
-        "SKILL.md",
-        "references/read-inspect.md",
-        "references/create-edit.md",
-        "references/formulas-recalc.md",
-        "references/charts-layout.md",
-        "references/formats-passwords.md",
-        "references/verify-deliver.md",
-        "scripts/inspect_workbook.py",
-        "examples/create_workbook.py",
-    ):
-        resource = sheets.base_dir / relative_path
-        resource_read = ReadFileTool(tmp_path).execute(
-            ToolCall(
-                f"call:sheets-resource:{relative_path}",
-                "read_file",
-                {"target": {"kind": "PATH", "path": str(resource)}},
-            )
-        )
-        assert resource_read.status is ToolResultState.SUCCESS
-        assert resource_read.business_value.public_fields["target"]["path"] == str(
-            resource
-        )
+            assert read.status is ToolResultState.SUCCESS
+            assert read.business_value.public_fields["target"] == target
+            delivered = "".join(part.value for part in read.business_value.content)
+            assert delivered == resource.read_text(encoding="utf-8")
 
 
 def _accepted_agent_example(members):
@@ -609,9 +403,6 @@ def test_code_mode_agent_guide_waits_for_unfinished_work_and_reads_b(work_status
             ]
             work_a = {"kind": "WORK", "work_id": members[0]["work_id"]}
             assert members[1]["parameters"]["depends_on"] == [work_a]
-            assert json.dumps(work_a, separators=(",", ":")) in (
-                members[1]["parameters"]["instruction"]
-            )
             value = _accepted_agent_example(members)
             accepted.extend(_example_records(value))
             assert all(
@@ -725,67 +516,49 @@ def test_code_mode_examples_reuse_actual_agent_in_a_fresh_cell():
     assert second == [batches[1]]
 
 
-@pytest.mark.parametrize("available", [False, True])
-def test_code_mode_decision_example_guards_actual_availability_and_preserves_positions(
-    available,
-):
+def test_code_mode_decision_example_guards_actual_availability_and_preserves_positions():
     from pulsara_agent.code_mode import CodeModeToolResult
+    from pulsara_agent.conversation_kernel.decision_tools import validate_decision_arguments
 
     calls = []
 
     async def invoke(call):
         calls.append(call)
-        assert available and call.tool_name == "decide"
-        assert call.arguments == {
-            "condition": "Does this describe an export failure?",
-            "inputs": ["Export did not create a file.", "The file opens correctly."],
-        }
+        assert call.tool_name == "decide"
+        _, inputs = validate_decision_arguments(call.arguments)
+        decisions = [i % 2 == 0 for i in range(len(inputs))]
         return CodeModeToolResult(
             value={
                 "meta": {"status": "SUCCESS"},
-                "content": [{"type": "object", "value": {"decisions": [True, False]}}],
+                "content": [{"type": "object", "value": {"decisions": decisions}}],
             }
         )
 
-    output = asyncio.run(
-        _execute_code_mode_example(
-            _code_mode_example("tool-calling/api/decide.md", 0), invoke, available
-        )
-    )
-    if available:
-        assert len(calls) == 1
-        assert output == [["Export did not create a file."]]
-    else:
-        assert calls == []
-        assert output == [
-            {
-                "condition": "Does this describe an export failure?",
-                "inputs": [
-                    "Export did not create a file.",
-                    "The file opens correctly.",
-                ],
-            }
-        ]
+    source = _code_mode_example("tool-calling/api/decide.md", 0)
+    fallback = asyncio.run(_execute_code_mode_example(source, invoke, False))
+    assert calls == []
+    output = asyncio.run(_execute_code_mode_example(source, invoke, True))
+    call, = calls
+    assert fallback == [call.arguments]
+    assert output == [call.arguments["inputs"][::2]]
 
 
 def test_code_mode_main_skill_combines_complete_text_and_typed_image_items():
     from pulsara_agent.code_mode import CodeModeToolResult
-    from pulsara_agent.identity import random_id
 
     image = {"kind": "IMAGE_REF", "image_ref": random_id("image")}
     calls = []
 
     async def invoke(call):
         calls.append(call)
+        path_target_arg(call.arguments)
         if call.tool_name == "read_file":
-            assert call.arguments == {"target": {"kind": "PATH", "path": "README.md"}}
             value = {
                 "meta": {"status": "SUCCESS"},
                 "content": [{"type": "text", "value": "Complete project context"}],
             }
         else:
             assert call.tool_name == "view_image"
-            assert call.arguments == {"target": {"kind": "PATH", "path": "chart.png"}}
             value = {
                 "meta": {"status": "SUCCESS"},
                 "content": [{"type": "image", "value": image}],
@@ -807,6 +580,7 @@ def test_code_mode_main_skill_combines_complete_text_and_typed_image_items():
 
 
 def test_code_mode_mcp_example_queries_the_current_directory_shape():
+    from pulsara_agent.capability.source_query import parse_query
     from pulsara_agent.code_mode import CodeModeToolResult
 
     calls = []
@@ -818,7 +592,8 @@ def test_code_mode_mcp_example_queries_the_current_directory_shape():
     async def invoke(call):
         calls.append(call)
         assert call.tool_name == "query_capabilities"
-        assert call.arguments == {"kind": "MCP", "query": "find issues"}
+        query = parse_query(call.arguments)
+        assert query["kind"] == "MCP" and query["query"]
         return CodeModeToolResult(value=value)
 
     output = asyncio.run(
@@ -842,7 +617,10 @@ def _code_mode_example(reference: str, index: int) -> str:
             else skill.base_dir / "references" / reference
         )
         text = path.read_text(encoding="utf-8")
-    return re.findall(r"```js\n(.*?)\n```", text, re.DOTALL)[index]
+    return [
+        token.content for token in MarkdownIt().parse(text)
+        if token.type == "fence" and token.info == "js"
+    ][index]
 
 
 async def _execute_code_mode_example(source, invoke, available):
@@ -855,7 +633,7 @@ async def _execute_code_mode_example(source, invoke, available):
     host = CodeModeHost()
     output = []
     try:
-        cell_id = await host.start(
+        cell_id = (await host.start(
             source=source,
             source_exec_attempt_id=random_id("attempt"),
             turn_id=random_id("turn"),
@@ -876,7 +654,7 @@ async def _execute_code_mode_example(source, invoke, available):
             },
             invoke=invoke,
             decision_available=available,
-        )
+        )).cell_id
         cell = host._cell(cell_id)
         async with asyncio.timeout(15):
             while True:

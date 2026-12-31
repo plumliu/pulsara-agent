@@ -55,13 +55,25 @@ def test_cell_target_rejects_noncanonical_ids_and_padding(value):
         (
             "exec_cell",
             exec_cell_parameters_schema,
-            [{"code": ""}, {"target": {"kind": "PATH", "path": "code.js"}}],
+            [
+                {"code": ""},
+                {"target": {"kind": "PATH", "path": "code.js"}},
+                {"code": "return 1", "yield_time_ms": 0},
+                {"target": {"kind": "PATH", "path": "code.js"}, "yield_time_ms": 30_000},
+            ],
             [
                 {},
+                {"yield_time_ms": 0},
                 {"code": "", "target": {"kind": "PATH", "path": "code.js"}},
                 {"code": None},
                 {"target": {"kind": "PATH", "path": ""}},
                 {"code": "", "extra": True},
+                {"code": "", "yield_time_ms": -1},
+                {"target": {"kind": "PATH", "path": "code.js"}, "yield_time_ms": 30_001},
+                {"code": "", "yield_time_ms": None},
+                {"code": "", "yield_time_ms": True},
+                {"code": "", "yield_time_ms": 0.5},
+                {"code": "", "yield_time_ms": "1"},
             ],
         ),
         (
@@ -110,11 +122,23 @@ def test_cell_canonical_schema_and_dispatch_validation_agree(
             _validate_builtin_call_schema(name, schema(), value)
 
 
+def test_cell_waits_reject_integral_floats_before_dispatch():
+    with pytest.raises(ValidationError):
+        _validate_builtin_call_schema(
+            "exec_cell", exec_cell_parameters_schema(), {"code": "", "yield_time_ms": 1.0}
+        )
+    with pytest.raises(ValidationError):
+        _validate_builtin_call_schema(
+            "manage_cell", manage_cell_parameters_schema(),
+            {"action": "wait", "target": cell_target(random_id("cell")), "yield_time_ms": 1.0},
+        )
+
+
 async def _start(host, source, invoke=None):
     async def empty(_):
         return CodeModeToolResult(value={})
 
-    return await host.start(
+    return (await host.start(
         source=source,
         source_exec_attempt_id=random_id("attempt"),
         turn_id=random_id("turn"),
@@ -122,7 +146,7 @@ async def _start(host, source, invoke=None):
         tool_catalog={"decide": {}, "read_file": {}},
         invoke=invoke or empty,
         decision_available=False,
-    )
+    )).cell_id
 
 
 async def _terminal(host, cell_id):
@@ -286,11 +310,13 @@ def test_query_source_is_complete_and_capture_survives_retirement_without_consum
             assert cell not in host._cells
             release.set()
             assert "".join(part.value for part in (await query).content.content) == source
+            started.clear()
             missing = await port._invoke_code_mode_control("query_cells", {"target": target}, context)
-            assert missing.public_value() == {
-                "meta": {"status": "ERROR"},
-                "content": [{"type": "text", "value": "当前会话中找不到该 Cell。"}],
-            }
+            failed = missing.public_value()
+            assert failed["meta"] == {"status": "ERROR"} and "target" not in failed
+            assert [part["type"] for part in failed["content"]] == ["text"]
+            port._code_mode_read_outcome.assert_awaited_once_with(session_id=context.session_id, cell_id=cell)
+            assert not started.is_set()
         finally:
             release.set()
             await host.aclose()
@@ -312,25 +338,25 @@ def test_missing_source_is_error_and_preserves_unconsumed_output(failure):
         port = object.__new__(DirectKernelToolPort)
         port._code_mode = host
 
-        async def read_source(**_):
-            if failure is not None:
-                raise failure
-            return None
-
-        port._code_mode_read_source = read_source
+        port._code_mode_read_source = AsyncMock(side_effect=failure, return_value=None)
         try:
             cell = await _start(host, "console.log('retained');")
             await _terminal(host, cell)
             target = cell_target(cell)
+            context = _context()
             result = await port._invoke_code_mode_control(
-                "query_cells", {"target": target}, _context()
+                "query_cells", {"target": target}, context
+            )
+            port._code_mode_read_source.assert_awaited_once_with(
+                session_id=context.session_id, attempt_id=host.capture_cell(cell).source_exec_attempt_id
             )
             value = result.public_value()
             assert value["target"] == target
             assert value["meta"] == {"status": "ERROR"}
-            assert (str(failure) if failure else "frozen source") in value[
-                "content"
-            ][0]["value"]
+            diagnostic, = value["content"]
+            assert diagnostic["type"] == "text"
+            if failure is not None:
+                assert str(failure) in diagnostic["value"]
             lease = await host.lease_output(cell)
             assert lease.record == {
                 "kind": "log",
@@ -359,7 +385,9 @@ def test_query_missing_cell_does_not_claim_target_or_read_source():
             value = result.public_value()
             assert value["meta"] == {"status": "ERROR"}
             assert "target" not in value
-            assert value["content"] == [{"type": "text", "value": "当前会话中找不到该 Cell。"}]
+            assert [part["type"] for part in value["content"]] == ["text"]
+            port._code_mode_read_outcome.assert_awaited_once()
+            assert port._code_mode_read_outcome.await_args.kwargs["cell_id"] == target["cell_id"]
             read_source.assert_not_awaited()
         finally:
             await host.aclose()
@@ -376,10 +404,11 @@ def test_query_source_memory_error_propagates():
         try:
             cell = await _start(host, "console.log('retained');")
             await _terminal(host, cell)
-            with pytest.raises(MemoryError, match="exhausted"):
+            with pytest.raises(MemoryError) as caught:
                 await port._invoke_code_mode_control(
                     "query_cells", {"target": cell_target(cell)}, _context()
                 )
+            assert caught.value is port._code_mode_read_source.side_effect
         finally:
             await host.aclose()
 
@@ -514,6 +543,7 @@ def test_corrupt_blob_source_is_not_successful_empty_source(
 ):
     from pulsara_agent.conversation_kernel.reader import (
         CanonicalProviderContinuityError,
+        CanonicalProviderContinuityFailureKind,
     )
     from tests.support.postgres import connect_postgres_test_database
 
@@ -529,14 +559,14 @@ def test_corrupt_blob_source_is_not_successful_empty_source(
             "UPDATE pulsara_v3.blobs SET body=%s WHERE id=%s",
             (b"x" * content.size, content.blob_id),
         )
-    with pytest.raises(
-        CanonicalProviderContinuityError, match="CONTENT_DIGEST_MISMATCH"
-    ):
+    with pytest.raises(CanonicalProviderContinuityError) as caught:
         repository.read_code_mode_source(
             session_id=lease.guard.session_id,
             attempt_id=attempt_id,
             deadline_monotonic=monotonic() + 30,
         )
+    assert caught.value.kind is CanonicalProviderContinuityFailureKind.CONTENT_DIGEST_MISMATCH
+    assert caught.value.content_identity == content.digest
 
 
 @pytest.mark.postgres

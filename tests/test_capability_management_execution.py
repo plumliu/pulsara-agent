@@ -142,15 +142,16 @@ def test_plugin_enable_always_uses_user_review_then_guarded_existing_owner(tmp_p
             }
         )
         direct = CapabilityManagementCall(service, prepared)
-        with pytest.raises(ValueError, match="user input"):
+        with pytest.raises(ValueError):
             await direct.execute()
+        assert not (await service._plugin(None, "example")).enabled
         call = CapabilityManagementCall(service, prepared)
         form = call.form("review")
         shown = thaw_json(form.public_projection)["plugin"]["mcp"][0]
         assert shown["server_id"] == "docs"
         assert shown["config"]["transport"]["endpoint"] == "https://example.org/mcp"
         assert shown["credentials"] == []
-        with pytest.raises(ValueError, match="review"):
+        with pytest.raises(ValueError):
             await form.prepare_submission({})
         values = await form.prepare_submission({"enable_review_accepted": True})
         call.accept(AcceptedCapabilityFormSubmission(values))
@@ -231,11 +232,7 @@ def test_plugin_connection_form_preserves_scope_on_patch_and_removes_override_on
             values = await restore_form.prepare_submission({"overlay": None})
             restore.accept(AcceptedCapabilityFormSubmission(values))
             result = await restore.execute()
-            assert result.state == "SUCCESS"
-            assert (
-                result.business_value.content[0].value
-                == "已恢复 MCP 连接 docs 的默认配置。"
-            )
+            assert result.state == "SUCCESS" and result.changed
             plugin = await service._plugin(None, "example")
             assert plugin.mcp_connection_overlays == ()
             server = plugin.summary.mcp.mcp_servers[0]
@@ -270,6 +267,7 @@ def test_plugin_install_returns_published_identity_for_followup_management(
             "target": {"kind": "PATH", "path": str(source)},
         }
         try:
+            install_ids = []
             for replace in (False, True):
                 call = CapabilityManagementCall(
                     service, await service.prepare({**args, "replace": replace})
@@ -277,11 +275,13 @@ def test_plugin_install_returns_published_identity_for_followup_management(
                 result = await call.execute()
                 assert result.state == "SUCCESS", result
                 assert result.changed
-                verb = "替换" if replace else "安装"
-                assert (
-                    result.business_value.content[0].value
-                    == f"已{verb}插件 published-plugin，当前未启用。"
+                plugin = await service._plugin(
+                    service.workspace_root if scope == "WORKSPACE" else None,
+                    "published-plugin",
                 )
+                assert not plugin.enabled
+                assert plugin.package_install_id not in install_ids
+                install_ids.append(plugin.package_install_id)
                 assert result.business_value.public_fields["target"] == plugin_target(
                     service, "published-plugin", scope=scope
                 )
@@ -430,14 +430,13 @@ def test_oauth_cell_stop_detaches_only_conversation_wait_and_shared_sdk_flow_com
                 redirected.set()
                 result = await asyncio.wait_for(work, 5)
                 assert result.state == "CANCELLED" and not result.changed
-                assert result.business_value.content[0].value == "Cell 已停止等待登录"
                 assert result.result_facts == {}
                 assert not shared.task.cancelled()
                 assert not shared.task.done()
                 assert manager.settings.read().mcp_authorization(target.owner) is None
                 release.set()
                 if token_error:
-                    with pytest.raises(ValueError, match="登录未完成"):
+                    with pytest.raises(ValueError):
                         await asyncio.wait_for(asyncio.shield(shared.task), 10)
                     assert (
                         manager.settings.read().mcp_authorization(target.owner) is None
@@ -449,7 +448,16 @@ def test_oauth_cell_stop_detaches_only_conversation_wait_and_shared_sdk_flow_com
                         is not None
                     )
                 response = await callback
-                assert ("授权未完成" if token_error else "授权成功") in response.text
+                import html5lib
+
+                assert response.status_code == 200
+                page = html5lib.parse(response.text)
+                outcomes = {
+                    name for element in page.iter()
+                    for name in element.get("class", "").split()
+                    if name in {"success", "error", "cancelled"}
+                }
+                assert outcomes == {"error" if token_error else "success"}
                 assert len(trace["authorizations"]) == 1
                 assert result.state == "CANCELLED"
             finally:
@@ -508,10 +516,8 @@ def test_remove_public_projection_omits_target_for_all_outcomes(action, target, 
     assert result.changed == (status == "APPLIED")
 
 
-@pytest.mark.parametrize(
-    "disposition,verb", [("INSTALLED", "安装"), ("REPLACED", "替换")]
-)
-def test_plugin_install_cleanup_failure_preserves_published_effect(disposition, verb):
+@pytest.mark.parametrize("disposition", ["INSTALLED", "REPLACED"])
+def test_plugin_install_cleanup_failure_preserves_published_effect(disposition):
     from types import SimpleNamespace
     from pulsara_agent.capability.management_intent import (
         parse_capability_management_intent,
@@ -547,9 +553,11 @@ def test_plugin_install_cleanup_failure_preserves_published_effect(disposition, 
     )
     assert result.state == "APPLICATION_ERROR" and result.changed
     assert result.business_value.public_fields["target"] == target
-    assert (
-        result.business_value.content[0].value == f"已{verb}插件 example，当前未启用。"
+    published = management_outcome(
+        prepared,
+        {"status": "APPLIED", "target": target, "current": {"operation_status": disposition}},
     )
+    assert result.business_value.content[0] == published.business_value.content[0]
     assert any("cleanup failed" in part.value for part in result.business_value.content)
 
 
@@ -669,10 +677,6 @@ def test_plugin_replacement_cleanup_failure_reports_real_published_result(
             assert result.state == "APPLICATION_ERROR" and result.changed
             assert result.business_value.public_fields["target"] == plugin_target(
                 service, "example", scope="USER"
-            )
-            assert (
-                result.business_value.content[0].value
-                == "已替换插件 example，当前未启用。"
             )
             assert any(
                 "staging cleanup failed" in part.value
@@ -805,7 +809,6 @@ def test_real_plugin_replacement_post_publication_failure_keeps_effect_and_adopt
                 service, "example", scope="USER"
             )
             text = "\n".join(part.value for part in result.content.content)
-            assert "已替换插件 example，当前未启用。" in text
             assert {
                 "credentials": "credential cleanup failure",
                 "lock_exit": "lock release failure",

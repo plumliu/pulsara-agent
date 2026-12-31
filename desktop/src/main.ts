@@ -1,9 +1,12 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerMonitor, shell, Tray, type IpcMainInvokeEvent } from 'electron';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { BundledPostgres } from './postgres';
 import { PythonRuntime } from './runtime';
+import { ComputerControls } from './computer-controls';
+import { systemPermissions } from './system-permissions';
+import { hostPlatform } from './computer-platform';
 import { UiPreferences } from './ui-preferences';
 import { cliLauncherScript, cliStatus, registerCli, type CliRegistration } from './cli-install';
 import { BrowserOwner } from './browser-owner';
@@ -60,6 +63,17 @@ let startupFailure: unknown;
 let resetAvailable = false;
 let postgres: BundledPostgres;
 let runtime: PythonRuntime;
+// Always the physical host's resources, including when the kernel runs in WSL.
+const permissions = systemPermissions(hostPlatform(process.platform), hostResourcesRoot, app.isPackaged, url => shell.openExternal(url));
+const computer = new ComputerControls({Menu,nativeImage,powerMonitor,Tray},
+  hostResourcesRoot, app.isPackaged, desktopIcon,
+  (sessionId,reason) => runtime.stopComputer(sessionId,reason),
+  (sessionId, id) => {
+    const page = window?.webContents;
+    if (origin && page && !page.isDestroyed() && page.getURL() === origin + '/') {
+      page.send('desktop:permission-required', sessionId, id);
+    }
+  });
 function configureRuntime(interopHelper?: string) {
   postgres = new BundledPostgres(wslTarget
     ? createWslPostgresOperations(resources, home, host, () => startupCancellation?.signal)
@@ -75,7 +89,7 @@ function configureRuntime(interopHelper?: string) {
       if (!runtime.running || !origin || quitting || resetting) throw new Error('工作台正在关闭，未打开授权页面。');
       await shell.openExternal(url);
     },
-  } : undefined);
+  } : undefined, computer.controller);
 }
 if (!windowsHost) configureRuntime();
 
@@ -413,6 +427,7 @@ else {
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       {label:'Pulsara',submenu:[{label:'关于 Pulsara',role:'about'},{label:'重启工作台…',click:()=>void restartWorkbench().catch(error=>console.error('工作台重启未完成：',error))},{label:'重置专用数据库…',click:()=>void resetDatabase().catch(error=>dialog.showErrorBox('重置失败',String(error)))},{type:'separator'},{label:'退出 Pulsara',accelerator:'CommandOrControl+Q',click:()=>void requestQuit()}]},
       {label:'文件',submenu:[{label:'关闭窗口',role:'close',accelerator:'CommandOrControl+W'}]},
+      computer.install(),
       {role:'editMenu'}, {label:'显示',submenu:[{role:'reload'},{role:'togglefullscreen'},{role:'zoomIn'},{role:'zoomOut'},{role:'resetZoom'},{role:'toggleDevTools'}]}, {role:'windowMenu'},
     ]));
     handle('minimize',()=>window!.minimize(),true); handle('maximize',()=>window!.isMaximized()?window!.unmaximize():window!.maximize(),true);
@@ -440,6 +455,9 @@ else {
     handle('reset-database',()=>resetDatabase(),true);
     handle('reset-local-data', value => resetLocalData(value), true);
     handle('read-ui-preferences', () => uiPreferences.read());
+    handle('system-permissions', () => permissions.list());
+    handle('request-system-permission', id => permissions.request(id));
+    handle('open-system-permission', id => permissions.openSettings(id));
     handle('startup-settled', () => startupCover!.finish());
     handle('focus', focusWindow);
     handle('browser-create', value => browser!.create(value));

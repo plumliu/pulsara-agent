@@ -10,6 +10,7 @@ import pytest
 
 from pulsara_agent.conversation_kernel.image_validation import HostPromptImageValidator
 from pulsara_agent.conversation_kernel.live import LiveAgentEventBus
+from pulsara_agent.conversation_kernel.native_tool_delivery import render_native_tool_page
 from pulsara_agent.conversation_kernel.prompt_storage import (
     PostgresCanonicalImageReferenceReadPort,
 )
@@ -20,7 +21,7 @@ from pulsara_agent.conversation_kernel.tool_policy import (
 )
 from pulsara_agent.conversation_kernel.tool_runtime import DirectKernelToolPort
 from pulsara_agent.identity import random_id
-from pulsara_agent.llm.input import LLMImagePart
+from pulsara_agent.llm.input import LLMTextPart
 from pulsara_agent.model_input.contracts import ModelInputScopeKind
 from pulsara_agent.primitives.tool_observation import ToolObservationOrigin
 from tests.support.model_config import scheduled_task_service
@@ -132,15 +133,19 @@ def test_view_image_physical_value_is_saved_before_capability_projection(
         return physical, settled.settlement
 
     physical, settlement = asyncio.run(scenario())
-    value = (
-        PostgresToolOutputReadPort(
-            repository.connection_provider,
-            session_id=lease.guard.session_id,
-            workspace_id=workspace,
-        )
-        .read_result({"kind": "SESSION_ENTRY", "entry_id": entry_id})
-        .value
+    reader = PostgresToolOutputReadPort(
+        repository.connection_provider,
+        session_id=lease.guard.session_id,
+        workspace_id=workspace,
     )
+    saved = reader.read_result({"kind": "SESSION_ENTRY", "entry_id": entry_id})
+    value = saved.value
+    page = reader.select_native_page(saved, supports_images=supports_images)
+    assert settlement.public_projection.canonical_body == render_native_tool_page(
+        page, observed_at=saved.observed_at,
+        duration_microseconds=saved.observation_duration_microseconds,
+    )
+    assert value["target"] == arguments["target"]
     from tests.test_media_business_output_schema import validate_media_js_value
 
     asyncio.run(validate_media_js_value("view_image", value, physical.state))
@@ -148,24 +153,28 @@ def test_view_image_physical_value_is_saved_before_capability_projection(
         assert (
             physical.state == "APPLICATION_ERROR" and value["meta"]["status"] == "ERROR"
         )
-        assert all(part["type"] == "text" for part in value["content"])
-        assert "图片不存在或已不可用" in value["content"][0]["value"]
+        diagnostic, = physical.content.content
+        assert diagnostic.type == "text" and diagnostic.value.strip()
+        assert value["content"] == ({"type": "text", "value": diagnostic.value},)
+        assert not physical.pending_images and not page.images
+        assert page.status == "ERROR" and not page.range.image_errors
     else:
         assert physical.state == "SUCCESS" and value["meta"]["status"] == "SUCCESS"
         assert [part["type"] for part in value["content"]] == ["text", "image"]
         assert len(physical.pending_images) == 1
         assert physical.pending_images[0].immutable_bytes == data.getvalue()
         if supports_images:
-            assert any(
-                isinstance(part, LLMImagePart) for part in settlement.canonical_content
+            assert page.status == "SUCCESS" and not page.range.image_errors
+            assert settlement.canonical_content == (
+                LLMTextPart(settlement.public_projection.canonical_body), *physical.pending_images
             )
         else:
             assert settlement.canonical_content is None
-            assert (
-                "当前模型不支持图片输入，未交付实际图片。"
-                in settlement.public_projection.canonical_body
-            )
-            assert "ERROR" in settlement.public_projection.canonical_body
+            assert page.status == "ERROR" and not page.images and page.page_error is None
+            (segment, reason), = page.range.image_errors
+            assert value["content"][segment - 1]["type"] == "image"
+            ref = value["content"][segment - 1]["value"]["image_ref"]
+            assert page.body.index(ref) < page.body.index(reason)
     with read(repository) as connection:
         from pulsara_agent.terminal_protocol.canonical_v3 import _owner_display_content
 

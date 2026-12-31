@@ -14,7 +14,7 @@ from pulsara_agent.message import ToolResultState
 from pulsara_agent.ports.tool_execution import ToolCall
 from pulsara_agent.primitives.permission import PermissionMode
 from pulsara_agent.terminal_process.environment import TerminalEnvConfig
-from pulsara_agent.terminal_process.manager import TerminalManager
+from pulsara_agent.terminal_process.manager import ProcessInputClosedError, TerminalManager
 from pulsara_agent.terminal_process.models import TerminalProcessOrigin
 
 OWNER, SESSION = random_id("host"), random_id("session")
@@ -104,9 +104,22 @@ def test_exact_input_is_not_implicitly_submitted_or_repeated(manager, tmp_path):
     assert text(result) == "REPLY\n"
 
 
-def test_closed_input_is_a_known_failure_and_does_not_restart_process(manager):
+def test_closed_input_is_a_known_failure_and_does_not_restart_process(manager, monkeypatch):
     started = invoke(manager, "exec_process", {"command": "true"})
     target = started.business_value.public_fields["target"]
+    before = manager.get_process_info(target["process_id"], owner_host_session_id=OWNER)
+    assert before.ended_at_monotonic is not None and before.exit_code == 0
+    rejected = []
+    write = manager.process_registry.write
+
+    def observe_write(process_id, data, **kwargs):
+        try:
+            return write(process_id, data, **kwargs)
+        except ProcessInputClosedError as error:
+            rejected.append((process_id, data, error))
+            raise
+
+    monkeypatch.setattr(manager.process_registry, "write", observe_write)
     result = invoke(
         manager,
         "manage_process",
@@ -114,4 +127,8 @@ def test_closed_input_is_a_known_failure_and_does_not_restart_process(manager):
     )
     assert result.status is ToolResultState.ERROR
     assert result.business_value.public_fields["target"] == target
-    assert "closed" in text(result).lower()
+    (process_id, data, error), = rejected
+    assert (process_id, data) == (target["process_id"], "never")
+    assert text(result) == str(error)
+    assert manager.get_process_info(target["process_id"], owner_host_session_id=OWNER) == before
+    assert manager.live_process_count(owner_host_session_id=OWNER) == 0

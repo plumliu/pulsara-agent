@@ -5,6 +5,7 @@ import PulsaraApp from '../../frontend/app/pulsara-app';
 import type { PulsaraDesktop } from '../../frontend/lib/desktop-host';
 import { CanonicalHistoryView, RuntimeApiError, type CommandReceipt, type RuntimeAdapter, type SessionTabCloseOutcome } from '../../frontend/lib/runtime-adapter';
 import { deriveIdentity } from '../../frontend/lib/identity';
+import { SessionToolDecisionStore } from '../../frontend/lib/session-ephemeral-results';
 import { deferred, FakeAdapter, initialSession, projection, renderWorkbench, sessionItemName, textPrompt } from './pulsara-app-fixture';
 
 const second = {
@@ -229,7 +230,7 @@ describe('production session canvas', () => {
     expect(closeFirst().getAttribute('aria-controls')).toBe(menu.id);
     expect(menu.hasAttribute('aria-modal')).toBe(false);
     await waitFor(() => expect(menu.style.top).toBe('38px'));
-    expect(within(menu).getByText('此会话也在另一处打开。关闭此处标签后，另一处仍可查看会话。')).toBeTruthy();
+    expect(within(menu).getByRole('button', { name: '保留标签' })).toBeTruthy();
     expect(within(menu).getByRole('button', { name: '关闭此处标签' })).toBeTruthy();
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -250,11 +251,13 @@ describe('production session canvas', () => {
       .mockResolvedValueOnce({status: 'confirmation_required', formIds: [formId, nextFormId], otherClients: true, visibleForm: false});
     await userEvent.click(closeFirst());
     const menu = await closeMenu();
-    expect(within(menu).getByText('关闭标签会取消尚未完成的能力配置表单。')).toBeTruthy();
+    const warning = () => document.getElementById(menu.getAttribute('aria-describedby')!)!.textContent;
+    const initialWarning = warning();
     expect(within(menu).getByRole('button', { name: '返回表单' })).toBeTruthy();
     await userEvent.click(within(menu).getByRole('button', { name: '关闭标签' }));
-    expect(await within(menu).findByText('关闭此处标签会取消尚未完成的能力配置表单。另一处仍可查看会话。')).toBeTruthy();
-    expect(within(menu).getByRole('button', { name: '保留标签' })).toBeTruthy();
+    await within(menu).findByRole('button', { name: '保留标签' });
+    expect(warning()).not.toBe(initialWarning);
+    expect(within(menu).queryByRole('button', { name: '返回表单' })).toBeNull();
     expect(adapter.closeSessionTab).toHaveBeenCalledTimes(2);
     expect(adapter.closeSessionTab).toHaveBeenLastCalledWith(firstConnection, {formIds: [formId], otherClients: false});
     expect(first.isConnected).toBe(true);
@@ -352,10 +355,11 @@ describe('production session canvas', () => {
       await act(async () => restored.resolve(history));
       await screen.findByRole('tab', { name: /准备发布/ });
       expect(await screen.findByText('已保存的历史正文')).toBeTruthy();
-      expect(screen.getByText('暂时无法接入会话，已显示保存的历史。')).toBeTruthy();
+      const restart = screen.getByRole('button', { name: '重启工作台' });
+      expect(within(restart.parentElement!).getByRole('status')).toBeTruthy();
       expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
       expect(connect).toHaveBeenCalledTimes(1);
-      await userEvent.click(screen.getByRole('button', { name: '重启工作台' }));
+      await userEvent.click(restart);
       expect(restartWorkbench).toHaveBeenCalledOnce();
       await userEvent.click(closeFirst());
       await waitFor(() => expect(screen.queryByRole('tab', { name: /准备发布/ })).toBeNull());
@@ -365,7 +369,9 @@ describe('production session canvas', () => {
     }
   });
 
-  it('continues querying an original approval decision across a close and reopen', async () => {
+  it('continues querying an original approval decision across a close and reopen', async ({ onTestFinished }) => {
+    const decisions = vi.spyOn(SessionToolDecisionStore.prototype, 'save');
+    onTestFinished(() => { decisions.mockRestore(); });
     const { adapter, first, firstConnection } = await start();
     const approval = {...projection('调用需要批准'), hostSessionId: 'host:fixture', interaction: {
       kind: 'tool-confirmation' as const, id: formId, decisionInProgress: false,
@@ -391,7 +397,12 @@ describe('production session canvas', () => {
       original.reject(new RuntimeApiError('DETACHED', '连接已断开。', true));
       reopened.emit({ ...approval, interaction: undefined, liveControlRevision: 2 });
     });
-    expect(await screen.findByText('决定结果未确认')).toBeTruthy();
+    await waitFor(() => expect(decisions).toHaveBeenCalledWith(expect.objectContaining({
+      commandId: submitted.commandId, interactionId: formId, status: 'retired',
+    })));
+    expect(document.querySelector('[aria-live="polite"] .toast--neutral')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '允许本次操作' })).toBeNull();
+    expect(reopened.resolveInteraction).not.toHaveBeenCalled();
     expect(reopened.closed).toBe(false);
   });
 

@@ -62,6 +62,23 @@ def text(result):
     return "".join(p.value for p in result.business_value.content if p.type == "text")
 
 
+@pytest.fixture
+def publication_facts(monkeypatch):
+    """Observe the atomic writer's verdict at the public failure boundary."""
+    facts = []
+    original = filesystem._application_error_result
+
+    def project(tool, call, path, exc):
+        assert isinstance(exc.__cause__, filesystem._AtomicFileCreationError)
+        facts.append(exc.__cause__.published)
+        result = original(tool, call, path, exc)
+        assert str(exc) in text(result)
+        return result
+
+    monkeypatch.setattr(filesystem, "_application_error_result", project)
+    return facts
+
+
 @pytest.mark.parametrize(
     "content",
     ["", "\ufeffA\r\n\x00end", '{"n":1e99,"n":2,"s":"中文🙂"}', "a" * 100_000],
@@ -134,8 +151,10 @@ def test_source_write_has_existing_host_local_authorization_boundary(tmp_path):
     workspace.mkdir()
     tool = WriteFileTool(workspace, result_source_reader=_current_port)
     request = call(tmp_path / "outside.txt")
-    with pytest.raises(ValueError, match="escapes"):
+    reads = _current_port.reads
+    with pytest.raises(ValueError):
         tool.execute(request)
+    assert _current_port.reads == reads and not (tmp_path / "outside.txt").exists()
     result = tool.execute(request, write_scope=WritePathScope.HOST_LOCAL)
     assert result.status is ToolResultState.SUCCESS
     assert (tmp_path / "outside.txt").read_bytes() == project_tool_result_export(
@@ -196,8 +215,10 @@ def test_existing_destination_is_never_replaced(tmp_path, kind):
         if kind == "symlink":
             other.write_text("original")
         target.symlink_to(other)
+    before = target.lstat()
     result = WriteFileTool(tmp_path, result_source_reader=_current_port).execute(call())
-    assert result.status is ToolResultState.ERROR and "cannot overwrite" in text(result)
+    assert result.status is ToolResultState.ERROR
+    assert filesystem.os.path.samestat(target.lstat(), before)
     if kind == "file":
         assert target.read_text() == "original"
     elif kind == "directory":
@@ -226,7 +247,7 @@ def test_same_target_concurrent_exports_one_winner(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["output.txt"]
 
 
-def test_publication_ack_failure_does_not_claim_no_file(tmp_path, monkeypatch):
+def test_publication_ack_failure_does_not_claim_no_file(tmp_path, monkeypatch, publication_facts):
     actual_link = filesystem.os.link
 
     def failed_ack(*args, **kwargs):
@@ -235,10 +256,7 @@ def test_publication_ack_failure_does_not_claim_no_file(tmp_path, monkeypatch):
 
     monkeypatch.setattr(filesystem.os, "link", failed_ack)
     result = WriteFileTool(tmp_path, result_source_reader=_current_port).execute(call())
-    assert (
-        result.status is ToolResultState.ERROR
-        and "publication is unconfirmed" in text(result)
-    )
+    assert result.status is ToolResultState.ERROR and publication_facts == [True]
     assert (tmp_path / "output.txt").read_bytes() == project_tool_result_export(
         _current_port.view.value
     )
@@ -246,7 +264,7 @@ def test_publication_ack_failure_does_not_claim_no_file(tmp_path, monkeypatch):
 
 
 def test_final_close_failure_keeps_publication_fact_and_closes_both_fds(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, publication_facts
 ):
     actual_open = filesystem.open_or_create_absolute_directory_nofollow
     actual_close = filesystem.os.close
@@ -269,10 +287,7 @@ def test_final_close_failure_keeps_publication_fact_and_closes_both_fds(
     monkeypatch.setattr(filesystem, "open_or_create_absolute_directory_nofollow", bind)
     monkeypatch.setattr(filesystem.os, "close", close)
     result = WriteFileTool(tmp_path, result_source_reader=_current_port).execute(call())
-    assert (
-        result.status is ToolResultState.ERROR
-        and "publication is unconfirmed" in text(result)
-    )
+    assert result.status is ToolResultState.ERROR and publication_facts == [True]
     assert (tmp_path / "output.txt").read_bytes() == project_tool_result_export(
         _current_port.view.value
     )
@@ -281,7 +296,7 @@ def test_final_close_failure_keeps_publication_fact_and_closes_both_fds(
 
 
 @pytest.mark.parametrize("published", [False, True])
-def test_io_failure_preserves_publication_fact(tmp_path, monkeypatch, published):
+def test_io_failure_preserves_publication_fact(tmp_path, monkeypatch, published, publication_facts):
     actual_link = filesystem.os.link
 
     def link(*args, **kwargs):
@@ -298,18 +313,14 @@ def test_io_failure_preserves_publication_fact(tmp_path, monkeypatch, published)
         monkeypatch.setattr(filesystem, "_fsync_directory_fd", fail_sync)
     result = WriteFileTool(tmp_path, result_source_reader=_current_port).execute(call())
     assert result.status is ToolResultState.ERROR
-    assert (
-        "publication is unconfirmed"
-        if published
-        else "creation failed before publication"
-    ) in text(result)
+    assert publication_facts == [published]
     assert tmp_path.joinpath("output.txt").exists() is published
     assert not list(tmp_path.glob(".pulsara-*.tmp"))
 
 
 @pytest.mark.parametrize("after_publish", [False, True])
 def test_parent_rebinding_never_writes_substitute_or_claims_success(
-    tmp_path, monkeypatch, after_publish
+    tmp_path, monkeypatch, after_publish, publication_facts
 ):
     parent = tmp_path / "parent"
     parent.mkdir()
@@ -343,11 +354,7 @@ def test_parent_rebinding_never_writes_substitute_or_claims_success(
     assert result.status is ToolResultState.ERROR
     assert not (other / "output.txt").exists()
     assert (relocated / "output.txt").exists() is after_publish
-    assert (
-        "publication is unconfirmed"
-        if after_publish
-        else "creation failed before publication"
-    ) in text(result)
+    assert publication_facts == [after_publish]
     assert not list(relocated.glob(".pulsara-*.tmp"))
 
 

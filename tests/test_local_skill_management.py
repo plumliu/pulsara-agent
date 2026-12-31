@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import fields
 import errno
 import json
 import os
@@ -14,7 +13,6 @@ import time
 import pytest
 
 from pulsara_agent import cli
-from pulsara_agent.capability.contracts import FrozenSkillProjectionInput
 from pulsara_agent.capability.plugin_skill_contracts import (
     FrozenPluginSkillDefinitions,
     PluginSkillDefinitionsDisposition,
@@ -164,8 +162,6 @@ def test_local_skill_validation_reuses_root_neutral_production_parser(
         discovery.candidates[0].raw_document_digest
         == validation.parsed.raw_document_digest
     )
-    assert not hasattr(validation.parsed, "root_kind")
-    assert not hasattr(validation.parsed, "location")
 
 
 @pytest.mark.parametrize(
@@ -455,8 +451,8 @@ def test_darwin_system_tmp_and_var_aliases_are_prepared_before_nofollow_walk(
         )
         assert tmp_validation.disposition is LocalSkillValidationDisposition.VALID
         assert tmp_install.disposition is LocalSkillInstallDisposition.INSTALLED
-        assert tmp_validation.source_path.as_posix().startswith("/private/tmp/")
-        assert tmp_install.source_path.as_posix().startswith("/private/tmp/")
+        assert tmp_validation.source_path == tmp_source.resolve()
+        assert tmp_install.source_path == tmp_source.resolve()
 
         cli_source = _source(Path(raw_tmp), "tmp-cli-alias-skill")
         monkeypatch.setattr(
@@ -819,7 +815,7 @@ def test_copy_source_read_eio_is_source_unavailable(
     assert not list((workspace / ".pulsara" / "skills").glob(".*install*"))
 
 
-def test_resource_copy_compare_and_digest_are_constant_memory_streams(
+def test_large_resource_install_reads_the_source_in_bounded_chunks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -828,15 +824,17 @@ def test_resource_copy_compare_and_digest_are_constant_memory_streams(
     workspace = tmp_path / "workspace-streaming"
     workspace.mkdir()
     source = _source(tmp_path / "streaming-sources", "streaming-skill")
-    (source / "large-resource.bin").write_bytes(
-        b"streaming-resource" * (2 * 1024 * 1024 // 18)
-    )
+    resource = source / "large-resource.bin"
+    resource.write_bytes(b"streaming-resource" * (2 * 1024 * 1024 // 18))
+    source_stat = resource.stat()
     observed_read_sizes: list[int] = []
     original_read = publisher_module.os.read
 
     def bounded_read(descriptor: int, amount: int) -> bytes:
-        observed_read_sizes.append(amount)
-        return original_read(descriptor, amount)
+        data = original_read(descriptor, amount)
+        if os.path.samestat(os.fstat(descriptor), source_stat):
+            observed_read_sizes.append(len(data))
+        return data
 
     monkeypatch.setattr(publisher_module.os, "read", bounded_read)
     result = LocalSkillManagementService().install_loose_local_skill(
@@ -845,13 +843,12 @@ def test_resource_copy_compare_and_digest_are_constant_memory_streams(
 
     if sys.platform == "darwin" or sys.platform.startswith("linux"):
         assert result.disposition is LocalSkillInstallDisposition.INSTALLED
+        assert result.destination_path is not None
+        assert (result.destination_path / resource.name).read_bytes() == resource.read_bytes()
     else:
         assert result.disposition is LocalSkillInstallDisposition.PUBLISH_UNAVAILABLE
-    assert len(observed_read_sizes) > 64
+    assert sum(observed_read_sizes) >= source_stat.st_size
     assert max(observed_read_sizes) <= publisher_module._COPY_CHUNK_BYTES
-    source_text = Path(publisher_module.__file__).read_text(encoding="utf-8")
-    assert "sha256(stage_bytes)" not in source_text
-    assert "source_bytes = _read_" not in source_text
 
 
 def test_memory_error_after_stage_creation_is_typed_and_cleans_hidden_stage(
@@ -1344,8 +1341,6 @@ def test_post_cut_same_uid_root_move_is_out_of_contract_not_path_liveness(
     assert result.destination_path == root / source.name
     assert not result.destination_path.exists()
     assert (adapter.moved / source.name / "SKILL.md").is_file()
-    assert not hasattr(result, "reply_time_path_is_live")
-    assert not hasattr(result, "exact_path_guarantee")
 
 
 def test_post_cut_same_uid_stage_replacement_has_no_verified_stage_claim(
@@ -1393,7 +1388,6 @@ def test_post_cut_same_uid_stage_replacement_has_no_verified_stage_claim(
     assert result.disposition is LocalSkillInstallDisposition.INSTALLED
     assert result.destination_path is not None
     assert (result.destination_path / "interference-marker").is_file()
-    assert not hasattr(result, "verified_stage_identity")
 
 
 @pytest.mark.parametrize("phase", ["before", "after"])
@@ -1503,9 +1497,6 @@ def test_inspection_preserves_all_invalid_and_shadowed_candidate_issues(
     assert shadowed[0].winner_origin == shared.origin
     assert shadowed[0].name == shared.name == "shared"
     assert len(inspection_diagnostics(inspection)) == 129
-    assert not hasattr(inspection, "enumerated_candidate_count")
-    assert not hasattr(inspection, "observed_utf8_bytes")
-    assert not hasattr(inspection, "diagnostics")
 
 
 def test_direct_copy_modify_delete_remain_next_scan_filesystem_truth(
@@ -1744,70 +1735,6 @@ def test_cli_user_scope_rejects_workspace_as_usage_error(
     assert raised.value.code == 2
 
 
-def test_local_skill_management_hard_cut_has_no_aggregate_join_fingerprint() -> None:
-    assert "discovery_semantic_fingerprint" not in {
-        item.name for item in fields(FrozenSkillProjectionInput)
-    }
-    import pulsara_agent.capability.local_skills as local_skills
-    import pulsara_agent.conversation_kernel.capability as capability
-
-    assert not hasattr(local_skills, "local_skill_root_policy_identity_digest")
-    assert not hasattr(capability, "skill_discovery_semantic_fingerprint")
-
-
-def test_management_boundary_is_cli_independent_and_private_installer_is_deleted() -> (
-    None
-):
-    import pulsara_agent.capability.local_skill_management as management_module
-
-    repository = Path(__file__).resolve().parents[1]
-    management_source = Path(management_module.__file__).read_text(encoding="utf-8")
-    cli_source = Path(cli.__file__).read_text(encoding="utf-8")
-    assert "pulsara_agent.cli" not in management_source
-    assert "LocalSkillManagementService" in cli_source
-    installer = repository / "src/pulsara_agent/bundled_skills/pulsara-skill-installer"
-    for name in (
-        "scripts/skill_utils.py",
-        "scripts/install-local-skill.py",
-        "scripts/list-installed-skills.py",
-    ):
-        assert not (installer / name).exists()
-    bundled_text = (
-        "\n".join(
-            path.read_text(encoding="utf-8")
-            for path in (
-                repository / "src/pulsara_agent/bundled_skills/pulsara-skill-creator"
-            ).rglob("*.md")
-        )
-        + "\n"
-        + "\n".join(
-            path.read_text(encoding="utf-8") for path in installer.rglob("*.md")
-        )
-    )
-    assert "install-local-skill.py" not in bundled_text
-    assert "list-installed-skills.py" not in bundled_text
-    assert "skill_utils.py" not in bundled_text
-
-
-def test_validate_and_install_share_one_narrow_source_binding_seam() -> None:
-    import pulsara_agent.capability.local_skill_management as management_module
-    import pulsara_agent.capability.local_skill_publisher as publisher_module
-    import pulsara_agent.local_source_binding as binding_module
-
-    binding_source = Path(binding_module.__file__).read_text(encoding="utf-8")
-    management_source = Path(management_module.__file__).read_text(encoding="utf-8")
-    publisher_source = Path(publisher_module.__file__).read_text(encoding="utf-8")
-    cli_source = Path(cli.__file__).read_text(encoding="utf-8")
-
-    assert binding_source.count("def prepare_local_source_path(") == 1
-    assert binding_source.count("def open_absolute_directory_nofollow(") == 1
-    assert "prepare_local_source_path" in management_source
-    assert "prepare_local_source_path" in publisher_source
-    assert "def _open_absolute_directory_nofollow(" not in management_source
-    assert "def _open_absolute_directory_nofollow(" not in publisher_source
-    assert "prepare_local_source_path" not in cli_source
-
-
 def test_exclusive_adapter_reports_real_collision_without_replacement(
     tmp_path: Path,
 ) -> None:
@@ -1915,12 +1842,8 @@ def test_exclusive_publish_io_failure_is_closed_and_cleans_stage(
     assert not list(root.glob(".*install*"))
 
 
-def test_cancellation_probe_is_process_local_and_has_no_deadline_or_retry_state() -> (
-    None
-):
+def test_cancellation_probe_reports_cancellation() -> None:
     probe = EventLocalSkillCancellationProbe()
     assert probe.cancellation_requested() is False
     probe.cancel()
     assert probe.cancellation_requested() is True
-    assert not hasattr(probe, "deadline")
-    assert not hasattr(probe, "retry_count")

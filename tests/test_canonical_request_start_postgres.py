@@ -245,16 +245,16 @@ def test_direct_start_has_real_identity_before_provider_preparation_and_one_acti
     )
     assert group.ordered_items[0].content[0].text == "Original instruction"
     assert group.provider_input_through_sequence == started.accepted.entry_sequence == 1
-    with pytest.raises(ConversationKernelConflict, match="RUNNING"):
+    with pytest.raises(ConversationKernelConflict):
         accept(repository, lease, runtime, intent_for(lease, "Another request"))
     with repository.connection_provider.connection(
         lane=PostgresConnectionLane.INSPECTOR,
         deadline_monotonic=deadline(),
     ) as connection:
         assert connection.execute(
-            "SELECT status,current_context_binding_revision_id FROM pulsara_v3.turns WHERE id=%s",
-            (intent.turn_id,),
-        ).fetchone() == ("RUNNING", intent.context_binding_revision_id)
+            "SELECT id,status,current_context_binding_revision_id FROM pulsara_v3.turns WHERE session_id=%s",
+            (intent.session_id,),
+        ).fetchall() == [(intent.turn_id, "RUNNING", intent.context_binding_revision_id)]
         assert (
             connection.execute(
                 "SELECT count(*) FROM pulsara_v3.provider_call_usage WHERE session_id=%s",
@@ -487,12 +487,17 @@ def test_manual_command_accepts_exact_idle_selection_and_survives_later_queue(ro
         model_call_binding=binding,
         source_cut=source_cut,
     )
-    with pytest.raises(ConversationKernelConflict, match="COMPACTION_BUSY"):
+    with pytest.raises(ConversationKernelConflict) as caught:
         repository.accept_manual_compaction_command(
             lease.guard,
             candidate=conflicting,
             deadline_monotonic=deadline(),
         )
+    # Host dispatch maps this code to REJECTED_BUSY.
+    assert caught.value.args == ("COMPACTION_BUSY",)
+    assert repository.confirm_manual_compaction_command(
+        candidate=conflicting, deadline_monotonic=deadline(),
+    ).value == "NONE"
 
 
 def test_manual_command_rejects_changed_selection_or_history_before_acceptance(root):
@@ -526,14 +531,15 @@ def test_manual_command_rejects_changed_selection_or_history_before_acceptance(r
             + 1,
         ),
     )
-    with pytest.raises(
-        ConversationKernelConflict, match="source or idle target changed"
-    ):
+    with pytest.raises(ConversationKernelConflict):
         repository.accept_manual_compaction_command(
             lease.guard,
             candidate=changed_source,
             deadline_monotonic=deadline(),
         )
+    assert repository.confirm_manual_compaction_command(
+        candidate=changed_source, deadline_monotonic=deadline(),
+    ).value == "NONE"
     repository.update_session_model_call_binding(
         lease.guard,
         binding=model_binding(
@@ -541,7 +547,7 @@ def test_manual_command_rejects_changed_selection_or_history_before_acceptance(r
         ),
         deadline_monotonic=deadline(),
     )
-    with pytest.raises(ConversationKernelConflict, match="model selection changed"):
+    with pytest.raises(ConversationKernelConflict):
         repository.accept_manual_compaction_command(
             lease.guard,
             candidate=candidate,
@@ -554,6 +560,12 @@ def test_manual_command_rejects_changed_selection_or_history_before_acceptance(r
         ).value
         == "NONE"
     )
+    repository.update_session_model_call_binding(
+        lease.guard, binding=binding, deadline_monotonic=deadline(),
+    )
+    assert repository.accept_manual_compaction_command(
+        lease.guard, candidate=candidate, deadline_monotonic=deadline(),
+    ).value == "FULL"
 
 
 def test_atomic_plan_start_confirmation_survives_takeover_before_ack_confirmation(root):

@@ -8,7 +8,7 @@ from pulsara_agent.llm.adapters.openai.events import (
     transport_usage_report_from_mapping,
 )
 from pulsara_agent.llm.input import LLMMessage, LLMTextPart, MessageRole
-from pulsara_agent.llm.request import ProviderInputUsageAnchor, MAXIMUM_PROVIDER_WIRE_INPUT_BYTES
+from pulsara_agent.llm.request import ProviderInputUsageAnchor
 from pulsara_agent.primitives.context import freeze_json, thaw_json
 from pulsara_agent.conversation_kernel.direct_model import quote_provider_followup_wire_resources
 from tests.test_stage2_direct_model import _port, _prepared_execution, _continuity_candidate
@@ -81,7 +81,7 @@ def _anchor(request, reported=5, revision=1, nonce='epoch:oqvlxjh4xkrycrokcvcpxj
 
 @pytest.mark.parametrize('api', ['openai_chat_completions', 'openai_responses'])
 @pytest.mark.parametrize('reported', [5, 20000])
-def test_measurement_uses_reported_input_as_unique_budget(api, reported):
+def test_measurement_uses_reported_input_as_unique_budget(api, reported, monkeypatch):
     port = _port(api=api)
     request, _ = _prepared_execution(port)
     try:
@@ -100,11 +100,17 @@ def test_measurement_uses_reported_input_as_unique_budget(api, reported):
         if reported < quote.effective_input_budget_tokens:
             plan = measurement.prepare_executable_plan()
             assert plan.quote.budget_input_tokens == reported
-            with pytest.raises(ValueError, match='hard byte'):
-                replace(plan, quote=replace(quote, final_wire_utf8_bytes=MAXIMUM_PROVIDER_WIRE_INPUT_BYTES + 1))
+            # Vary the boundary instead of forging an inconsistent byte quote.
+            bound = 'pulsara_agent.llm.request.MAXIMUM_PROVIDER_WIRE_INPUT_BYTES'
+            monkeypatch.setattr(bound, quote.final_wire_utf8_bytes)
+            assert replace(plan) == plan
+            monkeypatch.setattr(bound, quote.final_wire_utf8_bytes - 1)
+            with pytest.raises(ValueError):
+                replace(plan)
         else:
             assert reported > quote.effective_input_budget_tokens
-            with pytest.raises(ValueError, match='input budget'):
+            assert quote.final_wire_utf8_bytes == request.wire_input_plan.quote.final_wire_utf8_bytes
+            with pytest.raises(ValueError):
                 measurement.prepare_executable_plan()
     finally:
         request.surface_borrow.close()
@@ -147,7 +153,8 @@ def test_anchor_rejects_context_projection_and_prefix_drift():
         projection['tool_choice'] = 'none'
         assert anchor.budget_for(materialization=replace(anchor.materialization, context_bearing_projection=freeze_json(projection)), **kwargs) is None
         assert anchor.budget_for(materialization=replace(anchor.materialization, ordered_input_items=()), **kwargs) is None
-        with pytest.raises(ValueError, match='negative suffix'):
+        assert anchor.budget_for(materialization=anchor.materialization, **kwargs) == (anchor.reported_input_tokens, 0)
+        with pytest.raises(ValueError):
             anchor.budget_for(materialization=anchor.materialization, **{**kwargs, 'raw_input_tokens': anchor.raw_input_tokens - 1})
     finally:
         request.surface_borrow.close()

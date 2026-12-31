@@ -5,8 +5,10 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 import base64
 import hashlib
+from html.parser import HTMLParser
 import socket
 from time import time
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from aiohttp import web
@@ -17,12 +19,39 @@ from pulsara_agent.capability.mcp_management import (
     LocalMcpManagementService,
     LocalMcpTarget,
 )
+from pulsara_agent.conversation_kernel.mcp import oauth
 from pulsara_agent.conversation_kernel.mcp.oauth import (
     McpOAuthManager,
     McpOAuthNeedsLogin,
 )
 from pulsara_agent.process_credential_boundary import ProcessCredentialBoundary
 from pulsara_agent.settings import LocalSettingsStore
+
+
+class CallbackPage(HTMLParser):
+    def __init__(self, response):
+        super().__init__()
+        self.links = []
+        self.feed(response.text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.links.append(dict(attrs).get("href"))
+
+
+@pytest.fixture
+def render_callback():
+    with patch.object(oauth, "oauth_callback_response", wraps=oauth.oauth_callback_response) as render:
+        yield render
+
+
+def assert_callback(response, status=200):
+    assert response.status_code == status
+    assert response.headers["content-type"].partition(";")[0] == "text/html"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert CallbackPage(response).links == ["pulsara://oauth/return"]
 
 
 @asynccontextmanager
@@ -168,28 +197,21 @@ async def oauth_server(
 
         async def visit_callback():
             async with httpx.AsyncClient(trust_env=False) as client:
+                prior_forms = list(token_forms)
                 wrong = await client.get(
                     query["redirect_uri"][0],
                     params={"code": "wrong", "state": "wrong-state"},
                 )
-                assert wrong.status_code == 400
-                assert wrong.headers["content-type"].startswith("text/html")
-                assert "此授权链接已失效" in wrong.text
+                assert_callback(wrong, 400)
                 assert "wrong-state" not in wrong.text
                 missing = await client.get(
                     query["redirect_uri"][0], params={"state": query["state"][0]}
                 )
-                assert missing.status_code == 400
-                assert "未收到完整的授权信息" in missing.text
-                assert missing.headers["cache-control"] == "no-store"
+                assert_callback(missing, 400)
+                assert query["state"][0] not in missing.text
+                assert token_forms == prior_forms
                 response = await client.get(callback)
-                assert response.status_code == 200
-                assert response.headers["content-type"].startswith("text/html")
-                assert response.headers["cache-control"] == "no-store"
-                assert response.headers["referrer-policy"] == "no-referrer"
-                assert "授权成功" in response.text
-                assert 'class="status-icon success"' in response.text
-                assert "返回 Pulsara" in response.text
+                assert_callback(response)
                 assert "single-use-code" not in response.text
                 assert query["state"][0] not in response.text
 
@@ -301,7 +323,7 @@ def test_oauth_get_405_uses_one_read_only_post_challenge_then_sdk_authorization(
                 assert len(trace["authorizations"]) == 1
                 assert [form["grant_type"] for form in forms] == ["authorization_code"]
             else:
-                with pytest.raises(ValueError, match="登录未完成"):
+                with pytest.raises(ValueError):
                     await flow.task
                 assert flow.state == "failed"
                 assert manager.settings.read().mcp_authorization(target.owner) is None
@@ -379,7 +401,7 @@ def test_oauth_pkce_dcr_refresh_singleflight_and_logout(tmp_path):
     asyncio.run(scenario())
 
 
-def test_oauth_denied_callback_shows_unfinished_page_without_grant(tmp_path):
+def test_oauth_denied_callback_shows_unfinished_page_without_grant(tmp_path, render_callback):
     async def scenario():
         async with oauth_server(tmp_path, auto_callback=False) as (
             manager,
@@ -406,13 +428,12 @@ def test_oauth_denied_callback_shows_unfinished_page_without_grant(tmp_path):
                         "error_description": "<script>untrusted</script>",
                     },
                 )
-            assert response.status_code == 200
-            assert "授权未完成" in response.text
-            assert 'class="status-icon error"' in response.text
-            assert "已收到授权回调" not in response.text
+            assert_callback(response)
+            render_callback.assert_called_once()
+            assert render_callback.call_args.kwargs["outcome"] == "error"
             assert "untrusted" not in response.text
             assert state not in response.text
-            with pytest.raises(ValueError, match="登录未完成"):
+            with pytest.raises(ValueError):
                 await flow.task
             assert flow.state == "failed"
             assert forms == []
@@ -449,7 +470,7 @@ def test_oauth_cancel_closes_listener_and_preserves_no_grant(tmp_path):
 
 
 @pytest.mark.parametrize("token_error", [False, True])
-def test_callback_waits_for_final_exchange_and_persistence(tmp_path, token_error):
+def test_callback_waits_for_final_exchange_and_persistence(tmp_path, token_error, render_callback):
     async def scenario():
         started, release = asyncio.Event(), asyncio.Event()
         async with oauth_server(
@@ -466,29 +487,30 @@ def test_callback_waits_for_final_exchange_and_persistence(tmp_path, token_error
                     response_task = asyncio.create_task(client.get(callbacks[0]))
                     await started.wait()
                     assert not response_task.done()
+                    render_callback.assert_not_called()
                     assert (
                         manager.settings.read().mcp_authorization(target.owner) is None
                     )
                     release.set()
                     response = await response_task
+                assert_callback(response)
+                render_callback.assert_called_once()
                 if token_error:
-                    with pytest.raises(ValueError, match="登录未完成"):
+                    with pytest.raises(ValueError):
                         await flow.task
-                    assert "授权未完成" in response.text
-                    assert 'class="status-icon error"' in response.text
-                    assert "授权成功" not in response.text
+                    assert flow.state == "failed"
+                    assert render_callback.call_args.kwargs["outcome"] == "error"
                     assert (
                         manager.settings.read().mcp_authorization(target.owner) is None
                     )
                 else:
                     await flow.task
-                    assert "授权成功" in response.text
-                    assert 'class="status-icon success"' in response.text
+                    assert flow.state == "authorized"
+                    assert render_callback.call_args.kwargs["outcome"] == "success"
                     assert (
                         manager.settings.read().mcp_authorization(target.owner)
                         is not None
                     )
-                assert 'href="pulsara://oauth/return"' in response.text
                 assert "single-use-code" not in response.text
                 assert "initial-private-token" not in response.text
                 assert (
@@ -499,7 +521,7 @@ def test_callback_waits_for_final_exchange_and_persistence(tmp_path, token_error
     asyncio.run(scenario())
 
 
-def test_cancel_during_callback_returns_cancelled_without_cleanup_deadlock(tmp_path):
+def test_cancel_during_callback_returns_cancelled_without_cleanup_deadlock(tmp_path, render_callback):
     async def scenario():
         started, release = asyncio.Event(), asyncio.Event()
         async with oauth_server(
@@ -524,9 +546,10 @@ def test_cancel_during_callback_returns_cancelled_without_cleanup_deadlock(tmp_p
                     try:
                         await manager.cancel(target.owner)
                         response = await response_task
-                        assert "授权已取消" in response.text
-                        assert 'class="status-icon cancelled"' in response.text
-                        assert "授权成功" not in response.text
+                        assert flow.state == "cancelled"
+                        assert_callback(response)
+                        render_callback.assert_called_once()
+                        assert render_callback.call_args.kwargs["outcome"] == "cancelled"
                         assert flow.task.cancelled()
                         assert (
                             manager.settings.read().mcp_authorization(target.owner)

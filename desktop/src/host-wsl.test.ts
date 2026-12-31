@@ -30,7 +30,10 @@ test('runtime diagnostics stay in the host log directory and preserve exact byte
     await host.appendRuntimeLog('/home/user/.pulsara',first);
     await host.appendRuntimeLog('/home/user/.pulsara',second);
     assert.deepEqual(await readFile(path.join(root,'logs/kernel.log')),Buffer.concat([first,second]));
-    await assert.rejects(host.appendRuntimeLog('/other',first),/不一致/);
-    assert.throws(()=>createWslHostOperations({distro:'Ubuntu',user:'root',uid:0,home:'/root'},'/root/.pulsara',root),/非 root/);
+    await assert.rejects(host.appendRuntimeLog('/other',first), {name:'Error'});
+    assert.deepEqual(await readFile(path.join(root,'logs/kernel.log')),Buffer.concat([first,second]));
+    for (const user of ['root','user']) {
+      assert.throws(()=>createWslHostOperations({distro:'Ubuntu',user,uid:0,home:'/root'},'/root/.pulsara',root), {name:'Error'});
+    }
   } finally { await rm(root,{recursive:true,force:true}); }
 });

@@ -1058,8 +1058,22 @@ def test_scheduled_source_survives_real_compaction_fork_and_parent_deletion(
                 == summary_calls[0].messages
             )
             assert summary_calls[1].system_prompt == summary_calls[0].system_prompt
-            assert task["id"] in str(summary_calls[0].messages)
-            assert "User selected Run once" in str(summary_calls[0].messages)
+            from pulsara_agent.model_input.lowering import scheduled_request_parts
+            from pulsara_agent.scheduling.contracts import ScheduledProvenance
+
+            scheduled = [entry.scheduled_input for entry in original_history.entries
+                         if entry.HasField("scheduled_input")]
+            assert scheduled
+            summary_parts = [part for message in summary_calls[0].messages for part in message.content]
+            for source in scheduled:
+                assert source.task_id == task["id"]
+                assert source.trigger_source == ScheduledTriggerSource.RUN_ONCE.value
+                provenance = ScheduledProvenance(
+                    source.task_id, source.task_revision, source.due_at_utc, ScheduledTriggerSource.RUN_ONCE,
+                )
+                manual, = scheduled_request_parts(provenance)
+                timer, = scheduled_request_parts(replace(provenance, trigger_source=ScheduledTriggerSource.TIMER))
+                assert manual in summary_parts and timer not in summary_parts
             human = await h.session.run_turn(
                 PromptContent.text("Human continuation after compaction")
             )

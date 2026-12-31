@@ -21,9 +21,11 @@ def test_archive_gates_child_work_before_closing_hosts():
         child_running = asyncio.Event()
         child_running.set()
 
+        busy = RuntimeError("child busy")
+
         async def prepare_child():
             if child_running.is_set():
-                raise RuntimeError("HostSession is not quiescent for runtime reopen")
+                raise busy
             return child_gate
 
         root = SimpleNamespace(
@@ -46,8 +48,9 @@ def test_archive_gates_child_work_before_closing_hosts():
         operation = KernelSessionRetirement(root_id, "u_local", core, asyncio.get_running_loop().create_future())
         core._session_retirements = {root_id: operation}
 
-        with pytest.raises(RuntimeError, match="not quiescent"):
+        with pytest.raises(RuntimeError) as rejected:
             await core.prepare_session_archive(operation)
+        assert rejected.value is busy
         root.abort_safe_runtime_reopen.assert_awaited_once_with(root_gate)
         root.commit_safe_runtime_reopen.assert_not_awaited()
         repo.archive_session.assert_not_called()

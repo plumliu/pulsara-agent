@@ -156,8 +156,9 @@ async def test_protected_values_rejected_before_physical_send(monkeypatch, slot)
 
     install_transport(monkeypatch, handler)
     if slot == "endpoint":
-        with pytest.raises(ValueError, match="公开配置"):
+        with pytest.raises(ValueError) as rejected:
             replace(CONFIG, endpoint=CONFIG.endpoint + "/" + CONFIG.api_key)
+        assert CONFIG.api_key not in str(rejected.value)
         assert seen == []
         return
     kwargs = (
@@ -352,7 +353,7 @@ async def test_independent_settings_slot_and_endpoint_bound_secret(tmp_path):
         {"connection": body["connection"], "key_action": "keep"}
     )
     assert kept.asr == CONFIG
-    with pytest.raises(ValueError, match="地址已改变"):
+    with pytest.raises(ValueError):
         await store.save_asr_connection(
             {
                 "connection": {
@@ -362,6 +363,7 @@ async def test_independent_settings_slot_and_endpoint_bound_secret(tmp_path):
                 "key_action": "keep",
             }
         )
+    assert store.read().asr == CONFIG
     assert (await store.clear_asr_connection()).asr is None
     assert LocalSettings().asr is None
 
@@ -681,17 +683,19 @@ async def test_cancel_during_confirmed_connect_retry_wait_sends_no_next_request(
 
 def test_public_configuration_rejects_own_and_other_saved_secrets():
     for field in ("endpoint", "model_id"):
-        with pytest.raises(ValueError, match="公开配置"):
+        with pytest.raises(ValueError) as rejected:
             replace(CONFIG, **{field: getattr(CONFIG, field) + CONFIG.api_key})
+        assert CONFIG.api_key not in str(rejected.value)
         current = LocalSettings(asr=CONFIG)
         connection = {"endpoint": CONFIG.endpoint, "model_id": CONFIG.model_id}
         connection[field] += CONFIG.api_key
-        with pytest.raises(ValueError, match="已保存凭据"):
-            LocalSettingsStore.asr_draft(
-                current,
-                {
-                    "connection": connection,
-                    "key_action": "replace",
-                    "api_key": "different-new-key",
-                },
-            )
+        draft = {
+            "connection": connection,
+            "key_action": "replace",
+            "api_key": "different-new-key",
+        }
+        assert getattr(LocalSettingsStore.asr_draft(LocalSettings(), draft), field) == connection[field]
+        with pytest.raises(ValueError) as rejected:
+            LocalSettingsStore.asr_draft(current, draft)
+        assert CONFIG.api_key not in str(rejected.value)
+        assert draft["api_key"] not in str(rejected.value)

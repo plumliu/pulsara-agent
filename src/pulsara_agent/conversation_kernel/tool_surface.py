@@ -224,7 +224,7 @@ CODE_MODE_SHARED_TOOL_NAMES = frozenset({
     "query_capabilities", "call_mcp_tool", "read_mcp_resource",
     "view_image", "read_video_frames", "read_transcript",
     "run_agent", "query_agents", "send_agent_message",
-    "wait_agent", "stop_agent", "decide",
+    "wait_agent", "stop_agent", "decide", "computer",
 })
 
 

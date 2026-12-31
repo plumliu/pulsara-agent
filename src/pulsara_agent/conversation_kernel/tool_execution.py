@@ -12,13 +12,18 @@ from pulsara_agent.conversation_kernel.workspace import WorkspaceExecutionGate
 
 import asyncio
 from contextvars import ContextVar
-from .tool_invocations import ToolInvocationSource, ToolInvocationSourceKind, current_tool_invocation
+from .tool_invocations import (
+    ToolInvocationSource,
+    ToolInvocationSourceKind,
+    current_code_invocation,
+    current_tool_invocation,
+)
 from .tool_surface import CodeModeToolDirectory
 from pulsara_agent.primitives.run_permission import FrozenRunPermissionSnapshot
 from pulsara_agent.ports.session_content import SessionContentRange
 from .memory.contracts import FrozenModelCallMemoryContext
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from datetime import datetime, timezone
 
@@ -26,7 +31,10 @@ from datetime import datetime, timezone
 
 from threading import Lock
 
-from typing import Callable, Mapping
+from typing import TYPE_CHECKING, Callable, Mapping
+
+if TYPE_CHECKING:
+    from pulsara_agent.computer_use.context import ComputerInput
 
 
 from psycopg import Error as PostgresError
@@ -342,6 +350,7 @@ class CodeModeExecutionSnapshot:
     decision_available: bool
     hook_scope: HookDispatchScopeRef | None
     hook_epoch_nonce: object
+    computer_input: ComputerInput = field(repr=False)
 
     def __post_init__(self) -> None:
         if type(self.decision_available) is not bool:
@@ -351,7 +360,6 @@ class CodeModeExecutionSnapshot:
 _tool_hook_epoch: ContextVar[object | None] = ContextVar("tool_invocation_hook_epoch", default=None)
 _code_snapshot: ContextVar[CodeModeExecutionSnapshot | None] = ContextVar("tool_code_snapshot", default=None)
 _code_result: ContextVar[list | None] = ContextVar("tool_code_result", default=None)
-_code_invocation: ContextVar[object | None] = ContextVar("code_mode_current_invocation", default=None)
 _batch_reservations: ContextVar[list | None] = ContextVar("code_mode_batch_hook_reservations", default=None)
 
 
@@ -416,6 +424,9 @@ class ToolBatchExecutor:
             tool_directory=self._tools.freeze_code_mode_tool_directory(prepared,
                 effective_permission_mode=facts.run_permission_snapshot.effective_mode),
             decision_available=self._tools.decision_available(),
+            computer_input=self._tools.freeze_computer_input(
+                facts.canonical_input.items, request.compiled_input, epoch.epoch_nonce
+            ),
             request=CodeModeToolRequest(request.session_id, target.model_id,
                 target.input_modalities, request.memory_context),
             canonical_facts=CodeModeCallFacts(facts.run_permission_snapshot, self._session_content_range(facts)),
@@ -460,6 +471,8 @@ class ToolBatchExecutor:
         snapshot = invocation.snapshot
         if not isinstance(snapshot, CodeModeExecutionSnapshot):
             raise TypeError("Code Mode requires its source exec snapshot")
+        if invocation.tool_name == "computer":
+            self._tools.require_computer_invocation(invocation)
         arguments = freeze_json(invocation.arguments)
         if not isinstance(arguments, FrozenJsonObjectFact):
             raise TypeError("Code Mode tool arguments must be an object")
@@ -476,7 +489,7 @@ class ToolBatchExecutor:
         source_token = current_tool_invocation.set(source)
         snapshot_token = _code_snapshot.set(snapshot)
         result_token = _code_result.set(captured)
-        invocation_token = _code_invocation.set(invocation)
+        invocation_token = current_code_invocation.set(invocation)
         reservations = []
         reservations_token = _batch_reservations.set(reservations)
         try:
@@ -558,7 +571,7 @@ class ToolBatchExecutor:
             )
         finally:
             _code_result.reset(result_token)
-            _code_invocation.reset(invocation_token)
+            current_code_invocation.reset(invocation_token)
             for reservation in reservations:
                 reservation.retire()
             _batch_reservations.reset(reservations_token)
@@ -1010,9 +1023,11 @@ class ToolBatchExecutor:
         pending_hook_context_reservations = []
         source = current_tool_invocation.get()
         code_call = source is not None and source.kind is ToolInvocationSourceKind.CODE_MODE_CALL
-        cell_cancel_event = (
-            getattr(_code_invocation.get(), "cancelled", None) if code_call else None
-        )
+        program = current_code_invocation.get() if code_call else None
+        cell_cancel_event = program.cancelled if program else None
+        pending_selection = None
+        if program and program.tool_name == "computer" and program.arguments.get("method") == "select":
+            pending_selection = program.cell_id
         hook_epoch_token = None
         if _close_surface_borrow and not code_call:
             epoch = self._continuity.current_view(continuity_scope)
@@ -1205,7 +1220,9 @@ class ToolBatchExecutor:
                     authorization = KernelToolAuthorization(
                         KernelToolAuthorizationKind.PERMISSION_DENIED,
                         "code-mode:authorization-required",
-                        "This background call requires authorization and was not dispatched. Use the native tool.",
+                        ("Desktop call was not dispatched. Check authorization with the user."
+                         if call.tool_name == "computer" else
+                         "This background call requires authorization and was not dispatched. Use the native tool."),
                     )
                 machine_policy_kind = authorization.kind
                 if hook_blocked:
@@ -1671,7 +1688,7 @@ class ToolBatchExecutor:
                         ),
                         surface_borrow=surface_borrow,
                         code_cell_id=surface_borrow.code_cell_id,
-                        agent_message_cursors=(getattr(_code_invocation.get(), "agent_message_cursors", None)),
+                        agent_message_cursors=program.agent_message_cursors if program else None,
                         code_mode_snapshot=self.freeze_code_mode_context(
                             turn_id=turn_id, canonical_facts=canonical_facts,
                             canonical_identity=canonical_identity, request=request,
@@ -1727,6 +1744,9 @@ class ToolBatchExecutor:
                                 ),
                             )
                         else:
+                            # Once dispatched the physical owner settles selection
+                            # under the Cell lock, including failed acceptance.
+                            pending_selection = None
                             result = await self._tools.invoke(
                                 tool_name=call.tool_name,
                                 arguments=invocation_arguments,
@@ -1913,6 +1933,9 @@ class ToolBatchExecutor:
         finally:
             if unfinished_acceptance is not None:
                 unfinished_acceptance()
+            if pending_selection is not None:
+                # A rejected selection must also block reuse of the old target.
+                self._tools.computer_select_failed(pending_selection)
             if source_context_token is not None:
                 current_tool_invocation.reset(source_context_token)
             if admission_held:
@@ -2583,6 +2606,10 @@ def _tool_effect_class(
 ) -> str:
     if result_effect_class is not None:
         return result_effect_class
+    if tool_name == "computer":
+        from .tool_runtime_bindings import computer_effect_class
+
+        return computer_effect_class(arguments["method"])
     if tool_name == "manage_process":
         from .tool_runtime_bindings import _TERMINAL_PROCESS_ACTION_EFFECTS
 

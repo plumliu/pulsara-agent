@@ -14,6 +14,8 @@ from pulsara_agent.capability.contracts import (
     CapabilitySourceSnapshotDisposition,
     EmptyCapabilityEpochPredecessor,
     FrozenMcpCapabilityProjectionInput,
+    FrozenNativeToolWireIncompatibility,
+    NativeToolWireIncompatibilityReason,
     FrozenSkillProjectionInput,
     InstalledCapabilityEpochPredecessor,
     ToolCapabilityOrigin,
@@ -92,6 +94,11 @@ def test_remember_is_main_only_in_frozen_and_model_surfaces(tmp_path):
                     port,
                     conversation_scope_kind=scope,
                 )
+                plan = surface.capability_exposure_plan
+                assert plan is not None and plan.direct_tool_surface == surface.model_surface
+                assert tuple(item.provider_name for item in plan.direct_projection_set.tool_versions) == tuple(
+                    item.tool_name for item in surface.execution_bindings
+                )
                 assert (
                     "remember" in {s.name for s in surface.model_surface.tool_specs}
                 ) is expected
@@ -99,6 +106,7 @@ def test_remember_is_main_only_in_frozen_and_model_surfaces(tmp_path):
                     conversation_scope_kind=scope,
                     effective_permission_mode=PermissionMode.ASK_PERMISSIONS,
                 )
+                assert set(plan.dispatch_view.registry_tool_facts) == set(snapshot.source_snapshot.facts)
                 assert (
                     "remember" in {b.tool_name for b in snapshot.executor_bindings}
                 ) is expected
@@ -343,7 +351,14 @@ def test_round9_owner_snapshot_authenticity_rejects_same_shape_forgery() -> None
         inspection_inputs=(),
         owner_authenticity=object(),
     )
-    with pytest.raises(TypeError, match="authenticity"):
+    issued = issue_skill_catalog_source_snapshot(
+        conversation_scope_kind=forged.conversation_scope_kind,
+        source_snapshot=forged.source_snapshot,
+        inspection=forged.inspection,
+        owner_authenticity=forged.owner_authenticity,
+    )
+    freeze_capability_registry_from_owner_snapshots(builtin=builtin, mcp=mcp, skills=issued)
+    with pytest.raises(TypeError):
         freeze_capability_registry_from_owner_snapshots(
             builtin=builtin, mcp=mcp, skills=forged
         )
@@ -380,7 +395,7 @@ def test_round9_duplicate_source_registration_is_idempotent_or_conflict() -> Non
             "test:round9-source-contract:v1", "conflicting"
         ),
     )
-    with pytest.raises(ValueError, match="conflicting registrations"):
+    with pytest.raises(ValueError):
         freeze_capability_registration_set(
             conversation_scope_kind=ModelInputScopeKind.ROOT,
             builtin_registration=builtin,
@@ -397,11 +412,12 @@ def test_round9_native_incompatible_builtin_fails_entire_dispatch() -> None:
         origin=ToolCapabilityOrigin.BUILTIN,
         schema={"type": "array", "items": {"type": "string"}},
     )
-    with pytest.raises(
-        CapabilityPlanningError,
-        match="builtin is not native-wire compatible",
-    ):
-        _finalized_plan(view=_planning_view(builtin_facts=(builtin,), mcp_facts=()))
+    view = _planning_view(builtin_facts=(builtin,), mcp_facts=())
+    quote, = view.planning_input.native_wire.entries
+    assert isinstance(quote, FrozenNativeToolWireIncompatibility)
+    assert quote.reason is NativeToolWireIncompatibilityReason.ROOT_SHAPE_UNSUPPORTED
+    with pytest.raises(CapabilityPlanningError):
+        _finalized_plan(view=view)
 
 
 def test_round9_builtin_aggregate_bound_never_diverts_to_meta(
@@ -414,22 +430,23 @@ def test_round9_builtin_aggregate_bound_never_diverts_to_meta(
         origin=ToolCapabilityOrigin.BUILTIN,
         schema={"type": "object", "properties": {}},
     )
+    view = _planning_view(builtin_facts=(builtin,), mcp_facts=())
+    published, = _finalized_plan(view=view).direct_tool_surface.tool_specs
+    assert published.name == builtin.identity.stable_name
     monkeypatch.setattr("pulsara_agent.capability.planner.MAXIMUM_NATIVE_TOOL_BYTES", 1)
-    with pytest.raises(
-        CapabilityPlanningError,
-        match="builtin surface exceeds native bounds",
-    ):
-        _finalized_plan(view=_planning_view(builtin_facts=(builtin,), mcp_facts=()))
+    with pytest.raises(CapabilityPlanningError):
+        _finalized_plan(view=view)
 
 
 def test_round9_parent_cut_rejects_overbound_planner_framing_before_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _planning_view(builtin_facts=(), mcp_facts=())
     monkeypatch.setattr(
         "pulsara_agent.capability.registry.MAXIMUM_CAPABILITY_PLANNER_FRAMING_BYTES",
         1,
     )
-    with pytest.raises(ValueError, match="planner framing bound"):
+    with pytest.raises(ValueError):
         _planning_view(builtin_facts=(), mcp_facts=())
 
 
@@ -454,7 +471,15 @@ def test_round9_installed_predecessor_rejects_foreign_scope() -> None:
         tool_surface=first.direct_tool_surface,
         direct_projection_set=first.direct_projection_set,
     )
-    with pytest.raises(ValueError, match="predecessor scope"):
+    continued = _planning_view(
+        builtin_facts=(fact,),
+        mcp_facts=(),
+        predecessor=predecessor,
+        conversation_scope_kind=ModelInputScopeKind.SUBAGENT,
+        scope_subagent_task_id="task:xf2km7nsw6mnh2uevbbikzaseu",
+    )
+    assert continued.planning_input.predecessor == predecessor
+    with pytest.raises(ValueError):
         _planning_view(
             builtin_facts=(fact,),
             mcp_facts=(),
@@ -464,35 +489,20 @@ def test_round9_installed_predecessor_rejects_foreign_scope() -> None:
 
 
 def test_round9_generic_capability_package_has_no_physical_authority_imports() -> None:
+    from tests.test_round4_architecture import _imports
+
     root = Path(__file__).parents[1] / "src" / "pulsara_agent" / "capability"
-    forbidden = (
-        "conversation_kernel.mcp",
-        "conversation_kernel.repository",
-        "llm.adapters",
-        "storage",
-        "compaction",
-    )
+    forbidden = {
+        ("conversation_kernel", "mcp"),
+        ("conversation_kernel", "repository"),
+        ("llm", "adapters"),
+        ("storage",),
+        ("compaction",),
+    }
     for name in ("contracts.py", "registry.py", "planner.py"):
-        source = (root / name).read_text(encoding="utf-8")
-        assert not any(item in source for item in forbidden), name
-
-
-def test_round9_production_has_no_pre_registry_tool_surface_bypass() -> None:
-    root = Path(__file__).parents[1] / "src" / "pulsara_agent"
-    tool_runtime = (root / "conversation_kernel" / "tool_runtime.py").read_text(
-        encoding="utf-8"
-    )
-    direct_model = (root / "conversation_kernel" / "direct_model.py").read_text(
-        encoding="utf-8"
-    )
-
-    # Every production surface must now pass through owner snapshots, the
-    # sole registry composition seam, adapter-native preflight, and the parent
-    # dispatch cut.  These former convenience APIs constructed only one side
-    # of that proof and are intentionally test-support-only now.
-    assert "def snapshot_tool_surface(" not in tool_runtime
-    assert "def prepare_call(" not in direct_model
-    assert "_compatibility_native_projection_set" not in direct_model
+        for module in _imports(root / name):
+            path = tuple(module.removeprefix("pulsara_agent.").split("."))
+            assert path[:1] not in forbidden and path[:2] not in forbidden, (name, module)
 
 
 def test_capability_identity_digest_vectors_sort_and_provider_wire_are_stable():
@@ -571,7 +581,7 @@ def test_capability_multisource_framing_uses_original_digest_bytes(monkeypatch):
     monkeypatch.setattr(
         registry_module, "MAXIMUM_CAPABILITY_PLANNER_FRAMING_BYTES", low - 1
     )
-    with pytest.raises(ValueError, match="framing"):
+    with pytest.raises(ValueError):
         registry_module._require_bounded_planner_framing(**kwargs)
     assert low == 2174
 

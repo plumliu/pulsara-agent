@@ -59,13 +59,10 @@ it('distinguishes unread inventory from a connected server with genuinely zero t
   const view = render(<CapabilityView {...callbacks} loading={false} snapshot={snapshot} />);
   fireEvent.click(screen.getByRole('tab', { name: 'MCP 1' }));
   fireEvent.click(screen.getByText('文档服务'));
-  expect(screen.getByText('尚未读取工具列表')).toBeTruthy();
-  const stats = view.container.querySelector('.capability-detail-stats')!;
-  expect(stats.textContent).not.toContain('0 工具');
-  expect(stats.textContent).not.toContain('0 资源');
+  const counts = () => Array.from(view.container.querySelectorAll('.capability-detail-stats strong'), item => item.textContent);
+  expect(counts()).toEqual([]);
   view.rerender(<CapabilityView {...callbacks} loading={false} snapshot={{ ...snapshot, mcp: { ...snapshot.mcp, servers: [{ ...server, status: 'ready' }] } }} />);
-  expect(screen.queryByText('尚未读取工具列表')).toBeNull();
-  expect(stats.textContent).toContain('0 工具');
+  expect(counts()).toEqual([String(server.toolCount), String(server.resourceCount)]);
 });
 
 it('shows tool counts and tool descriptions from the connected session', () => {
@@ -82,9 +79,9 @@ it('places Hooks directly after skills and uses the same list and dialog styles'
   callbacks.hooks.list.mockResolvedValueOnce({sources: [{path: '/home/hooks.json', source_disposition: 'COMPLETE', trust_state: 'UNTRUSTED', enabled: true, definition_count: 0, can_trust: false, exists: false, diagnostics: []}], details: []});
   callbacks.hooks.config.mockResolvedValue({exists: false, text: '', path: '/home/hooks.json'});
   const view = render(<CapabilityView {...callbacks} loading={false} snapshot={snapshot}/>);
-  await screen.findByRole('tab', {name: '钩子 0'});
-  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['插件 0', 'MCP 1', '技能 0', '钩子 0']);
-  fireEvent.click(screen.getByRole('tab', {name: '钩子 0'}));
+  const hooks = await screen.findByRole('tab', {name: '钩子 0'});
+  expect(screen.getByRole('tab', {name: '技能 0'}).nextElementSibling).toBe(hooks);
+  fireEvent.click(hooks);
   fireEvent.click(await screen.findByText('本地 Hooks'));
   expect(view.container.querySelector('.capability-page-list .capability-list-item .capability-list-row')).toBeTruthy();
   await waitFor(() => expect((screen.getByRole('button', {name: '添加配置'}) as HTMLButtonElement).disabled).toBe(false));
@@ -108,9 +105,10 @@ it('counts all runnable user Hooks before opening the tab and keeps the count in
   const tab = await screen.findByRole('tab', {name:'钩子 5'});
   expect(screen.queryByRole('button', {name:'查看 本地 Hooks'})).toBeNull();
   fireEvent.click(tab);
+  const local = screen.getByRole('button', {name: '查看 本地 Hooks'});
   fireEvent.change(screen.getByPlaceholderText('搜索钩子'), {target:{value:'no match'}});
   expect(screen.getByRole('tab', {name:'钩子 5'})).toBeTruthy();
-  expect(screen.getByText('没有匹配的 Hook 来源。')).toBeTruthy();
+  expect(local.isConnected).toBe(false);
   hooks.list.mockResolvedValue({sources:[hookSource],details:[]});
   view.rerender(<CapabilityView {...callbacks} hooks={hooks} loading={false} snapshot={{...snapshot}}/>);
   await screen.findByRole('tab', {name:'钩子 2'});

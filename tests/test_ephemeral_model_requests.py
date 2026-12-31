@@ -44,6 +44,7 @@ from pulsara_agent.ports.provider_stream import (
     ProviderPhysicalCompletionStatus,
     ProviderStreamTerminal,
 )
+from pulsara_agent.llm.runtime import ModelRuntimeUnavailable
 from pulsara_agent.primitives.context import freeze_json, thaw_json
 from pulsara_agent.primitives.model_call import ModelCallPurpose
 from tests.support.model_config import (
@@ -116,11 +117,12 @@ def test_conversation_ephemeral_exact_prefix_native_final_once_and_main_request_
     try:
         source = _final_source(port, request)
         original = request.wire_input_plan.materialization
+        prompt = "Which next question?"
         prepared = prepare_conversation_ephemeral_request(
             purpose=purpose,
             runtime=port.model_runtime,
             source=source,
-            prompt="Which next question?",
+            prompt=prompt,
             timeout_policy=port.transport_timeout_policy,
         )
         context = prepared.context
@@ -133,15 +135,13 @@ def test_conversation_ephemeral_exact_prefix_native_final_once_and_main_request_
         )
         suffix = final.ordered_input_items[len(original.ordered_input_items) :]
         assert suffix[:-1] == source.provider_replay.ordered_items
-        assert "Which next question?" in str(thaw_json(suffix[-1]))
+        assert thaw_json(suffix[-1]) == {"role": "user", "content": prompt}
         assert context.messages[:-2] == request.compiled_input.messages
         assert context.messages[-2] == source.final_message
         assert context.tool_choice == "auto"
         assert thaw_json(final.context_bearing_projection)["tool_choice"] == "auto"
         assert request.wire_input_plan.materialization is original
-        assert "Which next question?" not in str(
-            thaw_json(original.context_bearing_projection)
-        )
+        assert suffix[-1] not in original.ordered_input_items
         assert prepared.call_target.purpose is purpose
         assert not port.model_runtime._active_borrows
     finally:
@@ -166,7 +166,7 @@ def test_suffix_over_budget_is_rejected_before_provider_open(api, purpose):
                 ),
             ),
         )
-        with pytest.raises(ValueError, match="exceeds model budget"):
+        with pytest.raises(ValueError):
             prepare_conversation_ephemeral_request(
                 purpose=purpose,
                 runtime=port.model_runtime,
@@ -328,8 +328,9 @@ def test_response_aggregate_counts_reasoning_and_closes(monkeypatch):
     async def run():
         execution = _Execution([ThinkingDeltaPayload("thought", "123456789")])
         runtime = _Runtime(execution)
-        with pytest.raises(EphemeralRequestFailure, match="缓冲边界"):
+        with pytest.raises(EphemeralRequestFailure) as failure:
             await execute_ephemeral_request(runtime=runtime, prepared=prepared)
+        assert failure.value.code == "transport_source_payload_limit_exceeded"
         assert execution.closed and runtime.releases == 1
 
     asyncio.run(run())
@@ -495,7 +496,10 @@ def test_saved_advisory_uses_real_sdk_http_single_attempt_and_closes(
         else:
             assert server.bodies[0]["tools"]
             assert server.bodies[0]["tool_choice"] == "auto"
-            assert "opaque" in json.dumps(server.bodies[0])
+            sent = server.bodies[0]["messages" if api == "openai_chat_completions" else "input"]
+            assert sent[-1 - len(source.provider_replay.ordered_items) : -1] == [
+                thaw_json(item) for item in source.provider_replay.ordered_items
+            ]
         assert prepared.call_target.input_budget.effective_output_tokens > 64
     finally:
         if request is not None:
@@ -530,7 +534,7 @@ def test_title_snapshot_keeps_accepted_target_and_saved_drift_rejects_before_ope
     )
 
     async def run():
-        with pytest.raises(Exception, match="reproduce|differs"):
+        with pytest.raises(ModelRuntimeUnavailable):
             await execute_ephemeral_request(runtime=runtime, prepared=prepared)
 
     asyncio.run(run())
@@ -542,7 +546,7 @@ def test_title_wire_bytes_admitted_before_borrow(monkeypatch):
     monkeypatch.setattr(
         "pulsara_agent.llm.request.MAXIMUM_PROVIDER_WIRE_INPUT_BYTES", 16
     )
-    with pytest.raises(ValueError, match="physical byte bound"):
+    with pytest.raises(ValueError):
         _title(port.model_runtime, port.transport_timeout_policy)
     assert not port.model_runtime._active_borrows
 
@@ -554,8 +558,9 @@ def test_missing_terminal_is_failure_and_physically_closed():
     async def run():
         execution = _Execution([TextDeltaPayload("text", "partial")])
         runtime = _Runtime(execution)
-        with pytest.raises(EphemeralRequestFailure, match="协议终态"):
+        with pytest.raises(EphemeralRequestFailure) as failure:
             await execute_ephemeral_request(runtime=runtime, prepared=prepared)
+        assert failure.value.code == "transport_protocol_error"
         assert execution.closed and runtime.releases == 1
 
     asyncio.run(run())
@@ -693,7 +698,7 @@ def test_conversation_ephemeral_retains_previous_opaque_native_replay_and_final_
         assert items[: len(original)] == original
         assert all(items.count(item) == 1 for item in replay.ordered_items)
         assert items[len(original) : -1] == source.provider_replay.ordered_items
-        assert "prior opaque" in str(tuple(thaw_json(item) for item in original))
+        assert all(original.count(freeze_json(item)) == 1 for item in native)
     finally:
         request.surface_borrow.close()
 

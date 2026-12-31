@@ -21,5 +21,8 @@ it('reports host write failures to callers for their existing failure feedback',
 });
 
 it('rejects without a desktop host', async () => {
-  await expect(writeClipboardText('text')).rejects.toThrow('桌面剪贴板不可用');
+  const browserWrite = vi.fn();
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: browserWrite } });
+  await expect(writeClipboardText('text')).rejects.toBeInstanceOf(Error);
+  expect(browserWrite).not.toHaveBeenCalled();
 });

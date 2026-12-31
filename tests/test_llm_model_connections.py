@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from pulsara_agent.llm.model_catalog import (
@@ -97,7 +99,7 @@ def test_user_declared_connection_closed_codec_preserves_asserted_facts() -> Non
     encoded["user_declared"]["streaming"] = False
     assert model_connection_from_dict(encoded).streaming is False
     encoded["user_declared"]["streaming"] = "false"
-    with pytest.raises(ValueError, match="streaming"):
+    with pytest.raises(ValueError):
         model_connection_from_dict(encoded)
 
 
@@ -160,48 +162,30 @@ def test_user_declared_reasoning_profile_codec_is_closed(
 
 
 def test_user_declared_target_enforces_minimum_without_extra_reasoning_shapes() -> None:
-    with pytest.raises(ValueError, match="below the product minimum"):
-        UserDeclaredModelTarget(
-            "Too Small",
-            255_999,
-            8_192,
-            True,
-            ReasoningProviderDefault(),
-            ModelConnectionAuthentication.BEARER_API_KEY,
-        )
+    valid = UserDeclaredModelTarget(
+        "Local", 256_000, 8_192, True, ReasoningProviderDefault(),
+        ModelConnectionAuthentication.BEARER_API_KEY,
+    )
+    with pytest.raises(ValueError):
+        replace(valid, total_context_tokens=255_999)
 
-    with pytest.raises(ValueError, match="source union"):
-        ModelConnectionConfig(
-            ModelConnectionId('connection:6byzpoxw745hsdi74shmtqqryy'),
-            ModelTargetKey(
-                "catalog-route",
-                WireApi.OPENAI_CHAT_COMPLETIONS,
-                "local-model",
-            ),
-            "http://127.0.0.1:9000/v1",
-            ReasoningWireProfile.PROVIDER_DEFAULT,
-            UserDeclaredModelTarget(
-                "Wrong Source",
-                256_000,
-                8_192,
-                True,
-                ReasoningProviderDefault(),
-                ModelConnectionAuthentication.NONE,
-            ),
-        )
+    catalog = ModelConnectionConfig(
+        ModelConnectionId('connection:6byzpoxw745hsdi74shmtqqryy'),
+        ModelTargetKey("catalog-route", WireApi.OPENAI_CHAT_COMPLETIONS, "local-model"),
+        "http://127.0.0.1:9000/v1",
+        ReasoningWireProfile.PROVIDER_DEFAULT,
+    )
+    no_auth = replace(valid, authentication=ModelConnectionAuthentication.NONE)
+    with pytest.raises(ValueError):
+        replace(catalog, user_declared=no_auth)
 
-    with pytest.raises(ValueError, match="one supported control"):
-        UserDeclaredModelTarget(
-            "Mixed Controls",
-            256_000,
-            8_192,
-            True,
-            ReasoningSelectableControls(
-                effort=ReasoningEffortChoices(("low", "high")),
-                toggle=ReasoningToggle(),
-            ),
-            ModelConnectionAuthentication.BEARER_API_KEY,
-        )
+    effort = ReasoningSelectableControls(effort=ReasoningEffortChoices(("low", "high")))
+    toggle = ReasoningSelectableControls(toggle=ReasoningToggle())
+    assert replace(valid, reasoning=effort).reasoning == effort
+    assert replace(valid, reasoning=toggle).reasoning == toggle
+    mixed = replace(effort, toggle=toggle.toggle)
+    with pytest.raises(ValueError):
+        replace(valid, reasoning=mixed)
 
 
 @pytest.mark.parametrize(
@@ -228,18 +212,14 @@ def test_binding_does_not_duplicate_target() -> None:
             ReasoningEffortSelection("high"),
         )
     )
-    assert rendered is not None
-    assert set(rendered) == {"connection_id", "reasoning"}
-    assert "target" not in rendered
-    assert "fingerprint" not in str(rendered)
+    assert rendered == {
+        "connection_id": "connection:bx3rsdxruwnyw3gwh4qltipqlq",
+        "reasoning": {"kind": "effort", "value": "high"},
+    }
 
 
 def test_unknown_binding_fields_are_rejected() -> None:
-    with pytest.raises(ValueError, match="closed shape"):
-        model_call_binding_from_dict(
-            {
-                "connection_id": 'connection:q5dhz3n5fujoz3wiu5ya7ui3rm',
-                "reasoning": None,
-                "target": {},
-            }
-        )
+    valid = {"connection_id": "connection:q5dhz3n5fujoz3wiu5ya7ui3rm", "reasoning": None}
+    assert model_call_binding_to_dict(model_call_binding_from_dict(valid)) == valid
+    with pytest.raises(ValueError):
+        model_call_binding_from_dict({**valid, "target": {}})

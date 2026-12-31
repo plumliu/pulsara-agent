@@ -227,7 +227,8 @@ def test_cancel_at_root_gate_exit_settles_the_exact_connection(opening_bridge, m
                 await registry_held.wait()
                 assert candidate.role == role
                 assert bridge._connections[candidate.connection_id] is candidate
-                attempt.cancel('original cancellation')
+                original = object()
+                attempt.cancel(original)
                 await asyncio.sleep(0)
                 attempt.cancel('repeated gate cancellation')
                 await asyncio.sleep(0)
@@ -247,8 +248,9 @@ def test_cancel_at_root_gate_exit_settles_the_exact_connection(opening_bridge, m
                 assert independent['role'] == 'controller'
                 await bridge.disconnect(independent['connection_id'])
                 release_close.set()
-                with pytest.raises(asyncio.CancelledError, match='original cancellation'):
+                with pytest.raises(asyncio.CancelledError) as cancelled:
                     await attempt
+                assert cancelled.value.args == (original,)
                 assert not bridge._session_gate_users and not bridge._session_locks
                 candidate.controller.aclose.assert_awaited_once_with()
                 candidate.observer.aclose.assert_awaited_once_with()
@@ -274,8 +276,9 @@ def test_root_open_failure_before_publication_closes_only_the_unpublished_candid
             return candidate
 
         monkeypatch.setattr(BrowserRuntimeConnection, 'open', open_while_bridge_drains)
-        with pytest.raises(RuntimeError, match='Desktop application is draining'):
+        with pytest.raises(RuntimeError):
             await bridge.connect(random_id('session'), browser_instance_id=random_id('transport'))
+        assert bridge._closing
         candidate.controller.aclose.assert_awaited_once_with()
         candidate.observer.aclose.assert_awaited_once_with()
         assert not bridge._connections and not bridge._controller_by_session
@@ -339,15 +342,17 @@ def test_root_response_failure_releases_only_that_connection(opening_bridge, mon
                     assert not attempt.done()
                     assert failed_connection.connection_id not in bridge._connections
                     if takeover == 'cancel':
-                        replacing.cancel('cancelled takeover')
+                        reason = object()
+                        replacing.cancel(reason)
                         await asyncio.sleep(0)
                         retry = asyncio.create_task(bridge.connect(session_id, browser_instance_id=random_id('transport')))
                         await asyncio.sleep(0)
                         assert not retry.done() and not replacing.done()
                         assert bridge._session_gate_users[session_id] == 2
                         release_close.set()
-                        with pytest.raises(asyncio.CancelledError, match='cancelled takeover'):
+                        with pytest.raises(asyncio.CancelledError) as cancelled:
                             await replacing
+                        assert cancelled.value.args == (reason,)
                         replacement = await retry
                     else:
                         release_close.set()
@@ -774,10 +779,12 @@ async def _exercise_pr03_renderer_bridge_fields(monkeypatch) -> None:
     assert manual_query.expected_control.operation == wire.USER_CONTROL_STOP_CONTEXT_COMPACTION
     assert manual_query.expected_control.target.kind == wire.USER_CONTROL_MANUAL_COMPACTION
     assert manual_query.expected_control.target.target_id == 'command:manual-original'
-    with pytest.raises(ValueError, match="unexpected field"):
+    before = connection.requests.copy()
+    with pytest.raises(ValueError):
         await bridge.command(connection_id, {
             "command_id": command_id, "command_kind": "COMPACT_CONTEXT", "force": True,
         })
+    assert connection.requests == before
 
     await bridge.list_background_processes(
         connection_id,
@@ -1721,7 +1728,8 @@ def test_recovery_http_details_use_existing_credential_scrub_boundary(scrub_avai
 
     async def scenario():
         secret = 'synthetic-secret-value'
-        cause = OSError(f'physical scope join failed: {secret}')
+        diagnostic = 'join-fixture-501'
+        cause = OSError(f'{diagnostic}: {secret}')
         rejection = SessionControlRejected('SESSION_RECOVERY_CLOSE_FAILED', '连接恢复未完成。')
         rejection.__cause__ = cause
         scrub = ProcessCredentialScrubSet()
@@ -1734,7 +1742,7 @@ def test_recovery_http_details_use_existing_credential_scrub_boundary(scrub_avai
             await server._connect(SimpleNamespace(match_info={'session_id':'session:gsikvbdgycchganur2wnjscrg4'}))
         assert secret not in str(caught.value)
         assert caught.value.retryable is False
-        assert ('physical scope join failed' in str(caught.value)) is scrub_available
+        assert (diagnostic in str(caught.value)) is scrub_available
         assert caught.value.__cause__ is rejection
         assert rejection.__cause__ is cause
     asyncio.run(scenario())

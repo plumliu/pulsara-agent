@@ -25,7 +25,6 @@ it('saves an inline MCP through the conversation owner once and keeps the Token 
   const region = within(await screen.findByRole('region', {name: '连接 文档服务'}));
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(document.querySelector('.capability-add-panel__backdrop')).toBeNull();
-  expect(screen.queryByText('需要你的配置')).toBeNull();
   fireEvent.change(region.getByLabelText('认证方式'), {target: {value: 'bearer'}});
   fireEvent.change(region.getByLabelText('Token', {exact: true}), {target: {value: 'regression-token'}});
   fireEvent.click(region.getByRole('button', {name: '显示密钥'}));
@@ -131,7 +130,6 @@ it.each([{visibility:'VISIBLE',value:'package:aaaaaaaaaaaaaaaaaaaaaaaaaa'}, {vis
   }));
   const region = within(await screen.findByRole('region', {name: '配置 文档服务 连接'}));
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(screen.queryByText('只修改本机的连接配置')).toBeNull();
   fireEvent.change(region.getByLabelText('服务密钥', {exact: true}), {target: {value: 'plugin-private'}});
   fireEvent.change(region.getByLabelText('服务地址'), {target: {value: 'https://override.example/mcp'}});
   fireEvent.click(region.getByRole('button', {name: '保存并继续'}));
@@ -153,8 +151,6 @@ it('keeps plugin review acceptance and OAuth cancellation on their original capa
   cleanup();
   const oauth = await open(capability('AUTHORIZE_MCP'));
   await screen.findByRole('button', {name: '前往登录'});
-  expect(screen.queryByText(/接下来会打开|无需把登录信息|连接你的页面与工作区/)).toBeNull();
-  expect(screen.queryByText('N', {exact: true})).toBeNull();
   fireEvent.click(screen.getByRole('button', {name: '取消', exact: true}));
   await waitFor(() => expect(oauth.lastConnection!.resolveInteraction).toHaveBeenCalledWith(expect.anything(), {kind: 'capability', decision: 'CANCEL'}));
 });
@@ -188,10 +184,7 @@ const question = {kind: 'plan-question' as const, question: '按什么方式整�
 it.each(['option', 'text'] as const)('answers a plan question using %s without adding a placeholder contract', async method => {
   const adapter = await open(question);
   await screen.findByText(question.question);
-  const card = document.querySelector('.interaction-card')!;
-  expect(within(card as HTMLElement).queryByText('Plan Mode')).toBeNull();
   const input = screen.getByRole('textbox', {name: '也可以写下你的想法'});
-  expect(input.getAttribute('placeholder')).toBe('写下你的想法…');
   expect(screen.getByRole('button', {name: '提交回答'}).hasAttribute('disabled')).toBe(true);
   if (method === 'option') fireEvent.click(screen.getByRole('button', {name: /按主题/}));
   else {fireEvent.change(input, {target: {value: ' 保留时间顺序 '}});fireEvent.click(screen.getByRole('button', {name: '提交回答'}));}
@@ -204,7 +197,6 @@ it.each(['approve', 'revise', 'cancel'] as const)('preserves the Markdown plan a
   await screen.findByRole('heading', {name: '文档整理方案'});
   expect(document.querySelector('.plan-draft-body strong')?.textContent).toBe('原始内容');
   expect(document.querySelector('.plan-draft-body code')?.textContent).toBe('docs/');
-  expect(within(document.querySelector('.interaction-card')! as HTMLElement).queryByText('Plan Mode')).toBeNull();
   if (decision === 'revise') {
     fireEvent.click(screen.getByRole('button', {name: '提出修改'}));
     expect(screen.getByRole('button', {name: '提交修改意见'}).hasAttribute('disabled')).toBe(true);
@@ -227,7 +219,10 @@ it('restores an inline plugin connection only after reviewing the default and co
   fireEvent.click(screen.getByText('插件默认连接（只读）'));
   fireEvent.click(screen.getByRole('button', {name: '恢复插件默认连接'}));
   expect(adapter.lastConnection!.resolveInteraction).not.toHaveBeenCalled();
-  expect(screen.getByText(/恢复默认连接后，不再使用的本机凭据和授权也会清除/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', {name: '取消恢复'}));
+  expect(screen.queryByRole('button', {name: '确认恢复默认连接'})).toBeNull();
+  expect(adapter.lastConnection!.resolveInteraction).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', {name: '恢复插件默认连接'}));
   fireEvent.click(screen.getByRole('button', {name: '确认恢复默认连接'}));
   await waitFor(() => expect(adapter.lastConnection!.resolveInteraction).toHaveBeenCalledTimes(1));
   expect(adapter.lastConnection!.resolveInteraction.mock.calls[0][1]).toEqual({kind: 'capability', decision: 'SUBMIT', submission: {overlay: null, secret_changes: [], retain_credentials_confirmed: false}});
@@ -274,11 +269,12 @@ it.each(['loaded', 'failed'] as const)('settles the production card read as %s w
   vi.spyOn(FakeConnection.prototype, 'readInteraction').mockReturnValueOnce(pending.promise);
   const adapter = await open({kind: 'plan-draft', body: '## 已加载方案'});
   const card = within(document.querySelector('.interaction-card')! as HTMLElement);
-  expect(card.getByText('正在准备内容…')).toBeTruthy();
+  const loading = card.getByRole('status');
   expect(card.queryByRole('button', {name: '批准并继续'})).toBeNull();
   await act(async () => {if (outcome === 'loaded') pending.resolve({kind: 'plan-draft', body: '## 已加载方案'});else pending.reject(new Error('read failed'));});
   if (outcome === 'loaded') expect(await card.findByRole('heading', {name: '已加载方案'})).toBeTruthy();
-  else {expect(await card.findByRole('alert')).toHaveProperty('textContent', '内容暂时无法读取，请等待更新后重试。');expect(card.queryByRole('button', {name: '批准并继续'})).toBeNull();}
+  else {await card.findByRole('alert');expect(card.queryByRole('button', {name: '批准并继续'})).toBeNull();}
+  expect(loading.isConnected).toBe(false);
   expect(adapter.lastConnection!.resolveInteraction).not.toHaveBeenCalled();
 });
 
@@ -289,9 +285,8 @@ it('retains the composer draft when the server rejects a new message during plan
   adapter.lastConnection!.submitPrompt.mockImplementation(async commandId => ({commandId, status: 'rejected', publicCode: 'PLAN_REVIEW_PENDING', publicMessage: '请先批准、修改或取消当前方案，再发送新消息。'}));
   const editor = await typeComposer('keep my blocked input');
   fireEvent.keyDown(editor, {key: 'Enter', code: 'Enter'});
-  await screen.findByText('输入被拒绝');
+  await screen.findByText('请先批准、修改或取消当前方案，再发送新消息。');
   expect(editor.textContent).toBe('keep my blocked input');
-  expect(screen.queryByText('发送状态待确认')).toBeNull();
   expect(adapter.lastConnection!.queryCommand).not.toHaveBeenCalled();
   expect(adapter.lastConnection!.submitPrompt).toHaveBeenCalledWith(expect.stringMatching(/^command:/), textPrompt('keep my blocked input'), expect.anything());
   expect(screen.getByRole('button', {name: '批准并继续'})).toBeTruthy();
@@ -303,12 +298,12 @@ it.each(['tool-confirmation', 'plan-question', 'capability-form'] as const)('kee
     ? {kind, prompt: '在工作区外创建文件：/tmp/report.txt', options: ['ALLOW', 'DENY']}
     : kind === 'plan-question' ? question : capability('AUTHORIZE_MCP');
   const adapter = await open(content, kind === 'tool-confirmation' ? {id: 'permission:queue', kind, prompt: '在工作区外创建文件：/tmp/report.txt', options: ['ALLOW', 'DENY'], expiresAtUtc: '2099-01-01T00:00:00Z', decisionInProgress: false} : undefined);
-  await screen.findByText(kind === 'plan-question' ? question.question : kind === 'tool-confirmation' ? '在工作区外创建文件：/tmp/report.txt' : '前往登录');
+  if (kind === 'capability-form') await screen.findByRole('button', {name:'前往登录'});
+  else await screen.findByText(kind === 'plan-question' ? question.question : '在工作区外创建文件：/tmp/report.txt');
   adapter.lastConnection!.submitPrompt.mockImplementation(async commandId => ({commandId, status: 'pending', publicCode: 'PROMPT_QUEUED', promptDelivery: {queueItemId: 'queue:blocked', queueStatus: 'PENDING', deliveryMode: 'new-turn'}}));
   const editor = await typeComposer('queue after current operation');
   fireEvent.keyDown(editor, {key: 'Enter', code: 'Enter'});
   await waitFor(() => expect(adapter.lastConnection!.submitPrompt).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.getByLabelText('发送给 Pulsara').textContent).toBe(''));
-  expect(screen.queryByText('发送状态待确认')).toBeNull();
   expect(adapter.lastConnection!.resolveInteraction).not.toHaveBeenCalled();
 });

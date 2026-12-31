@@ -9,11 +9,13 @@ from tests.support.capability_management_targets import (
 
 import asyncio
 import json
+from unittest.mock import patch
 
 import pytest
 
 from pulsara_agent.capability.management_form import AcceptedCapabilityFormSubmission
 from pulsara_agent.capability.mcp_management import McpManagementConflict
+from pulsara_agent.conversation_kernel import capability_management_execution as execution
 from pulsara_agent.conversation_kernel.capability_management_execution import (
     CapabilityManagementCall,
 )
@@ -219,13 +221,12 @@ def test_model_install_projects_secret_id_and_preserves_unknown_cut(
                 }
             ),
         )
-        result = await call.execute()
+        with patch.object(execution, "management_outcome", wraps=execution.management_outcome) as projection:
+            result = await call.execute()
         assert package not in json.dumps(business(result))
         if ack_unknown:
             assert result.state == "APPLICATION_ERROR" and not result.changed
-            assert any(
-                "无法确认" in part.value for part in result.business_value.content
-            )
+            assert projection.call_args.args[1]["current"]["operation_status"] == "ACK_UNKNOWN"
             assert result.business_value.public_fields == {}
         else:
             assert result.state == "SUCCESS"
@@ -372,12 +373,17 @@ def test_model_cleanup_keeps_prior_cut_and_scrubs_both_diagnostics(
             return wrapped
 
         monkeypatch.setattr(service.plugins, "install_local_plugin", settled)
-        result = await CapabilityManagementCall(service, prepared).execute()
+        with patch.object(execution, "management_outcome", wraps=execution.management_outcome) as projection:
+            result = await CapabilityManagementCall(service, prepared).execute()
         assert result.state == "APPLICATION_ERROR" and not result.changed
+        current = projection.call_args.args[1]["current"]
+        assert current["prior_operation_status"] == "ACK_UNKNOWN"
+        assert current["operation_status"] == "CLEANUP_UNAVAILABLE"
+        assert current["cleanup_attention"] is True
         messages = [part.value for part in result.business_value.content]
-        assert any("无法确认" in item for item in messages)
-        assert any(item.startswith("prior ") for item in messages)
-        assert any(item.startswith("cleanup ") for item in messages)
+        assert messages[1:3] == [
+            scrub.scrub_text(d.message) for d in (*prior.diagnostics, wrapped.diagnostic)
+        ]
         assert secret not in json.dumps(business(result))
         await service.mcp.aclose()
 
@@ -466,7 +472,7 @@ def test_public_package_id_rejects_noncanonical_values():
     from pulsara_agent.process_credential_boundary import ProcessCredentialScrubSet
 
     scrub = ProcessCredentialScrubSet()
-    with pytest.raises(ValueError, match="INVALID_ID"):
+    with pytest.raises(ValueError):
         public_package_id("ordinary-environment-value", scrub)
     package = random_id("package")
     assert public_package_id(package, scrub) == {

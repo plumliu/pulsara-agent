@@ -54,6 +54,8 @@ SCHEDULE_VALUES = {
     "schedule": {"kind": "interval", "seconds": 900},
 }
 PATH = {"kind": "PATH", "path": "script.js"}
+IMAGE = target("IMAGE_REF", "image_ref", "image")
+IMAGE_PATH = {"kind": "PATH", "path": "capture.png"}
 NEXT = {"kind": "NEXT", "token": "opaque"}
 LEGAL = [
     ("query_capabilities", {"kind": "SKILL"}),
@@ -67,6 +69,8 @@ LEGAL = [
     ("manage_process", {"action": "close_stdin", "target": PROCESS}),
     ("manage_process", {"action": "kill", "target": PROCESS}),
     ("exec_cell", {"code": ""}), ("exec_cell", {"target": PATH}),
+    ("exec_cell", {"code": "return 1", "yield_time_ms": 30_000}),
+    ("exec_cell", {"target": PATH, "yield_time_ms": 0}),
     ("query_cells", {}), ("query_cells", {"target": CELL}),
     ("manage_cell", {"action": "wait", "target": CELL}),
     ("manage_cell", {"action": "stop", "target": CELL}),
@@ -78,6 +82,7 @@ LEGAL = [
     ("manage_schedule", {"action": "switch", "target": SCHEDULE, "replacement": {"kind":"create", "values": SCHEDULE_VALUES}}),
     ("read_file", {"target": PATH}), ("read_file", {"target": NEXT}),
     ("write_file", {"target": PATH, "tool_result_target": ENTRY}),
+    ("write_file", {"target": IMAGE_PATH, "image_target": IMAGE}),
     ("read_session_content", {"target":{"kind":"SESSION","session_id":AGENT["agent_id"]}, "limit":-2}),
     ("read_session_content", {"target": ENTRY, "limit":2}),
     ("query_memory", {"target": MEMORY}),
@@ -99,6 +104,19 @@ def test_canonical_calls_survive_both_actual_wire_serializers(name, arguments):
     Draft202012Validator(chat["parameters"]).validate(arguments)
 
 
+@pytest.mark.parametrize("name,default", [("exec_cell", 2_000), ("manage_cell", 1_000)])
+def test_cell_status_wait_wire_bounds_and_defaults(name, default):
+    descriptor = builtin_tool_catalog_entry(name).descriptor
+    spec = ToolSpec(name, descriptor.description, thaw_tool_json_object(descriptor.input_schema))
+    parameters = openai_responses_function_tool(spec)["parameters"]
+    assert "yield_time_ms" not in parameters["required"]
+    # Native Cell controls limit each status wait independently of script lifetime.
+    wait = parameters["properties"]["yield_time_ms"]
+    assert (wait["type"], wait["minimum"], wait["maximum"], wait["default"]) == (
+        "integer", 0, 30_000, default,
+    )
+
+
 @pytest.mark.parametrize("name,arguments", [
     ("query_capabilities", {"target": MCP, "kind": "MCP_TOOL"}),
     ("query_capabilities", {"target": MCP, "parent": {"kind": "MCP_SERVER", "runtime_server_id": "fixture"}}),
@@ -112,6 +130,8 @@ def test_canonical_calls_survive_both_actual_wire_serializers(name, arguments):
     ("query_cells", {"target": CELL, "max_chars": "2"}),
     ("query_schedules", {"target": SCHEDULE, "session": None}),
     ("query_schedules", {"status": None}),
+    ("write_file", {"target": IMAGE_PATH, "image_target": IMAGE, "content": ""}),
+    ("write_file", {"target": IMAGE_PATH, "image_target": IMAGE, "tool_result_target": ENTRY}),
     ("read_session_content", {"target":{"kind":"SESSION","session_id":AGENT["agent_id"]},"limit":1}),
     ("read_session_content", {"target":ENTRY,"limit":0}),
     ("exec_cell", {}),

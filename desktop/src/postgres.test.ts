@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, writeFile, rm, readFile, symlink, stat, realpath} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, rm, readFile, symlink, stat, lstat, realpath} from 'node:fs/promises';
 import path from 'node:path';
 import {BundledPostgres} from './postgres';
 import {createPosixPostgresOperations} from './postgres-posix';
@@ -36,8 +36,9 @@ test('initialization permission belongs only to the current confirmed initdb att
   assert.equal(pg.initialized, true);
   await pg.start();
   assert.equal(pg.initialized, false);
-  operations.prepareLayout = async () => { throw new Error('layout unavailable'); };
-  await assert.rejects(pg.start(), /layout unavailable/);
+  const failure = new Error('layout unavailable');
+  operations.prepareLayout = async () => { throw failure; };
+  await assert.rejects(pg.start(), error => error === failure);
   assert.equal(pg.initialized, false);
 });
 
@@ -80,7 +81,7 @@ test('start accepts the resolved instance directory while reset requires its exa
   assert.equal(pg.startedHere, false);
   assert.deepEqual(calls, ['prepare', 'version', 'pg_ctl:status', 'instance']);
   calls.length = 0;
-  await assert.rejects(pg.resetConfirmed(), /运行实例与专用目录不匹配/);
+  await assert.rejects(pg.resetConfirmed(), {name:'Error'});
   assert.deepEqual(calls, ['reset-paths', 'data-info', 'version', 'pg_ctl:status', 'instance']);
 });
 
@@ -206,7 +207,7 @@ test('reset never removes data after a stop failure and clears ownership only af
 test('the Unix socket byte boundary and DSN escaping remain lifecycle-owner behavior', async () => {
   const {operations, calls} = observedOperations();
   const pg = new BundledPostgres({...operations, socketAddressBytes: 104});
-  await assert.rejects(pg.start(), /PULSARA_HOME 路径过长/);
+  await assert.rejects(pg.start(), {name:'Error'});
   assert.deepEqual(calls, ['prepare']);
   await new BundledPostgres({...operations, socketAddressBytes: 103}).start();
   const socket = "/home/test's\\data/desktop/socket";
@@ -228,7 +229,8 @@ test('POSIX reset refuses a linked data directory and preserves its actual targe
     await mkdir(target);
     await writeFile(path.join(target, 'PG_VERSION'), '17\n');
     await symlink(target, pg.directory);
-    await assert.rejects(pg.resetConfirmed(), /数据库目录包含链接/);
+    await assert.rejects(pg.resetConfirmed(), error => error instanceof Error && !('code' in error));
+    assert.equal((await lstat(pg.directory)).isSymbolicLink(), true);
     assert.equal(await readFile(path.join(target, 'PG_VERSION'), 'utf8'), '17\n');
     assert.equal((await stat(operations.socket)).mode & 0o777, 0o700);
   } finally { await rm(root, {recursive: true, force: true}); }
@@ -259,9 +261,17 @@ const {createPosixPostgresOperations} = require(process.argv[3]);
   process.chdir(removed);
   await fs.rmdir(removed);
   assert.throws(() => process.cwd(), {code: 'ENOENT'});
+  const readInstance = operations.readInstance;
+  const formats = [];
+  operations.readInstance = async format => {
+    const result = await readInstance(format);
+    formats.push(format);
+    return result;
+  };
   const pg = new BundledPostgres(operations);
   pg.startedHere = true;
-  await assert.rejects(pg.resetConfirmed(), error => error.message === '运行实例与专用目录不匹配，拒绝重置。');
+  await assert.rejects(pg.resetConfirmed(), error => error instanceof Error && !('code' in error));
+  assert.deepEqual(formats, ['raw']);
   assert.equal(pg.startedHere, true);
   assert.equal(await fs.readFile(path.join(operations.directory, 'PG_VERSION'), 'utf8'), '17\\n');
 })().catch(error => { console.error(error); process.exitCode = 1; });

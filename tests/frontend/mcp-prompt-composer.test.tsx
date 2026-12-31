@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PromptComposer } from '../../frontend/components/prompt-composer';
 import { PromptDraftStore } from '../../frontend/lib/prompt-draft';
@@ -24,8 +24,8 @@ function setup(args: McpPrompt['arguments'] = [], preview?: PreviewMcpPrompt) {
   const type = (text: string) => act(() => {editor.commands.insertContent({type: 'text', text});});
   const choose = async (text = '/build') => {
     type(text);
-    const option = await screen.findByRole('option', {name: '/docs/build'});
-    expect(option.textContent).toContain('MCP Prompt');
+    const option = await screen.findByRole('option', {name: '/docs/build', selected: true});
+    expect(option.getAttribute('aria-description')).toBe(option.querySelector('.prompt-candidates__type')!.textContent);
     fireEvent.keyDown(screen.getByRole('textbox', {name: '发送给 Pulsara'}), {key: 'Enter'});
   };
   return {...view, store, editor, type, choose, list, request, submit, props};
@@ -54,17 +54,21 @@ it('shows fields and a preview area immediately and automatically fetches exact 
   const x = setup([{name: 'code', description: 'Source code', required: true}, {name: 'language', description: '', required: false}]);
   await x.choose();
   const panel = await screen.findByRole('dialog', {name: '提示词 build'});
-  expect(panel.textContent).toContain('提示词预览');
-  expect(panel.textContent).toContain('请填写 code');
+  const status = within(panel).getByRole('status');
+  expect(status.textContent).toContain('code');
+  expect(status.textContent).not.toContain('language');
+  const insert = within(panel).getByRole('button', {name: '插入输入框'}) as HTMLButtonElement;
+  expect(insert.disabled).toBe(true);
   expect(x.request).not.toHaveBeenCalled();
-  expect(screen.queryByRole('button', {name: /生成预览|更新预览/})).toBeNull();
   const code = screen.getByLabelText('code（必填）');
   fireEvent.change(code, {target: {value: '  first\nsecond  '}});
-  await screen.findByText(/Build this\s+exactly\./);
+  await within(panel).findByText(/Build this\s+exactly\./);
+  expect(within(panel).queryByRole('status')).toBeNull();
+  expect(insert.disabled).toBe(false);
   expect(x.request).toHaveBeenCalledWith(target, {code: '  first\nsecond  '}, expect.any(AbortSignal));
   fireEvent.keyDown(code, {key: 'Enter'});
   expect(x.submit).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', {name: '插入输入框'}));
+  fireEvent.click(insert);
   expect(x.store.summary('one').text).toBe('Build this\nexactly.');
 });
 it('invalidates the old preview immediately and ignores a late cancelled response', async () => {

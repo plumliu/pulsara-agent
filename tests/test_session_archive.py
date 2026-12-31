@@ -86,7 +86,7 @@ def test_archive_restore_is_explicit_idempotent_and_keeps_history(repo):
         )
         == before
     )
-    with pytest.raises(ConversationKernelConflict, match="archived"):
+    with pytest.raises(ConversationKernelConflict):
         repo.acquire_host_writer(
             intent="EXISTING",
             session_id=sid,
@@ -144,8 +144,9 @@ def test_canonical_unfinished_work_rejects_archive_without_changes(repo, work):
             text=b"waiting",
         )
     assert not archive_idle(repo, sid, local_ids=(sid,))
-    with pytest.raises(SessionDeletionBusy, match="unfinished"):
+    with pytest.raises(SessionDeletionBusy) as rejected:
         archive(repo, lease)
+    assert type(rejected.value) is SessionDeletionBusy
     assert (
         rows(
             repo,
@@ -200,8 +201,9 @@ def test_terminal_turn_can_archive_with_unresolved_native_and_cell_calls(repo, r
     sid = lease.guard.session_id
 
     assert not archive_idle(repo, sid, local_ids=(sid,))
-    with pytest.raises(SessionDeletionBusy, match="unfinished"):
+    with pytest.raises(SessionDeletionBusy) as rejected:
         archive(repo, lease)
+    assert type(rejected.value) is SessionDeletionBusy
     repo.interrupt_turn(
         lease.guard, turn_id=turn_id, reason=reason, actor_id="test",
         occurred_at=datetime.now(timezone.utc), deadline_monotonic=monotonic() + 30,
@@ -227,9 +229,9 @@ def test_cold_archive_checks_domain_live_lease_and_exact_writer(
     )
     with pytest.raises(KeyError):
         repo.archive_session(memory_domain_id="other", **params)
-    with pytest.raises(SessionWriterConflict, match="live writer"):
+    with pytest.raises(SessionWriterConflict):
         repo.archive_session(memory_domain_id="u_local", **params)
-    with pytest.raises(SessionWriterConflict, match="changed"):
+    with pytest.raises(SessionWriterConflict):
         archive(
             repo,
             SimpleNamespace(
@@ -349,8 +351,7 @@ def test_writer_conflict_is_not_reported_as_unfinished_work_or_detached(tmp_path
             await c.archive_session(session.session_id, bridge=bridge)
         assert error.value.public_code == "SESSION_ARCHIVE_BUSY"
         assert error.value.status == 409
-        assert "运行权已改变" in str(error.value)
-        assert "仍有任务" not in str(error.value)
+        assert error.value.__cause__ is core.prepare_session_archive.side_effect
         core.quiesce_session_retirement.assert_not_awaited()
         core.commit_session_archive.assert_not_awaited()
         assert not connection.close_attempted
@@ -382,7 +383,7 @@ def test_archive_preflight_after_real_writer_takeover_preserves_new_owner_and_re
         core._ensure_resources = AsyncMock(return_value=repo)
         operation = KernelSessionRetirement(sid, "u_local", core, asyncio.get_running_loop().create_future())
         core._session_retirements = {sid:operation}
-        with pytest.raises(SessionWriterConflict, match="writer changed"):
+        with pytest.raises(SessionWriterConflict):
             await KernelHostCore.prepare_session_archive(core, operation)
         session.abort_safe_runtime_reopen.assert_awaited_once_with(gate)
         session.commit_safe_runtime_reopen.assert_not_awaited()

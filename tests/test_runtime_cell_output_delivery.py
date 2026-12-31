@@ -110,6 +110,53 @@ def test_record_is_retained_until_original_queue_admission_is_confirmed(
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("source_file", [False, True])
+def test_short_cell_outputs_reach_the_very_next_request_once(
+    tmp_path, monkeypatch, stage2_migrated_postgres_database, source_file,
+):
+    from pulsara_agent.llm.input import PromptContent, text_part_values
+    from pulsara_agent.primitives.permission import PermissionMode
+    from tests.support.round3 import CallbackScriptedKernelModel
+    from tests.test_round4_plan_host import _open_test_session, _text, _tool_call
+    import json
+
+    async def run():
+        monkeypatch.setenv("PULSARA_HOME", str(tmp_path / "home"))
+        outputs = [random_id("block"), random_id("block")]
+        program = f"console.log({json.dumps(outputs[0])}); return {json.dumps(outputs[1])};"
+        calls = []
+
+        async def stream(request):
+            calls.append(request)
+            args = ({"target": {"kind": "PATH", "path": "launch.js"}}
+                    if source_file else {"code": program})
+            events = (_tool_call("exec_cell", random_id("call"), args)
+                      if len(calls) == 1 else _text("done"))
+            for event in events:
+                yield event
+
+        core, host = await _open_test_session(
+            tmp_path=tmp_path, model=CallbackScriptedKernelModel(stream),
+            postgres_dsn=stage2_migrated_postgres_database.runtime_dsn,
+            monkeypatch=monkeypatch,
+        )
+        try:
+            (host.workspace.workspace_root / "launch.js").write_text(program)
+            await host.run_turn(
+                PromptContent.text("run the script"), command_id=random_id("command"),
+                requested_permission_mode=PermissionMode.BYPASS_PERMISSIONS,
+            )
+            assert len(calls) == 2
+            visible = [text for message in calls[1].compiled_input.messages
+                       for text in text_part_values(message.content) if text in outputs]
+            assert visible == outputs
+        finally:
+            await core.shutdown()
+
+    asyncio.run(run())
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("source_file", [False, True])
 def test_real_host_cell_records_reach_queue_and_canonical_without_wait(
     tmp_path,
     monkeypatch,
@@ -140,9 +187,9 @@ def test_real_host_cell_records_reach_queue_and_canonical_without_wait(
                 _tool_call(
                     "exec_cell",
                     random_id("call"),
-                    {"target": {"kind": "PATH", "path": "program.js"}}
+                    {"target": {"kind": "PATH", "path": "program.js"}, "yield_time_ms": 0}
                     if source_file
-                    else {"code": code},
+                    else {"code": code, "yield_time_ms": 0},
                 )
                 if calls == 1
                 else _text("root done")
@@ -259,6 +306,7 @@ def test_active_root_consumes_two_cell_inputs_at_one_safe_point(
                     "exec_cell",
                     random_id("call"),
                     {
+                        "yield_time_ms": 0,
                         "code": "await tools.exec_process({command:\"while [ ! -f release-active ]; do sleep 0.01; done\",yield_time_ms:1000}); console.log('first'); console.log('second');"
                     },
                 )
@@ -345,16 +393,17 @@ def test_proven_permanent_output_failure_rejects_instead_of_acknowledging(
                 acknowledge_output=AsyncMock(), reject_output_delivery=AsyncMock()
             ),
         )
+        conflict = ConversationKernelConflict("source/content conflict")
         assert await KernelHostSession._settle_cell_output_failure(
             host,
             lease,
             candidate,
-            ConversationKernelConflict("source/content conflict"),
+            conflict,
         )
         host._code_mode.acknowledge_output.assert_not_awaited()
         args = host._code_mode.reject_output_delivery.await_args.args
         assert args[0] is lease and args[1].code == "output_delivery_rejected"
-        assert "source/content conflict" in str(args[1])
+        assert str(conflict) in str(args[1])
 
     asyncio.run(run())
 
@@ -365,6 +414,7 @@ def test_unknown_output_failure_cannot_be_mistaken_for_rejection_or_ack():
             async def run(self, method, **kwargs):
                 return await method(**kwargs)
 
+        failed_confirmation = ConnectionError("cannot confirm COMMIT")
         lease = object()
         host = SimpleNamespace(
             _io=IO(),
@@ -373,7 +423,7 @@ def test_unknown_output_failure_cannot_be_mistaken_for_rejection_or_ack():
             repository=SimpleNamespace(
                 confirm_cell_output_ingress=AsyncMock(
                     side_effect=[
-                        ConnectionError("cannot confirm COMMIT"),
+                        failed_confirmation,
                         SimpleNamespace(
                             kind=PromptIngressConfirmationKind.FULL_COMPATIBLE
                         ),
@@ -384,10 +434,11 @@ def test_unknown_output_failure_cannot_be_mistaken_for_rejection_or_ack():
                 acknowledge_output=AsyncMock(), reject_output_delivery=AsyncMock()
             ),
         )
-        with pytest.raises(ConnectionError, match="confirm COMMIT"):
+        with pytest.raises(ConnectionError) as caught:
             await KernelHostSession._settle_cell_output_failure(
                 host, lease, object(), ValueError("write interrupted")
             )
+        assert caught.value is failed_confirmation
         host._code_mode.acknowledge_output.assert_not_awaited()
         host._code_mode.reject_output_delivery.assert_not_awaited()
         assert await KernelHostSession._settle_cell_output_failure(

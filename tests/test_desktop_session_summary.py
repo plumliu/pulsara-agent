@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from pulsara_agent.conversation_kernel.host import KernelSessionSummary
@@ -24,8 +25,13 @@ def test_session_summary_keeps_live_state_out_of_display_copy() -> None:
     resumable = LocalSessionController._summary_payload(summary, live=False)
     loaded = LocalSessionController._summary_payload(summary, live=True)
 
-    assert resumable["subtitle"] == "13 条记录"
-    assert loaded["subtitle"] == "13 条记录"
+    assert resumable["latest_entry_sequence"] == loaded["latest_entry_sequence"] == 13
+    assert resumable["subtitle"] == loaded["subtitle"]
+    advanced = LocalSessionController._summary_payload(
+        replace(summary, latest_entry_sequence=14), live=True
+    )
+    assert advanced["latest_entry_sequence"] == 14
+    assert advanced["subtitle"] != loaded["subtitle"]
     assert resumable["live"] is False
     assert loaded["live"] is True
     assert resumable["latest_root_turn"] is None

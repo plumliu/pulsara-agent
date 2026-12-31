@@ -446,21 +446,22 @@ def test_normal_close_timeout_can_be_force_joined_after_reader_settles(tmp_path,
         state = launch(registry, tmp_path)
         worker = registry._retirement_thread
         now = set_clock(monkeypatch, registry, monotonic())
-        read = registry._owned(state.process_id, OWNER)
-        read.__enter__()
         original = registry._remove_released_state
+        blocked = []
 
         def expired(candidate, *, deadline):
+            blocked.append((candidate.process_id, candidate.output.inflight_read_count))
             now[0] = deadline + 1
             return original(candidate, deadline=deadline)
 
-        with monkeypatch.context() as patch:
+        with registry._owned(state.process_id, OWNER), monkeypatch.context() as patch:
             patch.setattr(registry, "_remove_released_state", expired)
-            with pytest.raises(TimeoutError, match="output readers"):
+            with pytest.raises(TimeoutError):
                 registry.release_owner(OWNER, timeout_seconds=5)
-        assert worker.is_alive()
-        assert state.process_id in registry._states
-        read.__exit__(None, None, None)
+            assert blocked == [(state.process_id, 1)]
+            assert worker.is_alive()
+            assert state.process_id in registry._states
+        assert state.output.inflight_read_count == 0
         registry.release_owner_and_join(OWNER)
         assert not worker.is_alive()
         assert not registry._states

@@ -200,15 +200,18 @@ def test_reset_close_failure_preserves_database(tmp_path, monkeypatch):
         try:
             with psycopg.connect(database.admin_dsn) as conn:
                 conn.execute("CREATE TABLE pulsara_v3.reset_marker(value text)")
+            failure = RuntimeError("close failed")
             monkeypatch.setattr(
                 app.sessions,
                 "aclose",
-                AsyncMock(side_effect=RuntimeError("close failed")),
+                AsyncMock(side_effect=failure),
             )
-            with pytest.raises(RuntimeError, match="close failed"):
+            with pytest.raises(RuntimeError) as caught:
                 await app.reset_postgres(
                     LocalPostgresConfig(database.runtime_dsn, database.admin_dsn)
                 )
+            assert caught.value is failure
+            app.sessions.aclose.assert_awaited_once()
             with psycopg.connect(database.admin_dsn) as conn:
                 assert (
                     conn.execute(

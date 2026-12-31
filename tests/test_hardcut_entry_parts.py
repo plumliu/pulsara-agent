@@ -6,6 +6,7 @@ from io import BytesIO
 from time import monotonic
 
 from PIL import Image
+from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 import pytest
 
@@ -96,7 +97,7 @@ def test_ordered_assistant_parts_keep_call_association_and_exact_confirmation(re
         lease.guard, **arguments, deadline_monotonic=monotonic() + 30,
     ) == winner
     changed_codec = (*blocks[:2], replace(blocks[2], data=replace(blocks[2].data, codec="opaque")), blocks[3])
-    with pytest.raises(ConversationKernelConflict, match="content differs"):
+    with pytest.raises(ConversationKernelConflict):
         repository.confirm_assistant_message_winner(
             lease.guard, **{**arguments, "blocks": changed_codec}, deadline_monotonic=monotonic()+30,
         )
@@ -148,7 +149,7 @@ def test_failed_part_publication_rolls_back_entire_assistant_entry(repository):
     lease, intent, _, cut = open_turn(repository)
     block_id = random_id("block")
     entry_id = random_id("entry")
-    with pytest.raises(ConversationKernelConflict, match="IDENTITY_CONFLICT") as failure:
+    with pytest.raises(ConversationKernelConflict) as failure:
         repository.commit_assistant_message(
             lease.guard, cut=cut, entry_id=entry_id,
             blocks=(AssistantTextBlock(block_id, InlineContent.from_bytes(b"first")),
@@ -156,7 +157,8 @@ def test_failed_part_publication_rolls_back_entire_assistant_entry(repository):
             occurred_at=datetime.now(timezone.utc), actor_id="model:test",
             deadline_monotonic=monotonic() + 30,
         )
-    assert failure.value.__cause__.diag.constraint_name == "content_parts_pkey"
+    assert isinstance(failure.value.__cause__, UniqueViolation)
+    assert failure.value.__cause__.diag.table_name == "content_parts"
     with read(repository) as connection:
         assert connection.execute("SELECT 1 FROM pulsara_v3.transcript_entries WHERE id=%s", (entry_id,)).fetchone() is None
         assert read_content_parts(connection, entry_id=entry_id) == ()

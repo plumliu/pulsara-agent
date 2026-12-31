@@ -335,12 +335,13 @@ def test_http413_recovery_retires_original_resources_and_keeps_first_call_ceilin
     "scope", [ModelInputScopeKind.ROOT, ModelInputScopeKind.SUBAGENT]
 )
 def test_retry_http413_does_not_reopen_recovery(scope):
-    fixture = RunnerFixture([failure(), failure()], scope=scope)
-    with pytest.raises(
-        KernelProviderModelExecutionFailed, match="provider model execution failed"
-    ) as caught:
+    retry_failure = failure()
+    fixture = RunnerFixture([failure(), retry_failure], scope=scope)
+    with pytest.raises(KernelProviderModelExecutionFailed) as caught:
         asyncio.run(fixture.run())
-    assert "压缩后重试仍失败" in caught.value.public_detail
+    assert caught.value.__cause__ is retry_failure
+    assert caught.value.error is retry_failure.error
+    assert retry_failure.public_detail in caught.value.public_detail
     assert fixture.runner.compaction.execute_active.await_count == 1
     assert len(fixture.installed) == 2 and not fixture.accepted
     fixture.runner._turn_admission.interrupt_turn.assert_awaited_once()
@@ -367,7 +368,9 @@ def test_unqualified_failure_never_starts_compaction(error, state, allowed):
 
 @pytest.mark.parametrize("final_bytes", [1000, 1200])
 def test_steer_enlargement_after_adoption_is_rejected_before_install(final_bytes):
-    fixture = RunnerFixture([failure()])
+    original = failure()
+    fixture = RunnerFixture([original])
+    successor = fixture.successors[0]
 
     def larger(dispatch):
         dispatch.quote = replace(dispatch.quote, final_wire_utf8_bytes=final_bytes)
@@ -376,7 +379,11 @@ def test_steer_enlargement_after_adoption_is_rejected_before_install(final_bytes
     fixture.finalize = larger
     with pytest.raises(KernelProviderModelExecutionFailed) as caught:
         asyncio.run(fixture.run())
-    assert "最终请求没有减少" in caught.value.public_detail
+    assert caught.value.error is original.error
+    assert original.public_detail in caught.value.public_detail
+    assert successor.quote.final_wire_utf8_bytes == final_bytes
+    assert successor.finished
+    successor.surface.close.assert_called_once()
     assert len(fixture.installed) == 1
     assert fixture.runner.compaction.execute_active.await_count == 1
 
@@ -387,16 +394,19 @@ def test_retry_other_error_keeps_its_original_classification():
     with pytest.raises(ProviderModelExecutionFailed) as caught:
         asyncio.run(fixture.run())
     assert caught.value is other
-    assert caught.value.public_detail == "HTTP 429: concrete body"
+    assert caught.value.error.retry_summary.final_status_code == 429
     assert fixture.runner.compaction.execute_active.await_count == 1
 
 
 def test_summary_http413_is_a_failed_recovery_without_another_summary():
-    fixture = RunnerFixture([failure()])
-    fixture.runner.compaction.execute_active.side_effect = failure()
+    original, summary_failure = failure(), failure()
+    fixture = RunnerFixture([original])
+    fixture.runner.compaction.execute_active.side_effect = summary_failure
     with pytest.raises(KernelProviderModelExecutionFailed) as caught:
         asyncio.run(fixture.run())
-    assert "压缩恢复未完成" in caught.value.public_detail
+    assert caught.value.error is original.error
+    assert caught.value.__cause__ is summary_failure
+    assert original.public_detail in caught.value.public_detail
     assert fixture.runner.compaction.execute_active.await_count == 1
     assert len(fixture.installed) == 1
 
@@ -465,10 +475,12 @@ def test_http413_physical_state_includes_borrow_release(monkeypatch, borrow_fail
             monkeypatch, transport
         )
 
+        release_failure = RuntimeError("borrow release failed")
+
         def close():
             assert execution.state != "PHYSICALLY_CLOSED"
             if borrow_fails:
-                raise RuntimeError("borrow release failed")
+                raise release_failure
 
         borrowed.close.side_effect = close
         with pytest.raises(ProviderModelExecutionFailed) as caught:
@@ -477,7 +489,7 @@ def test_http413_physical_state_includes_borrow_release(monkeypatch, borrow_fail
         assert (execution.state == "PHYSICALLY_CLOSED") is not borrow_fails
         borrowed.close.assert_called_once()
         if borrow_fails:
-            assert "borrow release failed" in str(caught.value.__cause__)
+            assert caught.value.__cause__ is release_failure
 
     asyncio.run(run())
 
@@ -608,7 +620,7 @@ def test_real_http413_large_steer_after_full_is_kept_but_never_dispatched(
                         command_id=random_id("command"),
                         requested_permission_mode=PermissionMode.BYPASS_PERMISSIONS,
                     )
-                assert "最终请求没有减少" in caught.value.public_detail
+                assert caught.value.error.retry_summary.final_status_code == 413
                 assert len(observed) == 1
                 assert observed[0][1] is not None
                 failed = [request for request in gate.requests if request.status == 413]

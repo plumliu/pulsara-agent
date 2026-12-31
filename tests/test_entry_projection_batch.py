@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from time import monotonic
 
 import pytest
+from psycopg import postgres
 
 from pulsara_agent.terminal_protocol.canonical_v3 import CanonicalProtocolReader
 from pulsara_agent.conversation_kernel.repository import build_prepared_tool_result_acceptance
@@ -20,11 +21,22 @@ pytestmark = pytest.mark.postgres
 class RecordingConnection:
     def __init__(self, connection):
         self.connection = connection
-        self.queries = []
+        self.results = []
 
     def execute(self, statement, *args, **kwargs):
-        self.queries.append(" ".join(str(statement).split()))
-        return self.connection.execute(statement, *args, **kwargs)
+        cursor = self.connection.execute(statement, *args, **kwargs)
+        self.results.append((cursor.rowcount, cursor.description))
+        return cursor
+
+    def check_relation_batch(self, rows):
+        # Inspect data crossing libpq, not the spelling of the SELECT.
+        ((count, columns),) = (
+            (count, columns) for count, columns in self.results
+            if any(column.name == "relation_entry_id" for column in columns)
+        )
+        assert count == len(rows)
+        assert all(column.type_code != postgres.types["bytea"].oid for column in columns)
+        assert "model_call_binding" not in {column.name for column in columns}
 
 
 def _tool_outcome(repo, lease):
@@ -62,18 +74,17 @@ def test_bounded_entry_relations_keep_identical_wire_with_fewer_database_queries
         ).fetchall()
         measured = RecordingConnection(connection)
         individual = tuple(reader._entry(measured, row) for row in rows)
-        before = len(measured.queries)
-        measured.queries.clear()
+        before = len(measured.results)
+        measured.results.clear()
         batched = reader._entries(measured, rows)
-        after = len(measured.queries)
+        after = len(measured.results)
         assert [entry.SerializeToString(deterministic=True) for entry in batched] == [
             entry.SerializeToString(deterministic=True) for entry in individual
         ]
         # Every entry loses a redundant small-relation read, while ROOT fork
         # model/TEXT reads deliberately remain candidate-local.
         assert before - after >= len(rows)
-        assert all("FETCH" not in query for query in measured.queries)
-        assert all("payload_bytes" not in query for query in measured.queries if "relation_entry_id" in query)
+        measured.check_relation_batch(rows)
 
 
 def test_entry_relation_batch_rejects_mixed_session_inputs_before_reading(repo):
@@ -87,9 +98,9 @@ def test_entry_relation_batch_rejects_mixed_session_inputs_before_reading(repo):
             ([first.guard.session_id, other.guard.session_id],),
         ).fetchall()
         measured = RecordingConnection(connection)
-        with pytest.raises(ValueError, match="crosses canonical sessions"):
+        with pytest.raises(ValueError):
             reader._entry_relations(measured, rows)
-        assert not measured.queries
+        assert not measured.results
 
 
 def test_entry_relation_batch_preserves_missing_tool_result_error(repo):
@@ -102,10 +113,11 @@ def test_entry_relation_batch_preserves_missing_tool_result_error(repo):
             (lease.guard.session_id, entry_id),
         ).fetchone()
         relations = reader._entry_relations(connection, (row,))
+        assert reader._entry(connection, row, relations=relations) == reader._entry(connection, row)
         # Exercise the same relational-edge guard with an absent result owner;
         # no foreign or synthetic result can be installed by metadata batching.
         relations[entry_id]["tool_result_id"] = None
-        with pytest.raises(ValueError, match="missing its relational row"):
+        with pytest.raises(ValueError):
             reader._entry(connection, row, relations=relations)
 
 
@@ -127,8 +139,7 @@ def test_user_and_tool_result_projection_uses_one_small_relation_query(repo):
         assert [value.SerializeToString(deterministic=True) for value in batched] == [
             value.SerializeToString(deterministic=True) for value in individual
         ]
-        assert sum("AS relation_entry_id" in query and "FROM pulsara_v3.transcript_entries" in query for query in measured.queries) == 1
-        assert "payload_bytes" not in measured.queries[0]
+        measured.check_relation_batch(rows)
 
 
 def test_fork_owner_is_called_only_when_its_root_candidate_is_projected(repo, monkeypatch):
@@ -154,8 +165,7 @@ def test_fork_owner_is_called_only_when_its_root_candidate_is_projected(repo, mo
         measured = RecordingConnection(connection)
         relations = reader._entry_relations(measured, rows)
         assert not touched
-        assert sum("AS relation_entry_id" in query and "FROM pulsara_v3.transcript_entries" in query for query in measured.queries) == 1
-        assert "model_call_binding" not in measured.queries[0]
+        measured.check_relation_batch(rows)
         latest = reader._entry(connection, rows[-1], relations=relations)
         assert latest.fork_eligible
         assert touched == [rows[-1]["id"]]

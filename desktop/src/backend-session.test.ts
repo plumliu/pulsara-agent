@@ -17,7 +17,13 @@ function fixture(fetch?: Session['fetch']) {
     fetch:fetch ?? (async () => new Response(null,{status:200})),
     async closeAllConnections() { calls.push('connections'); },async clearStorageData() { calls.push('storage'); },
   });
-  const owner = createBackendSession({origin:'https://127.0.0.1:12345',certificatePem:rootCertificates[0]}, {fromPartition(partition) { sessions.push(partition); return native as unknown as Session; }});
+  const owner = createBackendSession({origin:'https://127.0.0.1:12345',certificatePem:rootCertificates[0]}, {
+    fromPartition(partition, options) {
+      assert.equal(options?.cache, false);
+      sessions.push(partition);
+      return native as unknown as Session;
+    },
+  });
   const allowed = (url:string,frame?:string) => { let result!: boolean; before({url,...(frame?{frame:{url:frame}}:{})},value=>{result=!value.cancel;}); return result; };
   const verified = (hostname:string,certificate=rootCertificates[0]) => { let code!: number; verify({hostname,certificate:{data:certificate}},value=>{code=value;});return code===0; };
   return {owner,native,calls,sessions,allowed,verified};
@@ -25,7 +31,10 @@ function fixture(fetch?: Session['fetch']) {
 
 test('one immutable full certificate and exact origin restrict every backend network request', () => {
   const value = fixture();
-  assert.ok(value.sessions[0].startsWith('pulsara-workbench-'));
+  assert.equal(value.sessions.length, 1);
+  assert.notEqual(value.sessions[0], '');
+  assert.equal(value.sessions[0].startsWith('persist:'), false);
+  assert.notEqual(value.sessions[0], fixture().sessions[0]);
   assert.equal(value.verified('127.0.0.1'),true);
   assert.equal(value.verified('localhost'),false);
   assert.equal(value.verified('127.0.0.1',rootCertificates[1]),false);
@@ -87,8 +96,9 @@ test('readiness preserves authentication, TLS and other transport failures witho
     assert.equal(calls,1);await value.owner.retire(async()=>{});
   }
   let calls=0;
-  const value=fixture(async()=>{calls++;return new Response(null,{status:401});});
-  await assert.rejects(value.owner.waitUntilReachable(),/HTTP 401/);
+  const response=new Response(null,{status:401});
+  const value=fixture(async()=>{calls++;return response;});
+  await assert.rejects(value.owner.waitUntilReachable(),error=>error instanceof Error && error.message.includes(String(response.status)));
   assert.equal(calls,1);await value.owner.retire(async()=>{});
 });
 

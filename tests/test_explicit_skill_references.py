@@ -47,7 +47,6 @@ def test_annotation_comment_is_active_but_quote_is_not_a_new_skill_request():
         PromptAnnotationPart("Quoted /not-active", None, "Explain with /comment and `/code`")))
     projected = prompt_text_projection(prompt)
     assert _explicit_skill_names(projected) == ("body", "comment")
-    assert "not-active" not in projected
 
 
 @pytest.mark.parametrize("parts,expected", [

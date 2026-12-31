@@ -19,6 +19,9 @@ from pulsara_agent.conversation_kernel.tool_policy import (
 from pulsara_agent.conversation_kernel.tool_runtime import DirectKernelToolPort
 from pulsara_agent.identity import derive_id
 from pulsara_agent.model_input.contracts import ModelInputScopeKind
+from pulsara_agent.ports.tool_execution import ToolInvocationOwnerKind
+from pulsara_agent.media import execution
+from pulsara_agent.media.source import MediaError, MediaSource, probe_media
 from pulsara_agent.tools.builtins.media import (
     MEDIA_TOOL_NAMES,
     validate_media_arguments,
@@ -77,14 +80,16 @@ async def invoke(port, name, arguments, *, image=False):
 
 
 def test_closed_media_fields_and_root_only_catalog():
-    for name, count in [
-        ("read_video_frames", 5),
-        ("read_transcript", 3),
-        ("annotate_media", 4),
-    ]:
+    for name, fields in (
+        ("read_video_frames", {"target", "from", "to", "action", "crop"}),
+        ("read_transcript", {"target", "from", "to"}),
+        ("annotate_media", {"target", "from", "to", "text"}),
+    ):
         entry = builtin_tool_catalog_entry(name)
-        assert len(entry.descriptor.input_schema["properties"]) == count
-        assert len(entry.availability_requirement.allowed_invocation_owners) == 1
+        assert set(entry.descriptor.input_schema["properties"]) == fields
+        assert entry.availability_requirement.allowed_invocation_owners == (
+            ToolInvocationOwnerKind.HOST_MAIN_RUN,
+        )
     for value in [True, "1", float("nan"), float("inf"), -1]:
         with pytest.raises(ValueError):
             validate_media_arguments(
@@ -98,8 +103,9 @@ def test_closed_media_fields_and_root_only_catalog():
         )
     detail = {"target": {"kind": "PATH", "path": "x"}, "action": "detail"}
     for bounds in ({}, {"from": 0}, {"to": 1}, {"from": 12.32, "to": 14.320001}):
-        with pytest.raises(ValueError, match="2 seconds"):
+        with pytest.raises(MediaError) as error:
             validate_media_arguments("read_video_frames", dict(detail, **bounds))
+        assert error.value.code == "INVALID_RANGE"
     validate_media_arguments(
         "read_video_frames", dict(detail, **{"from": 12.32, "to": 14.32})
     )
@@ -152,7 +158,15 @@ def test_media_hidden_subagent_code_mode_and_forged_entry_denied(tmp_path):
     asyncio.run(run())
 
 
-def test_real_frames_and_annotation_use_production_dispatch(tmp_path):
+def test_real_frames_and_annotation_use_production_dispatch(tmp_path, monkeypatch):
+    opened = []
+    original = execution._open_media_source
+
+    def open_media(tool, arguments, **kwargs):
+        opened.append(arguments["target"]["path"])
+        return original(tool, arguments, **kwargs)
+
+    monkeypatch.setattr(execution, "_open_media_source", open_media)
     path = video(
         tmp_path / "states.mkv", ["red"] * 4 + ["blue"] * 4 + ["red"] * 12, rate=10
     )
@@ -176,9 +190,12 @@ def test_real_frames_and_annotation_use_production_dispatch(tmp_path):
                     image=True,
                 )
                 assert rejected.state == "APPLICATION_ERROR"
-                error = rejected.content.content[0].value
-                assert "2 seconds" in error
-                assert "overview" in error and "motion" in error
+                assert not rejected.pending_images and not opened
+                for action in ("overview", "motion"):
+                    validate_media_arguments(
+                        "read_video_frames",
+                        {"target": {"kind": "PATH", "path": str(path)}, "action": action, **bounds},
+                    )
             frames = await invoke(
                 port,
                 "read_video_frames",
@@ -191,6 +208,7 @@ def test_real_frames_and_annotation_use_production_dispatch(tmp_path):
                 image=True,
             )
             assert frames.state == "SUCCESS", frames.content
+            assert opened == [str(path)]
             assert [part.type for part in frames.content.content] == [
                 "text",
                 "object",
@@ -225,11 +243,11 @@ def test_real_frames_and_annotation_use_production_dispatch(tmp_path):
                 "canonical_path": str(path.resolve()),
                 "file_mtime_ns": str(path.stat().st_mtime_ns),
             }
-            assert annotation.public_value() == {
-                "target": {"kind": "PATH", "path": path.name},
-                "meta": {"status": "SUCCESS"},
-                "content": [{"type": "text", "value": "已添加时间标注。"}],
-            }
+            public = annotation.public_value()
+            assert public["target"] == {"kind": "PATH", "path": path.name}
+            assert public["meta"] == {"status": "SUCCESS"}
+            assert [part["type"] for part in public["content"]] == ["text"]
+            assert not annotation.pending_images
         finally:
             await port.aclose()
             await validator.aclose()
@@ -240,6 +258,9 @@ def test_real_frames_and_annotation_use_production_dispatch(tmp_path):
 def test_audio_annotation_and_no_video_modality_boundary(tmp_path):
     path = tmp_path / "sound.wav"
     wav(path)
+    with MediaSource.open(path) as source:
+        info = probe_media(source)
+    assert info.video_stream_index is None and info.audio_stream_index is not None
 
     async def run():
         port = port_at(tmp_path)
@@ -261,14 +282,17 @@ def test_audio_annotation_and_no_video_modality_boundary(tmp_path):
                 {"target": {"kind": "PATH", "path": str(path)}},
                 image=True,
             )
-            assert "no usable video track" in result.content.content[0].value
+            assert result.state == "APPLICATION_ERROR"
+            assert not result.pending_images
+            assert result.content.public_fields["target"] == {"kind": "PATH", "path": path.name}
+            assert [part.type for part in result.content.content] == ["text"]
         finally:
             await port.aclose()
 
     asyncio.run(run())
 
 
-def test_forged_root_indirect_provenance_is_denied_before_source_read(tmp_path):
+def test_forged_root_indirect_provenance_is_denied_before_source_read(tmp_path, monkeypatch):
     from pulsara_agent.conversation_kernel.tool_invocations import (
         ToolInvocationSource,
         ToolInvocationSourceKind,
@@ -316,7 +340,11 @@ def test_forged_root_indirect_provenance_is_denied_before_source_read(tmp_path):
                 prepared.authorization.kind
                 is KernelToolAuthorizationKind.TOOL_UNAVAILABLE
             )
-            with pytest.raises(RuntimeError, match="direct native ROOT authority"):
+            async def forbidden(*args, **kwargs):
+                pytest.fail("Indirect annotation reached media execution")
+
+            monkeypatch.setattr(execution, "execute_media", forbidden)
+            with pytest.raises(RuntimeError):
                 await port.invoke(
                     tool_name="annotate_media",
                     arguments={
@@ -383,12 +411,21 @@ def test_text_only_video_still_completes_physical_read(tmp_path):
     asyncio.run(run())
 
 
-def test_media_settings_freeze_once_off_main_loop_only_for_transcript(tmp_path):
+def test_media_settings_freeze_once_off_main_loop_only_for_transcript(tmp_path, monkeypatch):
     import threading
     from time import monotonic
     from pulsara_agent.media.runtime import MediaAsrRuntime
 
     path = video(tmp_path / "silent-video.mkv", ["red"] * 10)
+    failures = []
+    original = execution.TranscriptService.read
+
+    async def observe(self, *args, **kwargs):
+        page = await original(self, *args, **kwargs)
+        failures.extend(error["error"] for error in page.errors)
+        return page
+
+    monkeypatch.setattr(execution.TranscriptService, "read", observe)
     main_thread = threading.get_ident()
     reads = []
 
@@ -434,11 +471,9 @@ def test_media_settings_freeze_once_off_main_loop_only_for_transcript(tmp_path):
             text = await invoke(
                 port, "read_transcript", {"target": {"kind": "PATH", "path": str(path)}}
             )
-            assert "没有音轨" in text.content.content[
-                -2
-            ].value or "没有音轨" in "".join(
-                part.value for part in text.content.content if part.type == "text"
-            )
+            assert text.state == "APPLICATION_ERROR"
+            assert failures == ["NO_AUDIO_TRACK"]
+            assert not any(part.type == "object" for part in text.content.content)
             assert reads == []
             wav(tmp_path / "sound.wav")
             from tests.test_media_transcript import Cache
@@ -450,9 +485,8 @@ def test_media_settings_freeze_once_off_main_loop_only_for_transcript(tmp_path):
                 {"target": {"kind": "PATH", "path": "sound.wav"}},
             )
             assert missing.state == "APPLICATION_ERROR"
-            assert "Configure an ASR service" in "".join(
-                part.value for part in missing.content.content if part.type == "text"
-            )
+            assert failures == ["NO_AUDIO_TRACK", "ASR_NOT_CONFIGURED"]
+            assert not any(part.type == "object" for part in missing.content.content)
             assert reads == [True]
         finally:
             await port.aclose()

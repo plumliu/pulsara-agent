@@ -1,0 +1,199 @@
+# Shared computer types
+
+Each [topic](../index.md#desktop-applications) supplies part of the same API. Copy full IDs from current results. The type prefixes alone do not validate IDs.
+
+```ts
+declare const computer: Readonly<PulsaraComputer.API>
+interface Uint8ArrayConstructor {
+  fromBase64(input: string): Uint8Array
+}
+declare namespace PulsaraComputer {
+  type Scalar = string | number | boolean
+  type Json = Scalar | null | Json[] | { [key: string]: Json }
+  type AppId = `desktop-app:${string}`
+  type InstanceId = `desktop-instance:${string}`
+  type WindowId = `desktop-window:${string}`
+  type ObservationId = `observation:${string}`
+  type ImageRef = {kind: "IMAGE_REF", image_ref: `image:${string}`}
+  type TextPart = {type: "text", value: string}
+  type ImagePart = {type: "image", value: ImageRef}
+  type Rect = {x: number, y: number, width: number, height: number}
+  type Pair = [number, number]
+  type Platform = "macos" | "windows" | "linux"
+  type Scope = "app" | "window"
+  type Route = "direct" | "system"
+  type Button = "left" | "right" | "middle"
+  type Modifier = "primary" | "cmd" | "ctrl" | "alt" | "shift" | "win" | "fn"
+  type Grant = "granted" | "required" | "unknown" | "unavailable"
+  type Dispatch = "none" | "sent" | "partial" | "unknown"
+  type AppTarget = {kind: "DESKTOP_APP", instanceId: InstanceId}
+  type WindowTarget = {kind: "DESKTOP_WINDOW", instanceId: InstanceId, windowId: WindowId}
+  type Target = AppTarget | WindowTarget
+  interface App {
+    appId: AppId
+    name: string
+    platformId: string | null
+    path: string | null
+    instances: {instanceId: InstanceId, pid: number | null}[]
+  }
+  interface WindowInfo extends WindowTarget {
+    title: string
+    bounds: Rect | null
+    unit: "point" | "physicalPixel" | "logicalPixel" | null
+    visible: boolean | null
+    minimized: boolean | null
+    onCurrentDesktop: boolean | null
+    foreground: boolean | null
+    modal: boolean | null
+    parentId: WindowId | null
+  }
+  type AppSelector = string | {appId: AppId} | {instanceId: InstanceId}
+    | {platformId: string} | {path: string}
+  type WindowFilter = {title?: string, modal?: boolean}
+  type Selector = string | Target | {windowId: WindowId}
+    | {app: AppSelector, scope: "app"}
+    | {app: AppSelector, scope?: "window", window?: WindowFilter}
+  type Key = {key: string, button?: never}
+  type Mouse = {button: Button, key?: never}
+  type Held = {target: Target, route: Route, uncertain: boolean} &
+    (Key | Mouse)
+  type Interference = "user" | "otherSession" | "focus" | "geometry" | "unknown"
+  type ObjectPart<T extends object> = {type: "object", value: T}
+  type Part = TextPart | ImagePart | ObjectPart<object>
+  type Meta = {held?: Held[], interference?: Interference[]}
+  type Result<M extends object, C extends Part[], T extends Target | undefined = undefined> =
+    {meta: Meta & {status: "SUCCESS"} & M, content: C} &
+    ([T] extends [undefined] ? {target?: never}
+      : undefined extends T ? {target?: Exclude<T, undefined>} : {target: T})
+  type Complete = {complete: boolean}
+  type Listing<T extends object> = Result<Complete, (ObjectPart<T> | TextPart)[]>
+  interface Effect {
+    dispatch: Dispatch
+    via: "accessibility" | "direct" | "system" | "application" | "clipboard" | "control"
+    foregroundChanged: boolean | null
+    pointerMoved: boolean | null
+    systemMotionRequested?: boolean
+    path?: string
+    deliveredTo?: Scope
+    clipboard?: "unchanged" | "restored" | "replaced" | "changedExternally" | "unknown"
+    consumed?: boolean | null
+    released?: Held[]
+  }
+  type Action = Result<{effect: Effect}, TextPart[], Target | undefined>
+  type LaunchResult = Result<{effect: Effect, appId: AppId, instances: InstanceId[],
+    outcome: "started" | "reused" | "pending" | "unknown"}, TextPart[], AppTarget | undefined>
+  type ShowResult = Result<{effect: Effect, restored: boolean | null},
+    (TextPart | ObjectPart<WindowInfo>)[], Target>
+  type Method = keyof API
+  type GrantName = "accessibility" | "capture"
+  type RoutePair = {scope: Scope, route: "direct"} | {scope: "window", route: "system"}
+  type Plain = {route?: never, branch?: never}
+  type FeatureCase =
+    | ({method: "down", branch: "key"} & RoutePair)
+    | {method: "down", branch: "button", scope: "window", route: Route}
+    | {method: "up", branch: "key" | "button", scope: "held", route?: never}
+    | ({method: "typeText" | "paste" | "pressKey", branch?: never} & RoutePair)
+    | {method: "move", branch: "absolute" | "relative", scope: "window", route: Route}
+    | {method: "click" | "scroll" | "drag", scope: "window", route: Route, branch?: never}
+    | {method: "select" | "observe", scope: Scope, branch: "tree", route?: never}
+    | {method: "select" | "observe", scope: "window", branch: "screenshot", route?: never}
+    | {method: "select", scope: Scope, branch: "bind", route?: never}
+    | {method: "waitFor", scope: Scope, branch: "element" | "changed", route?: never}
+    | {method: "waitFor", scope: "desktop", branch: "window" | "foreground", route?: never}
+    | ({method: "pixels" | "elementAt", scope: "window"} & Plain)
+    | ({method: "show" | "activate" | "find" | "actions" | "perform" | "invoke"
+        | "setValue" | "selectText", scope: Scope} & Plain)
+    | ({method: "status" | "apps" | "windows" | "launch" | "actionSchema"
+        | "releaseAll" | "handoff", scope: "desktop"} & Plain)
+  type Feature = FeatureCase & {
+    supported: boolean | null
+    grants: GrantName[]
+    available: boolean | null
+    reason?: string
+  }
+  type Status = Result<{
+    platform: Platform | null, connected: boolean, locked: boolean | null
+    control: "agent" | "user" | "unknown"
+    selectionConfirmed: boolean, observationId?: ObservationId
+    held: Held[], grants: Record<GrantName, Grant>
+    keys?: string[], modifiers?: Modifier[]
+  }, (TextPart | ObjectPart<Feature>)[], Target | undefined>
+  type Role = "application" | "window" | "dialog" | "button" | "link" | "text"
+    | "textField" | "textArea" | "checkBox" | "radioButton" | "switch" | "comboBox"
+    | "list" | "listItem" | "table" | "row" | "cell" | "tree" | "treeItem"
+    | "menuBar" | "menu" | "menuItem" | "tab" | "tabGroup" | "slider"
+    | "scrollArea" | "toolBar" | "group" | "image" | "other"
+  type Flag = "focused" | "enabled" | "visible" | "selected" | "checked"
+    | "expanded" | "editable" | "secure" | "busy"
+  type Flags = Partial<Record<Flag, boolean | null>>
+  type Ref = {observationId: ObservationId, index: number}
+  type Node = {
+    index: number, parent: number | null, windowId: WindowId | null,
+    role: Role, name: string | null, value?: Scalar | null, state: Flags, bounds: Rect | null,
+    nativeRole?: string, identifier?: string, nativeBounds?: Rect, nativeUnit?: WindowInfo["unit"], actions?: string[],
+    description?: string, subrole?: string, placeholder?: string, help?: string, url?: string
+    selectionWritable?: boolean | null, selectedText?: string
+    selection?: {location: number, length: number} | null
+  }
+  type Nonempty<T> = {[K in keyof T]-?: T & Required<Pick<T, K>>}[keyof T]
+  type Match = Nonempty<{role?: Role, name?: string, contains?: string, value?: Scalar,
+    identifier?: string, nativeRole?: string, state?: Nonempty<Partial<Record<Flag, boolean>>>,
+    action?: string}> & ({name?: never} | {contains?: never})
+  type Locator = Match & {within?: Ref | number | Match}
+  type Element = number | Ref | Locator
+  type Pixel = Pair | {pixel: Pair, observationId: ObservationId}
+  type Point = Pixel | {normalized: Pair, observationId?: ObservationId}
+  type Hit = Element | Point
+  type TreeOptions = {root?: Element, maxDepth?: number, maxElements?: number,
+    includeMenus?: boolean, details?: boolean}
+  type Capture = {crop?: Rect, maxWidth?: number, maxHeight?: number}
+  type Region = {root: Element, screenshot?: boolean | Omit<Capture, "crop"> & {crop?: never}}
+    | {root?: never, screenshot?: boolean | Capture}
+  type SelectOptions = TreeOptions & Region & {tree?: "auto" | "full" | "nodes" | false}
+  type ObserveOptions = SelectOptions & (
+    {tree?: "auto" | "full" | "nodes"} | {tree: false, screenshot: true | Capture})
+  type FindOptions = TreeOptions & {unique?: boolean}
+  interface Frame {
+    width: number
+    height: number
+    windowId: WindowId
+    region: Rect
+  }
+  type Sample = Complete & {observationId: ObservationId}
+  type Observation = Result<Sample & {
+    focusedWindowId: WindowId | null, focusedIndex: number | null, frame?: Frame
+  } & ({tree: "diff", base: ObservationId}
+    | {tree: "full" | "nodes" | "unavailable" | "omitted", base?: never}),
+    [TextPart, ...(ObjectPart<Node> | TextPart | ImagePart)[]], Target>
+  type Search = Result<Sample, [ObjectPart<{matches: Node[]}>, ...TextPart[]], Target>
+  type HitResult = Result<Sample, [ObjectPart<{match: Node | null}>, ...TextPart[]], WindowTarget>
+  type Condition =
+    | {element: Locator, is?: "present" | "absent" | "unique"}
+    | {window: WindowFilter & {app?: AppSelector}, is?: "present" | "absent" | "unique"}
+    | {changed: Locator, field: "value" | "name" | Flag, since: ObservationId}
+    | {foreground: WindowId}
+  type WaitResult = Result<Complete & {elapsedMs: number, observationId?: ObservationId} &
+    ({satisfied: true, reason?: never} | {satisfied: false, reason: "timeout" | "incomplete"}),
+    (TextPart | ObjectPart<{matches: Node[]}> | ObjectPart<WindowInfo>)[], Target | undefined>
+  type PixelData = Result<{width: number, height: number},
+    [ObjectPart<{rgbaBase64: string}>], WindowTarget>
+  type ActionList = Result<Complete, [ObjectPart<{actions: string[]}>, ...TextPart[]], Target>
+  type ActionSchema = Result<object, [ObjectPart<{name: string, parameters: {[key: string]: Json}}>]>
+  type WritableValue = Scalar | {x: number, y: number} | {width: number, height: number}
+    | {location: number, length: number}
+  type Routing = {route?: Route}
+  type Keyboard = Routing & {expectFocus?: Element}
+  type Gesture = Routing & {button?: Button, modifiers?: Modifier[]}
+  type Click = Gesture & {holdMs?: number} & ({count?: 1} | {button?: "left", count: 2})
+  type Failure = {
+    target?: Target
+    meta: Meta & {status: "ERROR" | "CANCELLED", effect?: Effect, complete?: boolean,
+      observationId?: ObservationId, requiredGrant?: GrantName}
+    content: [TextPart, ...(TextPart | ObjectPart<App | WindowInfo | Node>)[]]
+  }
+  interface ToolError<T> extends Error {
+    code: string
+    result?: Failure | T
+  }
+}
+```

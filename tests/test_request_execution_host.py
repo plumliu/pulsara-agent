@@ -144,26 +144,27 @@ def test_scheduled_submission_confirmed_after_request_stops(
             )
             submit = service._submit
 
-            async def settled_submission(host, admission):
-                accepted = await submit(host, admission)
+            async def settled_submission(admission):
+                assert admission.session_id == session.session_id
+                accepted = await submit(admission)
                 if active:
                     original = await service._read("confirm_scheduled_action", request=admission.action_value())
-                    await host.request_stop_turn(
-                        command_id=random_id("command"), admission_deadline_ms=host.control_admission_deadline_ms(),
-                        expected_session_id=host.session_id, expected_host_session_id=host.host_session_id,
+                    await session.request_stop_turn(
+                        command_id=random_id("command"), admission_deadline_ms=session.control_admission_deadline_ms(),
+                        expected_session_id=session.session_id, expected_host_session_id=session.host_session_id,
                         target_turn_id=original["target_turn_id"],
                     )
 
                     async def stopped():
-                        return (await host.query_command(admission.client_command_id)).status == "REJECTED"
+                        return (await session.query_command(admission.client_command_id)).status == "REJECTED"
                     await settled(stopped)
                 else:
-                    await host.cancel_queued_prompt(
+                    await session.cancel_queued_prompt(
                         command_id=random_id("command"), source_queue_item_id=accepted.prompt_delivery.queue_item_id
                     )
                 # Admission survives its exact input reaching a terminal state
                 # before the run-once caller obtains its confirmation.
-                confirmed = await host.query_command(admission.client_command_id)
+                confirmed = await session.query_command(admission.client_command_id)
                 assert confirmed.status == "REJECTED"
                 return confirmed
 

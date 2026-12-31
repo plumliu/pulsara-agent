@@ -126,20 +126,26 @@ def test_openai_client_no_auth_does_not_consult_environment_key(monkeypatch) -> 
     assert calls[0]["api_key"] == ""
     assert calls[0]["_enforce_credentials"] is False
     request_options = openai_client.openai_auth_request_options(requires_api_key=False)
-    assert type(request_options["extra_headers"]["Authorization"]).__name__ == "Omit"
+    assert isinstance(request_options["extra_headers"]["Authorization"], openai.Omit)
     assert "must-not-be-inherited" not in str(calls[0])
 
 
 def test_retry_config_rejects_invalid_delay_values() -> None:
-    with pytest.raises(ValueError, match="attempts must be <= 32"):
+    boundary = LLMRetryConfig(
+        attempts=32, base_delay_seconds=1, max_delay_seconds=1, max_retry_after_seconds=1
+    )
+    assert boundary.attempts == 32
+    assert boundary.base_delay_seconds == boundary.max_delay_seconds == 1
+    assert boundary.max_retry_after_seconds == 1
+    with pytest.raises(ValueError):
         LLMRetryConfig(attempts=33)
-    with pytest.raises(ValueError, match="base_delay_seconds"):
+    with pytest.raises(ValueError):
         LLMRetryConfig(base_delay_seconds=0)
-    with pytest.raises(ValueError, match="max_delay_seconds"):
+    with pytest.raises(ValueError):
         LLMRetryConfig(max_delay_seconds=0)
-    with pytest.raises(ValueError, match="max_delay_seconds"):
+    with pytest.raises(ValueError):
         LLMRetryConfig(base_delay_seconds=2, max_delay_seconds=1)
-    with pytest.raises(ValueError, match="max_retry_after_seconds"):
+    with pytest.raises(ValueError):
         LLMRetryConfig(max_retry_after_seconds=0)
 
 

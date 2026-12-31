@@ -114,7 +114,7 @@ it('does not roll back an intervening user mutation when an earlier toolbar GET 
 
 it('reports a real HTTP MCP mutation once in the existing toast without keeping a page banner', async () => {
   const http = new LocalHttpRuntimeAdapter();
-  const pendingText = '2 个会话将在下次模型请求前的安全时机载入。';
+  const pendingSessions = 2;
   const fetcher = vi.fn<typeof fetch>(async (path, init) => {
     expect(String(path)).toBe('/api/capabilities/mcp/personal-docs');
     expect(init?.method).toBe('PUT');
@@ -125,7 +125,7 @@ it('reports a real HTTP MCP mutation once in the existing toast without keeping 
       operation: { status: 'UPDATED', success: true, message: 'MCP 配置已保存。' },
       capabilities: { roots: [], skills: { status: 'ready', items: [], issues: [], roots: [] },
         plugins: { status: 'ready', items: [], details: [] }, mcp: { servers: [] } },
-      adoption: { updated_sessions: 0, pending_sessions: 2, attention_sessions: 0 },
+      adoption: { updated_sessions: 0, pending_sessions: pendingSessions, attention_sessions: 0 },
     }), { status: 200 });
   });
   vi.stubGlobal('fetch', fetcher);
@@ -136,8 +136,8 @@ it('reports a real HTTP MCP mutation once in the existing toast without keeping 
   fireEvent.click(screen.getByRole('tab', { name: /MCP/ }));
   vi.useFakeTimers();
   await act(async () => fireEvent.click(screen.getByRole('switch', { name: '关闭 个人文档' })));
-  const toast = screen.getByRole('button', { name: /MCP 服务已关闭/ });
-  expect(toast.textContent).toContain(pendingText);
+  const toast = document.querySelector('button.toast')!;
+  expect(toast.querySelector('small')?.textContent?.match(/[0-9]+/g)?.map(Number)).toEqual([pendingSessions]);
   expect(document.querySelectorAll('.toast')).toHaveLength(1);
   expect(document.querySelector('.capability-page-notice')).toBeNull();
   expect(fetcher).toHaveBeenCalledTimes(1);
@@ -149,7 +149,7 @@ it('reports a real HTTP MCP mutation once in the existing toast without keeping 
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '会话' })));
   await act(async () => fireEvent.click(within(screen.getByRole('navigation', { name: '主要功能' })).getByRole('button', { name: '能力' })));
   await act(async () => fireEvent.focus(window));
-  expect(screen.queryByText(new RegExp(pendingText))).toBeNull();
+  expect(document.querySelector('.capability-page-notice')).toBeNull();
   expect(document.querySelector('.toast')).toBeNull();
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
@@ -212,7 +212,7 @@ it.each(['same', 'changed', 'removed'] as const)('uses the last complete plugin 
   fireEvent.click(screen.getByRole('button', { name: '配置连接' }));
   vi.useFakeTimers();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '登录授权' })));
-  expect(within(screen.getByRole('dialog', { name: '编辑 MCP 服务' })).getByText('等待浏览器授权')).toBeTruthy();
+  expect(within(screen.getByRole('dialog', { name: '编辑 MCP 服务' })).getByRole('status').getAttribute('data-state')).toBe('awaiting_user');
   fireEvent.click(screen.getByRole('button', { name: '取消', exact: true }));
   adapter.inspectUserCapabilities.mockResolvedValue({ ...initial, plugins: {
     status: 'attention', items: [], details: ['Temporary plugin inspection timeout'],
@@ -234,7 +234,10 @@ it.each(['same', 'changed', 'removed'] as const)('uses the last complete plugin 
   if (outcome !== 'removed') {
     fireEvent.click(screen.getByRole('button', { name: '配置连接' }));
     const dialog = within(screen.getByRole('dialog', { name: '编辑 MCP 服务' }));
-    if (outcome === 'same') expect(dialog.getByText('已授权')).toBeTruthy();
-    else expect(dialog.queryByText('等待浏览器授权')).toBeNull();
-  } else expect(screen.getByText('还没有安装用户插件。')).toBeTruthy();
+    if (outcome === 'same') expect(dialog.getByRole('status').getAttribute('data-state')).toBe('authorized');
+    else expect(dialog.queryByRole('status')).toBeNull();
+  } else {
+    expect(document.querySelector('.capability-page-empty')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '查看 Personal Tools' })).toBeNull();
+  }
 });

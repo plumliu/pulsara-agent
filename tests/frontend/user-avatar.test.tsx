@@ -61,7 +61,7 @@ it('updates the message and settings preview together while keeping agent and sc
   await waitFor(() => expect(state.userAvatar).toHaveBeenCalledOnce());
   expect(state.avatars()).toHaveLength(2);
   expect(screen.getByRole('navigation', { name: '设置分类' }).querySelector('[role="img"]')).toBeNull();
-  expect(screen.getByText('头像').closest('.setting-row')?.querySelector('[aria-label="用户头像"]')).toBeTruthy();
+  expect(state.avatars().filter(avatar=>avatar.closest('.setting-row'))).toHaveLength(1);
   for (const avatar of state.avatars()) {
     expect(avatar.classList.contains('person-avatar--default')).toBe(true);
     expect(avatar.querySelector('img')?.getAttribute('src')).toBe('/assets/pulsara-icon.png');
@@ -76,7 +76,10 @@ it('updates the message and settings preview together while keeping agent and sc
   expect(cropped.name).toBe('avatar.png');
   const urls = state.avatars().map(avatar => avatar.querySelector('img')?.getAttribute('src'));
   expect(new Set(urls).size).toBe(1);
-  expect(urls[0]).toMatch(/^\/api\/user-avatar\/image\?v=/);
+  const image = new URL(urls[0]!, location.href);
+  expect(image.origin).toBe(location.origin);
+  expect(image.pathname).toBe('/api/user-avatar/image');
+  expect(image.searchParams.get('v')).toBeTruthy();
   expect(screen.getByRole('img', { name: '主 Agent 头像' }).querySelector('img')).toBeNull();
   expect(screen.getByRole('img', { name: '定时任务头像' }).querySelector('img')).toBeNull();
   await selectAndSave(file);
@@ -136,7 +139,7 @@ it('reports unreadable images without uploading', async () => {
   const state = setup();
   vi.mocked(createImageBitmap).mockRejectedValueOnce(new Error('invalid pixels'));
   fireEvent.change(screen.getByLabelText('上传用户头像'), { target: { files: [new File(['bad'], 'bad.png')] } });
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', '无法读取这张图片，请重新选择。');
+  expect((await screen.findByRole('alert')).closest('dialog')).toBe(screen.getByRole('dialog'));
   expect(state.uploadUserAvatar).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: '保存', exact: true }).hasAttribute('disabled')).toBe(true);
 });

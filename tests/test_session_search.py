@@ -145,10 +145,12 @@ def test_search_pages_all_matches_across_workspaces_and_lifecycle(repo, search_c
         archived.guard.session_id
     ]
     first, cursor = search("needle", limit=2)
-    assert cursor
-    with pytest.raises(ValueError, match="cursor"):
+    assert cursor and [row["id"] for row in first] == all_ids[:2]
+    following, _ = search("needle", limit=2, cursor=cursor)
+    assert [row["id"] for row in following] == all_ids[2:4]
+    with pytest.raises(ValueError):
         search("different", cursor=cursor)
-    with pytest.raises(ValueError, match="cursor"):
+    with pytest.raises(ValueError):
         search("needle", lifecycle="OPEN", cursor=cursor)
     assert search_session_page(
         repo,
@@ -282,7 +284,9 @@ def test_http_search_rejects_invalid_fields_origins_and_reports_timeout(tmp_path
                 sessions.search_sessions.side_effect = TimeoutError("deadline")
                 async with client.post(url, json={"query": "x"}) as response:
                     assert response.status == 503
-                    assert "SESSION_SEARCH_TIMEOUT" in await response.text()
+                    error = (await response.json())["error"]
+                    assert error["code"] == "SESSION_SEARCH_TIMEOUT"
+                    assert error["retryable"] is True
         finally:
             await server.aclose()
 

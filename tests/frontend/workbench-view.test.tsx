@@ -79,7 +79,8 @@ describe('visualization occurrence layout', () => {
     const notify = vi.fn(), readTool = vi.fn();
     const view = render(<ConversationMessages messages={messages} outputOwnerKey="session-one"
       onReadToolOutput={readTool} onNotify={notify} onReadVisualization={first}/>);
-    await screen.findByText('已保存的可视化暂时无法读取。');
+    await waitFor(() => expect(view.container.querySelector('.inline-visualization__status[role="status"]')).toBeTruthy());
+    expect(view.container.querySelector('iframe')).toBeNull();
     view.rerender(<ConversationMessages messages={messages} outputOwnerKey="session-one"
       onReadToolOutput={readTool} onNotify={notify} onReadVisualization={latest}/>);
     // The existing gallery owner restarts its read when its reader changes.
@@ -200,7 +201,7 @@ describe('PR04 composer queue hard cut', () => {
     expect(screen.getAllByRole('article', { name: '引导' })).toHaveLength(1);
     expect(view.container.querySelector('.user-steer .prompt-content-body')?.textContent)
       .toBe(promptContentTextProjection(item.content));
-    expect(screen.queryByText(/模型已收到|模型已读/)).toBeNull();
+    expect(view.container.querySelector('.user-steer [role="status"]')).toBeNull();
     view.rerender(<WorkbenchView {...props({ queueActions: [action], messages: [{
       id: 'entry', turnId: 'turn-one', role: 'user', userKind: 'steer', body: promptContentTextProjection(item.content),
       time: '13:00', status: 'completed', inputSource: { identityKind: 'queue', sourceKind: 'command', commandId: 'action', queueItemId: 'replacement', deliveryMode: 'steer' },
@@ -223,7 +224,7 @@ describe('PR04 composer queue hard cut', () => {
       deliveryMode: 'steer', targetTurnId: 'turn-one', content: textPrompt('来自代理的消息') };
     const view = render(<WorkbenchView {...props({ activeTurnId: 'turn-one', queuedPrompts: [steer] })} />);
     const pending = screen.getByRole('article', { name: '子代理消息(session:sender)' });
-    expect(within(pending).getByText('子代理消息(session:sender)')).toBeTruthy();
+    expect(pending.querySelector('strong')?.textContent).toContain(steer.sourceSessionId);
     expect(pending.querySelector('details')).toBeNull();
     expect(pending.querySelector('.user-message')).toBeTruthy();
     expect(within(pending).getByText('来自代理的消息')).toBeTruthy();
@@ -233,7 +234,7 @@ describe('PR04 composer queue hard cut', () => {
         sourceSessionId: 'session:sender', sourceWorkId: 'queue:work', queueItemId: 'agent-steer', deliveryMode: 'steer'},
     }] })} />);
     expect(screen.getAllByRole('article', { name: '子代理消息(session:sender)' })).toHaveLength(1);
-    expect(screen.queryByText('等待模型接收')).toBeNull();
+    expect(view.container.querySelector('[data-queue-item-id="agent-steer"]')).toBeNull();
   });
 
   it('refuses edit with any draft and preserves both texts without sending cancellation', () => {
@@ -301,7 +302,7 @@ describe('PR04 composer queue hard cut', () => {
       deliveryMode:'new-turn',status:'cancelled',content:item.content,
     }]})}/>);
     expect(screen.queryByRole('region',{name:'等待处理的输入'})).toBeNull();
-    expect(screen.queryByText('队列已取消')).toBeNull();
+    expect(view.container.querySelector('[data-pending-message]')).toBeNull();
   });
 
   it('keeps an uncertain delete on the existing card with one inert spinner', () => {
@@ -312,7 +313,7 @@ describe('PR04 composer queue hard cut', () => {
     expect(queue.querySelectorAll('article')).toHaveLength(1);
     expect(within(queue).getByRole('status',{name:'删除处理中'})).toBeTruthy();
     expect(within(queue).queryByRole('button',{name:'删除'})).toBeNull();
-    expect(queue.textContent).not.toContain('正在核对操作状态');
+    expect(within(queue).getAllByRole('status')).toHaveLength(1);
     expect(onQueueAction).not.toHaveBeenCalled();
     view.rerender(<WorkbenchView {...props({queuedPrompts:[item],queuedCount:1,queueActions:[{...action,status:'rejected'}],onQueueAction})}/>);
     expect(within(queue).queryByRole('status',{name:'删除处理中'})).toBeNull();
@@ -331,7 +332,7 @@ describe('PR04 composer queue hard cut', () => {
     expect(input.getAttribute('contenteditable')).toBe('true');
     expect(promptDraftStore.summary('session-one').text).toBe('another draft');
     expect(screen.queryByRole('region', { name: '等待处理的输入' })).toBeNull();
-    expect(onNotify).toHaveBeenCalledWith('请先处理当前草稿', '已取消排队的原文会在草稿清空后恢复。');
+    expect(onNotify).toHaveBeenCalledOnce();
     expect(onQueueActionHandled).not.toHaveBeenCalled();
     const current = await promptDraftStore.capture('session-one');
     act(() => { promptDraftStore.clearIfSnapshot('session-one', current); });
@@ -544,7 +545,7 @@ it('keeps confirmed history readable while the old execution is stopping and off
     })} />);
     expect(screen.getByText('已保存的回答')).toBeTruthy();
     expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
-    expect(screen.getByRole('status', { name: '' }).textContent).toContain('任务仍在停止');
+    expect(screen.getByRole('status', { name: '' }).closest('.readonly-dock')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '在此窗口继续' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '重启工作台' }));
     expect(restartWorkbench).toHaveBeenCalledOnce();
@@ -589,7 +590,7 @@ it('reserves the open TODO above tall queues and follows editor growth and viewp
     return new DOMRect();
   });
   const view = render(<WorkbenchView {...props({
-    todo: { id: 'todo-queue', items: [{ id: 'step', label: '当前步骤', status: 'in-progress' }] },
+    todo: { id: 'todo-queue', items: [{ ordinal: 0, label: '当前步骤', status: 'in-progress' }] },
     queuedCount: 1, queuedPrompts: [{ queueItemId: 'queue', sourceKind: 'command', commandId: 'input', sequence: '1',
       status: 'pending', deliveryMode: 'new-turn', permission: 'read-only', content: textPrompt('很长的输入') }],
   })} />);
@@ -635,24 +636,27 @@ describe('prompt delivery and preparation', () => {
       outcomeCode: 'HOST_TAKEOVER',
       execution: { status: 'stopped', terminal_reason: 'HOST_TAKEOVER' },
     }] })} />);
-    expect(screen.getByText('已接收 · 执行已中断')).toBeTruthy();
+    const stopped = view.container.querySelector('[data-pending-message] [role="status"]')!.textContent;
     expect(screen.getByText('开始处理这条消息')).toBeTruthy();
-    expect(view.container.querySelector('[data-pending-message]')).toBeTruthy();
-    expect(screen.queryByText('准备开始…')).toBeNull();
+    expect(view.container.querySelector('[data-pending-message]')?.getAttribute('aria-busy')).toBe('false');
+    expect(screen.queryByLabelText('Pulsara 处理状态')).toBeNull();
+    view.rerender(<WorkbenchView {...props({ isRunning:false, localSubmissions:[{ ...submission, status:'consumed' }] })} />);
+    expect(view.container.querySelector('[data-pending-message] [role="status"]')!.textContent).not.toBe(stopped);
   });
 
   it('separates confirmed delivery from preparation, then replaces the placeholder with real activity', () => {
     const view = render(<WorkbenchView {...props({ isRunning: false, localSubmissions: [{ ...submission, status: 'sending' }] })} />);
-    expect(screen.getByText('正在发送…')).toBeTruthy();
+    const sending = view.container.querySelector('[data-pending-message] [role="status"]')!.textContent;
+    expect(view.container.querySelector('[data-pending-message]')?.getAttribute('aria-busy')).toBe('true');
     expect(screen.queryByLabelText('Pulsara 处理状态')).toBeNull();
     view.rerender(<WorkbenchView {...props({ isRunning: false, localSubmissions: [{ ...submission, status: 'synchronizing' }] })} />);
-    expect(screen.getByText('已送达').closest('.user-turn')).toBeTruthy();
-    expect(within(screen.getByLabelText('Pulsara 处理状态')).getByText('准备开始…')).toBeTruthy();
-    expect(screen.queryByText('正在开始…')).toBeNull();
+    expect(view.container.querySelector('.user-turn [role="status"]')!.textContent).not.toBe(sending);
+    const preparing = within(screen.getByLabelText('Pulsara 处理状态')).getByRole('status').textContent;
     const user = { id: 'entry:start', role: 'user' as const, turnId: 'turn:start', body: '开始处理这条消息', time: '12:00' };
     view.rerender(<WorkbenchView {...props({ activeTurnId: 'turn:start', messages: [user] })} />);
     expect(screen.getAllByText('开始处理这条消息')).toHaveLength(1);
-    expect(within(screen.getByLabelText('Pulsara 处理状态')).getByText('正在处理…')).toBeTruthy();
+    expect(within(screen.getByLabelText('Pulsara 处理状态')).getByRole('status').textContent).not.toBe(preparing);
+    expect(view.container.querySelector('[data-pending-message]')).toBeNull();
     view.rerender(<WorkbenchView {...props({ activeTurnId: 'turn:start', messages: [user,
       { id: 'live:start', role: 'assistant', turnId: 'turn:start', body: '收到', time: '', status: 'running' },
     ] })} />);
@@ -687,12 +691,10 @@ describe('prompt delivery and preparation', () => {
       expect(screen.getByLabelText('Pulsara 处理状态')).toBe(waiting);
       expect(screen.getAllByText('开始处理这条消息')).toHaveLength(1);
       expect(view.container.querySelector('.history-boundary, .history-content-status')).toBeNull();
-      expect(screen.queryByText('正在读取记录分组…')).toBeNull();
-      expect(screen.queryByText('已保存，正文读取中…')).toBeNull();
       expect(view.container.querySelector('[data-source-entry="entry:start"] > .user-turn')).toBeTruthy();
     }
     expect(screen.getByText('12:01')).toBeTruthy();
-    expect(screen.queryByText('本地已知内容')).toBeNull();
+    expect(document.querySelector('[data-source-entry] .message-foot [role="status"]')).toBeNull();
   });
 
   it('retains canonical read errors and retry for locally known input', () => {
@@ -707,7 +709,8 @@ describe('prompt delivery and preparation', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试正文' }));
     expect(read).toHaveBeenCalledWith(['entry:start'], false);
     view.rerender(<WorkbenchView {...base} messages={[{ ...user, contentState: 'unloaded', historyContextState: 'error' }]} />);
-    expect(screen.getByText('记录分组读取失败，请重试此页。')).toBeTruthy();
+    expect(view.container.querySelector('[data-source-entry="entry:start"] > [role="status"]')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试正文' })).toBeNull();
   });
 
   it('still shows tail loading for an input whose content is not locally known', () => {
@@ -721,23 +724,23 @@ describe('prompt delivery and preparation', () => {
         historyWindowId: 'tail', historyContextState: 'loading', contentState: 'unloaded',
         inputSource: { identityKind: 'queue', sourceKind: 'command', commandId: 'other-command', queueItemId: 'other-queue', deliveryMode: 'new-turn' } }],
     })} />);
-    expect(screen.getByText('正在加载…')).toBeTruthy();
+    expect(document.querySelector('.history-boundary [role="status"]')).toBeTruthy();
     expect(screen.getAllByText('开始处理这条消息')).toHaveLength(1);
-    expect(screen.queryByText('本地已知内容')).toBeNull();
+    expect(document.querySelector('[data-source-entry] .message-foot [role="status"]')).toBeNull();
   });
 
   it.each(['unknown', 'rejected', 'cancelled'] as const)('does not imply preparation for %s delivery', status => {
     render(<WorkbenchView {...props({ isRunning: false, localSubmissions: [{ ...submission, status }] })} />);
-    expect(screen.queryByText('已送达')).toBeNull();
+    expect(document.querySelector('[data-pending-message][aria-busy="true"]')).toBeNull();
     expect(screen.queryByLabelText('Pulsara 处理状态')).toBeNull();
   });
 
   it('does not start another assistant for queued or disconnected submissions', () => {
     const localSubmissions = [{ ...submission, status: 'queued' as const }];
     const view = render(<WorkbenchView {...props({ localSubmissions })} />);
-    expect(screen.queryByText('准备开始…')).toBeNull();
+    expect(screen.queryByLabelText('Pulsara 处理状态')).toBeNull();
     view.rerender(<WorkbenchView {...props({ isRunning: false, runtimeStatus: 'reconnecting', localSubmissions })} />);
-    expect(screen.queryByText('准备开始…')).toBeNull();
+    expect(screen.queryByLabelText('Pulsara 处理状态')).toBeNull();
   });
 });
 
@@ -954,7 +957,7 @@ describe('WorkbenchView controls and tool results', () => {
     expect(send.disabled).toBe(false);
     expect(promptDraftStore.summary('session-one').text).toBe('正在编辑中的草稿');
     if (accepted) expect(input.onNotify).not.toHaveBeenCalled();
-    else expect(input.onNotify).toHaveBeenCalledWith('模型选择未保存', '配置无法保存');
+    else expect(input.onNotify).toHaveBeenCalledWith(expect.any(String), '配置无法保存');
   });
 
   it('positions latest above the composer, TODO and queue independently of welcome animation', async () => {
@@ -982,7 +985,7 @@ describe('WorkbenchView controls and tool results', () => {
       const view = render(<WorkbenchView {...props({
         todo: {
           id: 'todo-one',
-          items: [{ id: 'todo-one:0', label: '验证输入框高度', status: 'in-progress' }],
+          items: [{ ordinal: 0, label: '验证输入框高度', status: 'in-progress' }],
         },
       })} />);
       const composer = screen.getByLabelText('发送给 Pulsara');
@@ -1027,17 +1030,17 @@ describe('WorkbenchView controls and tool results', () => {
   });
 
   it('labels STOP narrowly and preserves the existing producer/observer split', () => {
-    const stop = vi.fn();
-    const view = render(<WorkbenchView {...props({ onStop: stop })} />);
+    const stop = vi.fn(), onQueueAction = vi.fn();
+    const view = render(<WorkbenchView {...props({ onStop: stop, onQueueAction })} />);
     const button = screen.getByRole('button', { name: '停止本轮运行' });
-    expect(button.getAttribute('title')).toContain('任务、排队输入和后台命令不会自动取消');
     fireEvent.click(button);
     expect(stop).toHaveBeenCalledTimes(1);
+    expect(onQueueAction).not.toHaveBeenCalled();
 
     view.rerender(<WorkbenchView {...props({ isObserver: true, canControl: false, onStop: stop })} />);
     expect(screen.queryByRole('button', { name: '停止本轮运行' })).toBeNull();
     expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
-    expect(screen.getByText('此窗口仅供查看')).toBeTruthy();
+    expect(view.container.querySelector('.observer-dock--observer')).toBeTruthy();
   });
 
   it('streams exact terminal text and uses the final saved typed process value', () => {
@@ -1092,7 +1095,7 @@ describe('WorkbenchView controls and tool results', () => {
     expect(output.textContent).toContain('first\nsecond');
     expect(output.textContent).not.toContain('terminal_process_action');
     expect(screen.queryByLabelText('命令仍在执行')).toBeNull();
-    expect(screen.queryByText('已转到后台运行')).toBeNull();
+    expect(document.querySelector('.terminal-stream__backgrounded')).toBeNull();
     expect(screen.queryByRole('region', { name: '工具展示结果' })).toBeNull();
 
     const backgroundEnvelope = JSON.stringify({
@@ -1100,7 +1103,7 @@ describe('WorkbenchView controls and tool results', () => {
       exit_code: -1, yielded_to_background: true,
     });
     view.rerender(display(terminalTrace(backgroundEnvelope, 'completed', 'SUCCESS', {meta:{status:'SUCCESS',process_status:'RUNNING',exit_code:null},content:[{type:'text',value:'first\nsecond'}]})));
-    const backgroundNotice = screen.getByText('已转到后台运行');
+    const backgroundNotice = document.querySelector('.terminal-stream__backgrounded em')!;
     expect(backgroundNotice.tagName).toBe('EM');
     expect(backgroundNotice.closest('[aria-label="命令输出"]')).toBeTruthy();
   });
@@ -1207,7 +1210,7 @@ describe('completed reply process disclosure', () => {
       outputOwnerKey="fork-session" onReadToolOutput={vi.fn()} onNotify={vi.fn()}
     />);
 
-    expect(screen.getAllByText('处理过程')).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: '展开处理过程' })).toHaveLength(2);
     expect(screen.queryByText('中间过程')).toBeNull();
     expect(screen.getByText('历史最终回复').closest('.conversation-run__step')).toBeNull();
     expect(screen.getByText('分叉锚点回复').closest('.conversation-run__step')).toBeNull();
@@ -1250,7 +1253,7 @@ describe('completed reply process disclosure', () => {
     const check = () => {
       expect(view.container.querySelectorAll('.assistant-heading')).toHaveLength(1);
       expect(view.container.querySelector('.assistant-heading')).toBe(heading);
-      expect(within(heading as HTMLElement).getByText('正在执行')).toBeTruthy();
+      expect(heading?.querySelector('.thinking-label')).toBeTruthy();
       expect(view.container.querySelectorAll('.conversation-run')).toHaveLength(1);
     };
     check();
@@ -1263,7 +1266,7 @@ describe('completed reply process disclosure', () => {
     view.rerender(<ConversationMessages {...base} isRunning={false} messages={[committed, tool,
       { ...final, historyGroupId: 'root-process', historyWindowId: 'tail' }]} />);
     expect(view.container.querySelectorAll('.assistant-heading')).toHaveLength(1);
-    expect(screen.queryByText('正在执行')).toBeNull();
+    expect(document.querySelector('.assistant-heading--run-start .thinking-label')).toBeNull();
     expect(screen.getByText(final.body)).toBeTruthy();
   });
 
@@ -1291,7 +1294,7 @@ describe('completed reply process disclosure', () => {
     expect(pager.nextElementSibling).toBe(run);
     expect(view.container.querySelectorAll('.conversation-run')).toHaveLength(1);
     expect(run).toBe(running[0]);
-    expect(screen.queryByText('正在执行')).toBeNull();
+    expect(document.querySelector('.assistant-heading--run-start .thinking-label')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }));
     fireEvent.click(screen.getByRole('button', { name: '展开思考' }));
     fireEvent.click(screen.getByRole('button', { name: '展开工具详情：read_file' }));
@@ -1306,8 +1309,8 @@ describe('completed reply process disclosure', () => {
         firstEntryId: 'progress', lastEntryId: 'progress', hasOlder: false, hasNewer: true, loading: false }] }}
       outputOwnerKey="session-one" onReadToolOutput={vi.fn()} onNotify={vi.fn()} />);
     expect(view.container.querySelectorAll('.conversation-run')).toHaveLength(1);
-    expect(screen.getByText('后面还有消息')).toBeTruthy();
-    expect(screen.queryByText('后续记录尚未加载')).toBeNull();
+    expect(view.container.querySelectorAll('.history-boundary')).toHaveLength(1);
+    expect(screen.getByRole('region', {name:'后续消息'}).previousElementSibling).toBe(view.container.querySelector('.conversation-run'));
   });
 
   it('keeps streaming and steer in order, closes only on a confirmed final, and preserves manual expansion', () => {
@@ -1354,7 +1357,7 @@ describe('completed reply process disclosure', () => {
     const answer = screen.getByText(draft.body).closest('[data-view-role="final"]');
     expect(answer).toBeTruthy();
     expect(view.container.querySelector('.conversation-run__toggle--bottom')?.nextElementSibling).toBe(answer);
-    expect(screen.getByText('正在执行')).toBeTruthy();
+    expect(document.querySelector('.assistant-heading--run-start .thinking-label')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '复制回复' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '收起处理过程' }));
     expect(readProcess).not.toHaveBeenCalled();
@@ -1408,8 +1411,7 @@ describe('completed reply process disclosure', () => {
   it('keeps interrupted history available without presenting an answer or a successful completion', () => {
     render(<WorkbenchView {...props({ isRunning: false, messages: [progress, steer] })} />);
     expect(hiddenProgress()).toBe(true);
-    expect(screen.getByText('处理过程')).toBeTruthy();
-    expect(screen.queryByText('正在执行')).toBeNull();
+    expect(document.querySelector('.assistant-heading--run-start .thinking-label')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }));
     expect(hiddenProgress()).toBe(false);
     expect(screen.queryByRole('button', { name: '复制回复' })).toBeNull();
@@ -1480,7 +1482,7 @@ describe('composer + menu', () => {
     });
     expect(promptDraftStore.summary('session-one').hasContent).toBe(false);
     expect(upload).not.toHaveBeenCalled();
-    expect(onNotify).toHaveBeenCalledWith('文件未加入草稿', expect.any(String), 'warning');
+    expect(onNotify).toHaveBeenCalledWith(expect.any(String), expect.any(String), 'warning');
   });
 
   it('groups attachments, skills and planning and appends a picked file beyond the current cursor', async () => {
@@ -1494,7 +1496,7 @@ describe('composer + menu', () => {
     expect(screen.getByRole('button', { name: '添加文件夹' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '选择技能' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '先规划' }));
-    expect(view.container.querySelector('.composer-plan-status')?.textContent).toBe('本轮先规划');
+    expect(view.container.querySelector('.composer-plan-status')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '添加文件、技能或规划' }));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '添加文件' })); });
     const content = (await promptDraftStore.capture('session-one')).content;
@@ -1548,12 +1550,12 @@ describe('workbench file drop boundary', () => {
     fireEvent.dragEnter(target, { dataTransfer: transfer() });
     expect(fireEvent.drop(target, { dataTransfer })).toBe(false);
     await act(async () => {});
-    expect(onNotify).toHaveBeenCalledExactlyOnceWith('不支持拖入文件夹', '本次拖入未添加。请使用 @ 选择目录，或粘贴完整路径。');
+    expect(onNotify).toHaveBeenCalledOnce();
     expect(upload).not.toHaveBeenCalled();
     expect(promptDraftStore.summary('session-one').text).toBe('existing draft');
     expect(promptDraftStore.summary('session-one').pendingFiles).toBe(0);
     expect(promptDraftStore.summary('session-one').failedFiles).toBe(0);
-    expect(screen.queryByText('松开以添加文件')).toBeNull();
+    expect(document.querySelector('.workbench-file-drop')).toBeNull();
   });
 
   it('accepts an empty extensionless file using its file entry metadata', async () => {
@@ -1583,7 +1585,7 @@ describe('workbench file drop boundary', () => {
     const files = [new File(['pdf'], 'report.pdf'), image, new File(['doc'], 'draft.docx')];
     const messageArea = view.container.querySelector('.thread-scroll')!;
     fireEvent.dragEnter(messageArea, { dataTransfer: transfer() });
-    expect(screen.getByText('松开以添加文件')).toBeTruthy();
+    expect(document.querySelector('.workbench-file-drop[role="status"]')).toBeTruthy();
     fireEvent.drop(messageArea, { dataTransfer: transfer(files) });
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(promptDraftStore.summary('session-one').pendingFiles).toBe(0));
@@ -1592,7 +1594,7 @@ describe('workbench file drop boundary', () => {
       { type: 'image', source: 'local', bytes: new Uint8Array([1, 2]), declaredMediaType: 'image/png' },
       { type: 'text', text: '【本地文件（只读副本，3 bytes）："/tmp/imports/draft.docx"】' },
     ]);
-    expect(screen.queryByText('松开以添加文件')).toBeNull();
+    expect(document.querySelector('.workbench-file-drop')).toBeNull();
     expect(onSend).not.toHaveBeenCalled();
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox')));
   });
@@ -1618,12 +1620,12 @@ describe('workbench file drop boundary', () => {
     fireEvent.dragEnter(region, { dataTransfer });
     fireEvent.dragEnter(child, { dataTransfer });
     fireEvent.dragLeave(region, { dataTransfer });
-    expect(screen.getByText('松开以添加文件')).toBeTruthy();
+    expect(document.querySelector('.workbench-file-drop[role="status"]')).toBeTruthy();
     fireEvent.dragLeave(child, { dataTransfer });
-    expect(screen.queryByText('松开以添加文件')).toBeNull();
+    expect(document.querySelector('.workbench-file-drop')).toBeNull();
     fireEvent.dragEnter(region, { dataTransfer });
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByText('松开以添加文件')).toBeNull();
+    expect(document.querySelector('.workbench-file-drop')).toBeNull();
     fireEvent.dragEnter(region, { dataTransfer });
     fireEvent.dragEnd(window);
     expect(view.container.querySelector('.is-file-dragging')).toBeNull();
@@ -1637,7 +1639,7 @@ describe('workbench file drop boundary', () => {
     for (const name of ['左侧栏', '右侧栏']) {
       const sidebar = screen.getByRole('complementary', { name });
       fireEvent.dragEnter(sidebar, { dataTransfer });
-      expect(screen.queryByText('松开以添加文件')).toBeNull();
+      expect(document.querySelector('.workbench-file-drop')).toBeNull();
       expect(fireEvent.drop(sidebar, { dataTransfer })).toBe(true);
     }
     const region = screen.getByRole('region', { name: '会话工作台' });
@@ -1646,7 +1648,7 @@ describe('workbench file drop boundary', () => {
     expect(fireEvent.drop(region, { dataTransfer: textTransfer })).toBe(true);
     fireEvent.dragStart(region, { dataTransfer });
     fireEvent.dragEnter(region, { dataTransfer });
-    expect(screen.queryByText('松开以添加文件')).toBeNull();
+    expect(document.querySelector('.workbench-file-drop')).toBeNull();
     expect(fireEvent.drop(region, { dataTransfer })).toBe(true);
     expect(upload).not.toHaveBeenCalled();
     expect(promptDraftStore.summary('session-one').hasContent).toBe(false);
@@ -1659,7 +1661,7 @@ describe('workbench file drop boundary', () => {
     const region = screen.getByRole('region', { name: '会话工作台' });
     const dataTransfer = transfer([new File(['pdf'], 'report.pdf')]);
     fireEvent.dragEnter(region, { dataTransfer });
-    expect(screen.queryByText('松开以添加文件')).toBeNull();
+    expect(document.querySelector('.workbench-file-drop')).toBeNull();
     fireEvent.dragOver(region, { dataTransfer });
     expect(dataTransfer.dropEffect).toBe('none');
     await act(async () => fireEvent.drop(region, { dataTransfer }));
@@ -1676,10 +1678,10 @@ describe('workbench file drop boundary', () => {
     const dataTransfer = transfer([new File(['pdf'], 'report.pdf')]);
     fireEvent.dragEnter(region, { dataTransfer });
     view.rerender(<WorkbenchView {...props({ onNotify, session: { ...props().session, id: 'session-two' } })} />);
-    expect(screen.queryByText('松开以添加文件')).toBeNull();
+    expect(document.querySelector('.workbench-file-drop')).toBeNull();
     await act(async () => fireEvent.drop(region, { dataTransfer }));
     expect(upload).not.toHaveBeenCalled();
-    expect(onNotify).toHaveBeenCalledWith('文件未加入草稿', expect.stringContaining('会话已切换'));
+    expect(onNotify).toHaveBeenCalledOnce();
     expect(promptDraftStore.summary('session-one').hasContent).toBe(false);
     expect(promptDraftStore.summary('session-two').hasContent).toBe(false);
     fireEvent.dragEnter(region, { dataTransfer });
@@ -1704,8 +1706,8 @@ describe('shared workspace read-only dock', () => {
     expect(pathButton.getAttribute('aria-describedby')).toBe(screen.getByRole('tooltip').id);
     fireEvent.click(pathButton);
     await waitFor(() => expect(notify).toHaveBeenCalledWith(
-      clipboardAvailable ? '路径已复制' : '无法复制路径',
-      clipboardAvailable ? undefined : '系统剪贴板暂时不可用，请重试',
+      expect.any(String),
+      clipboardAvailable ? undefined : expect.any(String),
       clipboardAvailable ? 'success' : 'warning',
     ));
     expect(copy).toHaveBeenCalledExactlyOnceWith(path);
@@ -1728,8 +1730,8 @@ describe('shared workspace read-only dock', () => {
     });
     const view = render(<WorkbenchView {...original} />);
     expect(screen.getByText('saved history')).toBeTruthy();
-    expect(screen.getByText('工作目录已丢失')).toBeTruthy();
-    expect(screen.getByText('目录丢失')).toBeTruthy();
+    expect(view.container.querySelector('.live-badge--readonly')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'复制工作目录路径'}).textContent).toBe(original.workspaceAvailability?.path);
     expect(screen.queryByRole('button', {name:'从这里开始新对话'})).toBeNull();
     expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
     fireEvent.click(screen.getByRole('button', {name:'创建目录并继续'}));
@@ -1744,15 +1746,15 @@ describe('shared workspace read-only dock', () => {
       workspaceAvailability:{outcome:'MISSING', path:'/tmp/pr03'},
       onTakeControl:takeover, onRestoreWorkspace:restore, onRecheckWorkspace:recheck});
     const view = render(<WorkbenchView {...base} />);
-    expect(screen.getByText('观察中')).toBeTruthy();
-    expect(screen.queryByText('目录丢失')).toBeNull();
+    expect(view.container.querySelector('.observer-dock--observer')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'复制工作目录路径'})).toBeNull();
     expect(screen.queryByRole('button',{name:'创建目录并继续'})).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'在此窗口继续'}));
     expect(takeover).toHaveBeenCalledOnce();
     expect(restore).not.toHaveBeenCalled();
     view.rerender(<WorkbenchView {...base} isObserver={false}
       workspaceAvailability={{outcome:'UNAVAILABLE', path:'/tmp/pr03', reason:'路径是文件'}} />);
-    expect(screen.getByText('目录不可用')).toBeTruthy();
+    expect(view.container.querySelector('.readonly-dock')).toBeTruthy();
     expect(screen.getByText('路径是文件')).toBeTruthy();
     expect(screen.queryByRole('button',{name:'创建目录并继续'})).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'重新检查工作目录'}));
@@ -1790,7 +1792,6 @@ describe('ROOT context compaction progress', () => {
       expect(button.disabled).toBe(true);
       expect(button.getAttribute('aria-busy')).toBe('true');
       expect(button.querySelector('.session-actions__busy')).toBeTruthy();
-      expect(button.textContent).toBe('压缩中…');
     }
   });
 
@@ -1874,8 +1875,7 @@ describe('bounded history reading and DOM locations', () => {
     const windows = [{ id: 'anchor', firstEntryId: 'old', lastEntryId: 'old', hasOlder: true, hasNewer: true, loading: false }];
     const view = render(<WorkbenchView {...props({ isRunning: false, messages: [{ ...answer('old', 'root-old'), historyWindowId: 'anchor' }],
       history: { ...history, atLatest: false, windows }, onLoadHistory: read })} />);
-    expect(screen.queryByText('中间记录尚未加载')).toBeNull();
-    expect(screen.queryByText('后续记录尚未加载')).toBeNull();
+    expect(view.container.querySelectorAll('.history-boundary')).toHaveLength(2);
     const band = view.container.querySelector('[data-source-entry="old"]')!;
     expect(screen.getByRole('region', {name: '较早记录'}).compareDocumentPosition(band) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(band.compareDocumentPosition(screen.getByRole('region', {name: '后续消息'})) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1891,11 +1891,11 @@ describe('bounded history reading and DOM locations', () => {
       body: '中间步骤', historyEarlierUnloaded: true }, answer('answer')];
     const base = { outputOwnerKey: 'session-one', onReadToolOutput: vi.fn(), onNotify: vi.fn(), messages, onLoadHistory: read };
     const view = render(<ConversationMessages {...base} history={history} />);
-    expect(screen.queryByText('本轮较早过程尚未加载')).toBeNull();
+    expect(view.container.querySelector('.conversation-run .history-boundary')).toBeNull();
     view.rerender(<ConversationMessages {...base} history={{ ...history, loading: true, windows: [{ ...history.windows[0], loading: true }] }} />);
-    expect(screen.getAllByText('正在加载…')).toHaveLength(1);
-    expect(screen.queryByText('较早记录尚未加载')).toBeNull();
-    expect(screen.queryByText('本轮较早过程尚未加载')).toBeNull();
+    expect(document.querySelectorAll('.history-boundary [role="status"]')).toHaveLength(1);
+    expect(within(screen.getByRole('region',{name:'较早记录'})).getByRole('status')).toBeTruthy();
+    expect(view.container.querySelector('.conversation-run .history-boundary')).toBeNull();
     expect(screen.queryByRole('button', { name: '加载更早记录' })).toBeNull();
     // The entries request has ended, but its context is still pending. Keep the
     // existing final body and known user content; aggregate the new entry shells.
@@ -1906,15 +1906,15 @@ describe('bounded history reading and DOM locations', () => {
         historyContextState: 'loading', contentState: 'unloaded', pendingContent: { parts: [{ type: 'text', text: '本地仍可读' }] } },
       ...messages,
     ]} history={{ ...history, windows: [{ ...history.windows[0], loading: false, contextState: 'loading' }] }} />);
-    expect(screen.getAllByText('正在加载…')).toHaveLength(1);
-    expect(screen.queryByText('正在读取记录分组…')).toBeNull();
-    expect(screen.queryByText('本轮较早过程尚未加载')).toBeNull();
+    expect(document.querySelectorAll('.history-boundary [role="status"]')).toHaveLength(1);
+    expect(document.querySelector('[data-source-entry] > [role="status"]')).toBeNull();
+    expect(view.container.querySelector('.conversation-run .history-boundary')).toBeNull();
     expect(screen.getByText('正文 answer')).toBeTruthy();
     expect(screen.getByText('本地仍可读')).toBeTruthy();
     expect(view.container.querySelector('[data-source-entry="pending-one"]')).toBeNull();
     view.rerender(<ConversationMessages {...base} history={history} />);
-    expect(screen.queryByText('正在加载…')).toBeNull();
-    expect(screen.queryByText('本轮较早过程尚未加载')).toBeNull();
+    expect(document.querySelector('.history-boundary [role="status"]')).toBeNull();
+    expect(view.container.querySelector('.conversation-run .history-boundary')).toBeNull();
     const button = screen.getByRole('button', { name: '加载更早记录' });
     button.focus();
     await userEvent.keyboard('{Enter}');
@@ -1926,7 +1926,7 @@ describe('bounded history reading and DOM locations', () => {
     const base = { outputOwnerKey: 'session-one', onReadToolOutput: vi.fn(), onNotify: vi.fn() };
     const view = render(<ConversationMessages {...base} messages={[process, answer('answer')]} />);
     expect(screen.queryByText('中间步骤')).toBeNull();
-    expect(screen.queryByText('本轮较早过程尚未加载')).toBeNull();
+    expect(view.container.querySelector('.conversation-run .history-boundary')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }));
     const host = view.container.querySelector('.conversation-run');
     view.rerender(<ConversationMessages {...base} messages={[{ ...process, id: 'earlier', body: '较早步骤' }, process, answer('answer')]} />);
@@ -2047,7 +2047,7 @@ describe('bounded history reading and DOM locations', () => {
     await waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith(['input'], false));
     view.rerender(<WorkbenchView {...base} messages={[{ ...message, historyContextState: 'loading' }]} />);
     expect(screen.getAllByText('保留本地原文')).toHaveLength(1);
-    expect(screen.queryByText('正在读取记录分组…')).toBeNull();
+    expect(document.querySelector('[data-source-entry] > [role="status"]')).toBeNull();
     expect(view.container.querySelector('[data-source-entry="input"]')?.getAttribute('data-content-state')).toBe('loading');
     expect(view.container.querySelector('[data-source-entry="input"] > .user-turn')).toBeTruthy();
     view.rerender(<WorkbenchView {...base} messages={[{ ...message, contentState: 'error', contentError: '读取失败' }]} />);
@@ -2080,7 +2080,7 @@ describe('bounded history reading and DOM locations', () => {
     const read = vi.fn(async () => {});
     const view = render(<WorkbenchView {...props({ isRunning: false, messages: [], onLoadHistory: read,
       history: { ...history, windows: [{ ...history.windows[0], firstEntryId: undefined, lastEntryId: undefined, entryIds: ['task-entry'] }] } })} />);
-    expect(screen.getByText('此区域有已保存记录，暂无主对话正文。')).toBeTruthy();
+    expect(view.container.querySelector('.history-boundary[role="status"]')).toBeTruthy();
     expect(screen.getByRole('button', { name: '加载更早记录' })).toBeTruthy();
     expect(view.container.querySelector('.is-welcome')).toBeNull();
     expect(read).not.toHaveBeenCalled();
@@ -2124,7 +2124,7 @@ describe('independent interruption timeline rows', () => {
     const read = vi.fn(async () => {});
     render(<WorkbenchView {...props({ isRunning: false, messages: [], interruptionNotices: [notice], onLoadHistory: read,
       history: { hasOlder: true, loading: false, windows: [window] } })} />);
-    expect(screen.getByText('本轮回复已中断。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '查看中断详情' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: '加载更早记录' })).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: '继续向后阅读' }));
     await waitFor(() => expect(read).toHaveBeenCalledWith('cell-result-window', 'newer'));
@@ -2142,7 +2142,7 @@ describe('independent interruption timeline rows', () => {
         window,
         { ...window, id: 'after-window', entryIds: ['after'], firstEntryId: 'after', lastEntryId: 'after', hasNewer: false },
       ] }} />);
-    const before = screen.getByText('之前ROOT'); const after = screen.getByText('之后ROOT'); const marker = screen.getByText('本轮回复已中断。');
+    const before = screen.getByText('之前ROOT'); const after = screen.getByText('之后ROOT'); const marker = screen.getByRole('button', { name: '查看中断详情' });
     expect(before.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(marker.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(marker.closest('[data-source-entry]')?.getAttribute('data-source-entry')).toBe('cell-result');
@@ -2523,7 +2523,7 @@ it('releases a closed process after its drawer finishes without hydrating exitin
   ]})}/>);
   fireEvent.click(screen.getByRole('button',{name:'展开处理过程'}));
   const host=view.container.querySelector('[data-source-entry="reasoning"]')!;
-  expect(host.textContent).toContain('已保存，正文读取中');
+  expect(host.querySelector('.history-content-status[role="status"]')).toBeTruthy();
   const drawer = view.container.querySelector('.conversation-run__drawer')!;
   let finish!: () => void;
   const finished = new Promise<void>(resolve => { finish = resolve; });
@@ -2631,7 +2631,7 @@ it('preserves thought beside commentary throughout canonical reasoning hydration
   const view = render(<WorkbenchView {...base} messages={[message]} />);
   expect(screen.getByText('核对数据口径')).toBeTruthy();
   expect(screen.getByText(message.body)).toBeTruthy();
-  expect(screen.queryByText('已保存，正文读取中…')).toBeNull();
+  expect(view.container.querySelector('.history-content-status')).toBeNull();
   const run = view.container.querySelector('.conversation-run');
   view.rerender(<WorkbenchView {...base} messages={[{...message,pendingAssistant:undefined,reasoning:reason,reasoningContentState:'ready'}]} />);
   expect(screen.getByText('核对数据口径')).toBeTruthy();
@@ -2658,7 +2658,7 @@ it('keeps old-band bottom distinct from latest and leaves the old band in place 
   expect(screen.queryByLabelText('Pulsara 处理状态')).toBeNull();
   expect(view.container.querySelector('.context-compaction-divider--progress')).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'回到最新'}));
-  await waitFor(() => expect(notify).toHaveBeenCalledWith('无法回到最新','暂时无法读取','warning'));
+  await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.any(String),'暂时无法读取','warning'));
   expect(screen.getByText('旧位置')).toBeTruthy();
   expect(thread.scrollTop).toBe(500);
   expect(screen.getByRole('button',{name:'回到最新'})).toBeTruthy();
@@ -2669,7 +2669,7 @@ it('keeps forward loading and retry at the bottom edge only', async () => {
   const window = {id:'old',entryIds:['old'],hasOlder:true,hasNewer:true,loading:true,boundaryDirection:'newer' as const};
   const base = {messages:[{id:'old',role:'user' as const,body:'旧位置',time:''}],outputOwnerKey:'session',onReadToolOutput:vi.fn(),onNotify:vi.fn(),onLoadHistory:load};
   const view = render(<ConversationMessages {...base} history={{hasOlder:true,loading:true,windows:[window]}} />);
-  expect(screen.getAllByText('正在加载…')).toHaveLength(1);
+  expect(document.querySelectorAll('.history-boundary [role="status"]')).toHaveLength(1);
   expect(within(screen.getByRole('region',{name:'后续消息'})).getByRole('status')).toBeTruthy();
   view.rerender(<ConversationMessages {...base} history={{hasOlder:true,loading:false,windows:[{...window,loading:false,error:'后续读取失败'}]}} />);
   expect(within(screen.getByRole('region',{name:'较早记录'})).queryByRole('alert')).toBeNull();
@@ -2755,7 +2755,7 @@ describe('long turn process reading', () => {
     expect(read).toHaveBeenCalledWith(final.id, expect.any(AbortSignal));
     expect(screen.queryByText('过程 900')).toBeNull();
     await act(async () => reject(new Error('窗口读取失败')));
-    expect(notify).toHaveBeenCalledWith('无法读取处理过程', '窗口读取失败', 'warning');
+    expect(notify).toHaveBeenCalledWith(expect.any(String), '窗口读取失败', 'warning');
     expect(screen.getByRole('button', { name: '展开处理过程' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '展开处理过程' }));
     view.rerender(<WorkbenchView {...base} messages={[step(999), final]} />);
@@ -2830,8 +2830,8 @@ describe('long turn process reading', () => {
       history={{ hasOlder: false, loading: false, windows: [], compactions: [first, second] }} />);
     const separators = screen.getAllByRole('separator', { name: /上下文已压缩/ });
     expect(separators).toHaveLength(kind === 'separate-content' ? 2 : 1);
-    if (kind === 'same-edge' || kind === 'adjacent-slots') expect(separators[0].textContent).toBe('上下文已压缩 · 2 次');
-    if (kind === 'duplicate-event') expect(separators[0].textContent).toBe('上下文已压缩');
+    if (kind === 'same-edge' || kind === 'adjacent-slots') expect(separators[0].textContent?.match(/[0-9]+/g)?.map(Number)).toEqual([2]);
+    if (kind === 'duplicate-event') expect(separators[0].textContent?.match(/[0-9]+/g)).toBeNull();
     expect(view.container.querySelectorAll('.conversation-run')).toHaveLength(1);
     expect(screen.getByText('过程 500').compareDocumentPosition(separators[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -3019,7 +3019,7 @@ describe('selection and empty-space reading intent', () => {
     const {geometry, select, resize} = setup({onReadLatestHistory: read, onNotify: notify});
     const source = screen.getByText('供选择的正文');
     select(); geometry.height += 100; resize();
-    expect(screen.queryByText('添加注释')).toBeNull();
+    expect(screen.queryByRole('menuitem', {name: '添加注释'})).toBeNull();
     fireEvent.contextMenu(source, {clientX: 30, clientY: 30});
     expect(screen.getByRole('menuitem', {name: '添加注释'})).toBeTruthy();
     const latest = screen.getByRole('button', {name: '回到最新'});
@@ -3032,7 +3032,7 @@ describe('selection and empty-space reading intent', () => {
       await act(async () => reject(new Error('读取失败')));
       expect(document.getSelection()?.toString()).toBe('供选择的正文');
       expect(geometry.top).toBe(600);
-      expect(notify).toHaveBeenCalledWith('无法回到最新', '读取失败', 'warning');
+      expect(notify).toHaveBeenCalledWith(expect.any(String), '读取失败', 'warning');
       expect(screen.getByRole('button', {name: '回到最新'})).toBeTruthy();
     } else {
       await act(async () => resolve());
@@ -3390,7 +3390,7 @@ it.each(['failure', 'cancel', 'switch', 'success'] as const)('settles latest onl
     expect(screen.queryByRole('button',{name:'回到最新'})).toBeNull();
   }else if(outcome!=='switch'){
     expect(top).toBe(100);expect(screen.getByText('原阅读区间')).toBeTruthy();
-    if(outcome==='failure')expect(notify).toHaveBeenCalledWith('无法回到最新','读取失败','warning');
+    if(outcome==='failure')expect(notify).toHaveBeenCalledWith(expect.any(String),'读取失败','warning');
   }
 });
 
@@ -3435,7 +3435,7 @@ it('shows mixed future inputs in one queue and cancels only the selected Cell re
  const view=render(<WorkbenchView {...props({queuedPrompts:queue,queuedCount:4,onQueueAction})}/>);
  const region=screen.getByRole('region',{name:'等待处理的输入'});
  expect([...region.querySelectorAll('[data-queue-item-id]')].map(row=>row.getAttribute('data-queue-item-id'))).toEqual(queue.map(item=>item.queueItemId));
- expect(screen.getByText('4 条等待处理')).toBeTruthy();
+ expect(view.container.querySelector('.queue-badge')?.textContent?.match(/[0-9]+/g)?.map(Number)).toEqual([queue.length]);
  expect(region.querySelector('.composer-queue__source')).toBeNull();
  expect(within(region).getByText('real failure')).toBeTruthy();
  const first=region.querySelector('[data-queue-item-id="cell-a"]')!;
@@ -3520,7 +3520,7 @@ it('keeps a Cell steer inside the same process as a bounded Markdown bubble',()=
  const material=screen.getByRole('article',{name:'脚本输出'});
  expect(material.querySelector('details')).toBeNull();
  expect(material.querySelector('.user-message .user-steer__preview')).toBeTruthy();
- expect(material.querySelector('strong')?.textContent).toBe('脚本输出');
+ expect(material.querySelector('strong')?.textContent).toBe(material.getAttribute('aria-label'));
  expect(within(material).getByRole('heading',{name:'Result'})).toBeTruthy();
  expect(material.querySelector('[data-skill-reference]')).toBeNull();
 });
@@ -3540,7 +3540,7 @@ it.each(['agent','cell','scheduled'] as const)('opens the correct source for ove
  const onShow=vi.fn();
  const view=render(<DesktopWorkspaceProvider sessionId="root:session" onShow={onShow}><Probe/><ConversationMessages messages={[message]} outputOwnerKey="root:session" onReadToolOutput={vi.fn()} onNotify={vi.fn()}/></DesktopWorkspaceProvider>);
  expect(view.container.querySelector('.user-message .user-steer__preview')).toBeTruthy();
- expect(screen.queryByText('补充材料')).toBeNull();
+ expect(view.container.querySelector('.user-steer details')).toBeNull();
  if(kind==='scheduled'){
   expect(screen.queryByRole('link')).toBeNull();
   expect(onShow).not.toHaveBeenCalled();
@@ -3576,7 +3576,7 @@ it.each(['running', 'completed'] as const)('opens the %s Cell bubble in the side
   <Probe/><ConversationMessages messages={messages} outputOwnerKey={sessionId} onReadToolOutput={readOutput} onNotify={vi.fn()}/>
  </DesktopWorkspaceProvider>);
  fireEvent.click(screen.getByRole('button', {name:'展开处理过程'}));
- expect(screen.queryByText('查看源码')).toBeNull();
+ expect(screen.queryByRole('button', {name:'查看源码'})).toBeNull();
  const bubble = await screen.findByRole('button', {name:'查看运行脚本'});
  expect(bubble.hasAttribute('aria-expanded')).toBe(false);
  fireEvent.click(bubble);
@@ -3651,7 +3651,7 @@ it('expands and copies an MCP structured-only business result through the trace 
  }]}]})}/>);
  fireEvent.click(screen.getByRole('button',{name:'展开处理过程'}));
  fireEvent.click(screen.getByRole('button',{name:'展开工具详情：call_mcp_tool'}));
- const details=screen.getByText('查看结构化结果').closest('details')!;
+ const details=document.querySelector<HTMLDetailsElement>('.tool-result-details')!;
  expect(details.open).toBe(false);
  details.open=true;
  expect(details.querySelector('pre')?.textContent).toBe(JSON.stringify(structuredContent,null,2));

@@ -85,12 +85,14 @@ def test_registration_failure_cannot_leave_current_execution():
         runner._active_execution = None
         runner._live_bus = LiveAgentEventBus()
         execution = execution_slot()
+        admission_error = RuntimeError()
         def fail(identity):
-            raise RuntimeError('execution admission failed')
+            raise admission_error
         execution.set_draft_identity = fail
-        with pytest.raises(RuntimeError, match='admission failed'):
+        with pytest.raises(RuntimeError) as raised:
             await runner._collect_model(execution.request, execution=execution,
                 permit=None, proposed_entry_id=random_id('entry'))
+        assert raised.value is admission_error
         assert runner._active_execution is None
     asyncio.run(run())
 
@@ -115,13 +117,28 @@ def test_final_public_detail_is_scrubbed_after_retry_summary_is_composed():
     failed = execution._provider_failure(error)
     assert len(seen) == 1 and secret in seen[0]
     assert secret not in failed.public_detail
-    assert 'Concrete cause remains inspectable' in failed.public_detail
-    assert 'retries=0/5' in failed.public_detail
-    assert 'decision=unsafe_to_replay' in failed.public_detail
+    assert error.message in failed.public_detail
+    assert failed.error.retry_summary == summary
+    assert summary.skipped_reason in failed.public_detail
+    assert failed.public_detail == seen[0].replace(secret, '[redacted]')
+    # Both the retry count and the allowed retries affect the displayed detail.
+    for changes in (
+        dict(max_attempts=7),
+        dict(final_attempt=2, retry_count=1, attempts=(
+            dict(attempt=1, max_attempts=6, reason="transport_error", retry_after_exceeded=False),
+        )),
+    ):
+        changed = ProviderRetrySummaryFact(**{**summary.model_dump(), **changes})
+        other = sanitize_provider_failure(message=error.message,
+            code_hint='provider_transport_error', retry_summary=changed)
+        detail = execution._provider_failure(other).public_detail
+        assert detail != failed.public_detail
+        assert secret not in detail
 
 
 @pytest.mark.parametrize('operation', ['stop', 'close', 'close_locked'])
 def test_provider_cancellation_precedes_blocked_cell_join(operation):
+    from pulsara_agent.computer_use.runtime import ComputerRuntime
     from pulsara_agent.conversation_kernel.cancellation import ActiveTurnCancellationIntent
     from pulsara_agent.conversation_kernel.host import KernelHostSession
     from pulsara_agent.model_input.contracts import ModelInputScopeKind
@@ -132,6 +149,9 @@ def test_provider_cancellation_precedes_blocked_cell_join(operation):
         provider_settlement = asyncio.Event()
         joining_cells = asyncio.Event()
         blocked_cell_join = asyncio.Event()
+        computer = ComputerRuntime(session_id=random_id('session'))
+        cell_id = random_id('cell')
+        computer.cell_started(cell_id, snapshot=None, cancelled=asyncio.Event())
         actions = []
         async def provider():
             try:
@@ -147,7 +167,10 @@ def test_provider_cancellation_precedes_blocked_cell_join(operation):
             actions.append('join')
             joining_cells.set()
             await blocked_cell_join.wait()
-        host = SimpleNamespace(
+        host = object.__new__(KernelHostSession)
+        vars(host).update(
+            session_id=computer.session_id,
+            _computer=computer,
             _lock=asyncio.Lock(), _close_async_lock=asyncio.Lock(), _closed=False,
             _pending_workspace_recreated=None, _pending_process_controls={},
             _active_task=task, _active_turn_id=turn_id,
@@ -177,8 +200,6 @@ def test_provider_cancellation_precedes_blocked_cell_join(operation):
                 mark_all_stopped=lambda: actions.append('mark_all'),
                 stop_turn=cell_join, aclose=cell_join),
         )
-        host._request_close_cancellation = lambda: KernelHostSession._request_close_cancellation(host)
-        host._stop_close_admission = lambda: KernelHostSession._stop_close_admission(host)
         owner = None
         try:
             if operation == 'stop':
@@ -193,21 +214,21 @@ def test_provider_cancellation_precedes_blocked_cell_join(operation):
                     attempts.append(attempt)
                     return attempt
                 host._install_control_attempt_locked = install
-                host._execute_stop_turn_attempt = lambda attempt, owner: KernelHostSession._execute_stop_turn_attempt(host, attempt, owner)
-                result = await KernelHostSession.request_stop_turn(host,
+                result = await host.request_stop_turn(
                     command_id=random_id('command'), admission_deadline_ms=1000,
-                    expected_session_id=random_id('session'), expected_host_session_id=random_id('host'),
+                    expected_session_id=computer.session_id, expected_host_session_id=host.host_session_id,
                     target_turn_id=turn_id)
                 assert result is pending
                 # Acceptance itself cancels; a separately scheduled control owner
                 # need not run first to make Stop effective.
                 assert task.cancelling() == 1
+                assert computer._cells[cell_id].revoked.is_set()
                 owner = attempts[0].task
                 assert actions[0] == ('mark_turn', turn_id)
             else:
                 if operation == 'close_locked':
                     await host._lock.acquire()
-                owner = asyncio.create_task(KernelHostSession.aclose(host, deadline_monotonic=999999999999))
+                owner = asyncio.create_task(host.aclose(deadline_monotonic=999999999999))
             await asyncio.wait_for(joining_cells.wait(), 1)
             await asyncio.wait_for(cancelled.wait(), 1)
             assert actions[0] == (('mark_turn', turn_id) if operation == 'stop' else 'mark_all')

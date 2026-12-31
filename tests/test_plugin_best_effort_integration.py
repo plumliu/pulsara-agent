@@ -106,7 +106,8 @@ def test_native_openai_hook_source_can_be_queried_and_reviewed(tmp_path, overlay
         assert trust.disposition.value == 'TRUSTED'
         state = service.plugins._store().read_state(service.plugins._store().layout(installed.identity))
         assert not state.enabled
-        with pytest.raises(ValueError, match='declared configuration'):
+        assert (installed.package_root / 'hooks/first.json').is_file()
+        with pytest.raises(ValueError):
             await service.prepare({
                 'action': 'TRUST_HOOK_SOURCE',
                 'target': {'kind': 'HOOK_SOURCE', 'config_path': str(installed.package_root / 'hooks/first.json')},

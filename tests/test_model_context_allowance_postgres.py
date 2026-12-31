@@ -517,8 +517,10 @@ def test_headroom_decision_failure_releases_handle_before_next_turn(
     original_close = PreparedProviderHeadroomAdmission.close
     closed = []
 
+    failure = ValueError("injected headroom decision failure")
+
     def fail_decision(*_args, **_kwargs):
-        raise ValueError("injected headroom decision failure")
+        raise failure
 
     def record_close(admission):
         original_close(admission)
@@ -537,15 +539,16 @@ def test_headroom_decision_failure_releases_handle_before_next_turn(
         )
         try:
             await session.update_model_call_binding(test_model_binding(runtime))
-            with pytest.raises(ValueError, match="injected headroom"):
+            with pytest.raises(ValueError) as caught:
                 await session.run_turn(
                     PromptContent.text("read the sample"),
                     command_id=derive_id("command", "test-fixture", 'command:u3576yuqmhqziyfhuaeudkcuza' + uuid4().hex),
                 )
+            assert caught.value is failure
             assert calls == 1
             assert closed
             for admission in closed:
-                with pytest.raises(RuntimeError, match="consumed"):
+                with pytest.raises(RuntimeError):
                     admission.take_handle()
             monkeypatch.setattr(
                 CompactionCoordinator,

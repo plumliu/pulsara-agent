@@ -1,5 +1,5 @@
 // Evaluated only by QuickJS; potentially user-controlled getters/toJSON stay timed.
-((invokeHost, prepareHost, discardHost, outputHost, names, diagnosticChars, decisionAvailable, runAgentFields, nameHintHost) => {
+((invokeHost, prepareHost, discardHost, outputHost, names, diagnosticChars, decisionAvailable, runAgentFields, nameHintHost, computerMethods) => {
   'use strict';
   if (typeof decisionAvailable !== 'boolean') throw new TypeError('Code Mode Decision availability must be a boolean');
   const stringify = JSON.stringify, parse = JSON.parse, apply = Reflect.apply;
@@ -15,6 +15,8 @@
   const NativePromise = Promise, NativeSet = Set, NativeString = String, NativeNumber = Number;
   const NativeError = Error, NativeTypeError = TypeError, NativeRangeError = RangeError;
   const setHas = Set.prototype.has, setAdd = Set.prototype.add, setDelete = Set.prototype.delete;
+  const observationParts = new WeakMap(), partGet = WeakMap.prototype.get, partSet = WeakMap.prototype.set;
+  let hasObservation = false;
   const codePointAt = String.prototype.codePointAt, slice = String.prototype.slice;
   const join = Array.prototype.join;
   const each = (array, callback) => {
@@ -37,7 +39,7 @@
     if(callbackFailure) throw new NativeTypeError('Asynchronous parameter callback invalidated this Cell tool submission');
     if(preparing) throw new NativeTypeError('Tool calls are forbidden in parameter functions');
   }
-  function jsonClone(value, seen = new NativeSet()) {
+  function jsonClone(value, computer, seen = new NativeSet()) {
     if(value === null || typeof value === 'boolean') return value;
     if(typeof value === 'string') return argumentString(value);
     if(typeof value === 'number') {
@@ -56,25 +58,62 @@
     each(ownKeys(value), key => {
       if(typeof key !== 'string') throw new NativeTypeError('Bridge rejects Symbol keys');
       argumentString(key);
+      if(computer && (key === '__proto__' || key === 'constructor' || key === 'prototype'))
+        throw new NativeTypeError('Computer arguments reject prototype keys');
       if(array && key === 'length') return;
       const number = array ? NativeNumber(key) : 0;
       if(array && (!numberInteger(number) || number < 0 || NativeString(number) !== key || number >= length))
         throw new NativeTypeError('Bridge rejects array properties');
-      copy[key] = jsonClone(value[key], seen);
+      copy[key] = jsonClone(value[key], computer, seen);
     });
     if(array && keys(copy).length !== length) throw new NativeTypeError('Bridge rejects sparse arrays');
     apply(setDelete, seen, [value]);
     return copy;
   }
-  const encode = value => stringify(jsonClone(value));
-  function outputValue(value) {
-    if(typeof value === 'string') return {type:'text',value};
-    if(value === undefined) return {type:'text',value:'undefined'};
-    const encoded = stringify(value);
-    if(encoded === undefined) throw new NativeTypeError('Output value is not JSON serializable');
-    return {type:'value',value:parse(encoded)};
+  const encode = (value, computer = false) => stringify(jsonClone(value, computer));
+  // Only the Worker can call this parser, before resolving a real computer
+  // Promise. A cloned or independently constructed part has no provenance.
+  function parseComputer(json) {
+    const result = parse(json);
+    if(result && hasOwn(result, 'meta') && result.meta && hasOwn(result.meta, 'tree')
+        && result.meta.status === 'SUCCESS' && typeof result.meta.observationId === 'string'
+        && hasOwn(result, 'content') && arrayIsArray(result.content)) {
+      hasObservation = true;
+      each(result.content, (part, index) => {
+        apply(partSet, observationParts, [part, {id:result.meta.observationId, index}]);
+      });
+    }
+    return result;
   }
-  function render(value) { return stringify([outputValue(value)]); }
+  function outputValue(value) {
+    if(typeof value === 'string' || value === undefined)
+      return '{"type":"text","value":' + stringify(value === undefined ? 'undefined' : value) + '}';
+    // Identify original parts during the one timed serialization. Never
+    // reread getters or let a guest toJSON replace the private annotations.
+    let ordinal = 0;
+    const parts = setPrototypeOf([], null);
+    const encoded = stringify(value, hasObservation ? (_key, item) => {
+      if(item !== null && typeof item === 'object') {
+        const part = apply(partGet, observationParts, [item]);
+        if(part) parts[parts.length] = setPrototypeOf([ordinal, part.id, part.index], null);
+        ordinal++;
+      }
+      return item;
+    } : undefined);
+    if(encoded === undefined) throw new NativeTypeError('Output value is not JSON serializable');
+    if(parts.length) {
+      // Boxed primitives reach the replacer as objects but serialize as scalars.
+      // Any ordinal mismatch makes this argument unusable as evidence.
+      parse(encoded, (_key, item) => {
+        if(item !== null && typeof item === 'object') ordinal--;
+        return item;
+      });
+      if(ordinal !== 0) parts.length = 0;
+    }
+    return '{"type":"value","value":' + encoded +
+      (parts.length ? ',"computer_parts":' + stringify(parts) : '') + '}';
+  }
+  function render(value) { return '[' + outputValue(value) + ']'; }
   function freezeTree(value) {
     if(value && typeof value === 'object') {
       each(keys(value), key => freezeTree(value[key]));
@@ -82,17 +121,39 @@
     }
     return value;
   }
+  let rejectedSelection = false;
   function call(name, parameters, preparation = null) {
     requireToolSubmission();
-    return invokeHost(name, encode(parameters), preparation);
+    const desktop = name === 'computer';
+    let json;
+    try {
+      json = encode(parameters, desktop);
+      const promise = invokeHost(name, json, preparation, desktop && rejectedSelection);
+      if(desktop) rejectedSelection = false;
+      return promise;
+    } catch(error) {
+      // Even a locally rejected select must fence the next implicit operation.
+      // Carry the fact on the next real submission, without an extra call.
+      if(desktop && parameters.method === 'select') rejectedSelection = true;
+      if(desktop && json === undefined && error instanceof NativeTypeError)
+        throw toolError({code:'invalid_arguments', message:error.message});
+      throw error;
+    }
+  }
+  function toolError(value) {
+    const error = new NativeError(value.message);
+    error.name='ToolError';error.code=value.code;
+    if(hasOwn(value, 'result')) error.result=value.result;
+    return error;
   }
   async function rejectUnknownName(kind, name) {
     requireToolSubmission();
-    const label = kind === 'tool' ? 'tool' : 'run_agent assignment field';
+    const label = kind === 'tool' ? 'tool' : kind === 'computer' ? 'computer method' : 'run_agent assignment field';
     // Capture the calling source before awaiting the host's pure diagnostic.
     const error = new NativeTypeError(`Unknown ${label} ${stringify(name)}.`);
     const match = await nameHintHost(encode({kind, name}));
     if(match !== null) error.message += ` Did you mean ${stringify(match)}?`;
+    else if(kind === 'computer') error.message += ' Available methods: ' + apply(join, computerMethods, [', ']);
     throw error;
   }
   const tools = create(null);
@@ -176,31 +237,36 @@
     };
   }
   each(names, name => freeze(tools[name]));
-  freeze(tools);
-  defineProperty(globalThis, 'tools', {value: new Proxy(tools, {get(target, name) {
-    if(hasOwn(target, name)) return target[name];
-    // Promise assimilation, JSON rendering and symbol introspection aren't tool lookups.
-    if(typeof name !== 'string' || name === 'then' || name === 'toJSON') return undefined;
-    return freeze(() => rejectUnknownName('tool', name));
-  }})});
+  function installDirectory(globalName, directory, kind) {
+    defineProperty(globalThis, globalName, {value: new Proxy(freeze(directory), {get(target, name) {
+      if(hasOwn(target, name)) return target[name];
+      // Promise assimilation, JSON rendering and symbol introspection aren't tool lookups.
+      if(typeof name !== 'string' || name === 'then' || name === 'toJSON') return undefined;
+      if(kind === 'tool' ? name === 'computer' : name === 'call' || name === 'raw') return undefined;
+      return freeze(() => rejectUnknownName(kind, name));
+    }})});
+  }
+  installDirectory('tools', tools, 'tool');
+  if(computerMethods !== null) {
+    const computer = create(null);
+    each(computerMethods, method => {
+      computer[method] = freeze(async (...args) => call('computer', {method, args}));
+    });
+    installDirectory('computer', computer, 'computer');
+  }
   defineProperty(globalThis, 'console', {value: freeze({log(...values) {
-    const frozen = [];
+    const frozen = setPrototypeOf([], null);
     each(values, value => frozen[frozen.length] = outputValue(value));
-    outputHost('log', stringify(frozen));
+    outputHost('log', '[' + apply(join, frozen, [',']) + ']');
   }})});
   return {
-    render, parse,
+    render, parse, parseComputer,
     deferred: () => {
       let resolve, reject;
       const promise = new NativePromise((a,b) => {resolve=a;reject=b;});
       return {promise,resolve,reject};
     },
-    error: value => {
-      const error = new NativeError(value.message);
-      error.name='ToolError';error.code=value.code;
-      if(hasOwn(value, 'result')) error.result=value.result;
-      return error;
-    },
+    error: toolError,
     diagnose: value => {
       if(value !== null && (typeof value === 'object' || typeof value === 'function')) {
         const result = {name:NativeString(value.name ?? 'Error'),message:NativeString(value.message ?? value)};

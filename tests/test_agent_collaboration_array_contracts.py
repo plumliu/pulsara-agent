@@ -55,7 +55,8 @@ def test_single_and_multiple_dispatch_use_same_ordered_envelope():
         refs["agents"][0] == refs["agents"][1] and refs["works"][0] != refs["works"][1]
     )
     arguments["members"].reverse()
-    with pytest.raises(ValueError, match="identities"):
+    validate_collaboration_parameters("run_agent", arguments)
+    with pytest.raises(ValueError):
         validate_batch_identities(arguments, refs)
 
 

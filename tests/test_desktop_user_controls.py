@@ -59,8 +59,10 @@ def test_observer_writes_report_chat_control_ownership_before_dispatch(tmp_path,
                     result = await response.json()
                     assert response.status == 409
                     assert result["error"]["code"] == "CHAT_CONTROLLER_REQUIRED"
-                    assert result["error"]["message"] == "当前窗口没有会话控制权，请重新连接。"
+                    assert result["error"]["retryable"] is True
                 assert observer.requests == []
+                assert observer.role == "observer"
+                assert observer.session_id not in bridge._controller_by_session
         finally:
             await server.aclose()
             await bridge.aclose()

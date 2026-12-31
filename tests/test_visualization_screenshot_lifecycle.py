@@ -58,8 +58,10 @@ def test_startup_stays_inside_the_original_render_deadline_without_sdk_children(
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
         owner = screenshot.VisualizationScreenshotOwner()
-        with pytest.raises(screenshot.VisualizationScreenshotError, match="PREVIEW_DEADLINE_EXPIRED" if worker == "no-handshake" else "PREVIEW_WORKER_START_FAILED"):
-            await owner.render(b"<main>Hello</main>", deadline_monotonic=monotonic() + 0.1)
+        with pytest.raises(screenshot.VisualizationScreenshotError) as raised:
+            await owner.render(b"<main>Hello</main>", deadline_monotonic=monotonic() + (0.1 if worker == "no-handshake" else 10))
+        expected = TimeoutError if worker == "no-handshake" else asyncio.IncompleteReadError
+        assert isinstance(raised.value.__cause__, expected)
         await owner.aclose()
         assert owner.local_children_stopped and not owner._processes
 
@@ -145,12 +147,17 @@ def test_real_chromium_cleanup_uses_the_original_sdk_owner(monkeypatch, tmp_path
                     with pytest.raises(asyncio.CancelledError):
                         await rendering
                 else:
-                    with pytest.raises(screenshot.VisualizationScreenshotError, match="PREVIEW_CLOSE_UNCONFIRMED" if outcome == "sdk-close-failure" else "PREVIEW_DEADLINE_EXPIRED"):
+                    with pytest.raises(screenshot.VisualizationScreenshotError) as raised:
                         await rendering
+                    if outcome == "sdk-close-failure":
+                        assert raised.value.args == ("PREVIEW_CLOSE_UNCONFIRMED",)
+                    else:
+                        assert isinstance(raised.value.__cause__, TimeoutError)
                 await assert_browser_exited(info)
                 if outcome == "sdk-close-failure":
-                    with pytest.raises(screenshot.VisualizationScreenshotError, match="PREVIEW_CLOSE_UNCONFIRMED"):
+                    with pytest.raises(screenshot.VisualizationScreenshotError) as closing:
                         await owner.aclose()
+                    assert closing.value.args == raised.value.args
                     assert not owner.local_children_stopped and owner._processes
                 else:
                     await owner.aclose()

@@ -2,13 +2,9 @@
 
 [简体中文](INSTALL.zh-CN.md) · [Build from source](DEVELOPMENT.md)
 
-## Download 0.2.0-alpha.4
+## Download
 
-| System | Installer |
-| --- | --- |
-| macOS 15+, Apple Silicon | [Download DMG](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.4/Pulsara-0.2.0-alpha.4-macos-arm64.dmg) |
-
-The 0.2.0-alpha.4 release provides a macOS Apple Silicon DMG. For Windows + WSL and Ubuntu source builds, see the [development guide](DEVELOPMENT.md).
+Choose the DMG for macOS 15 or later on Apple Silicon from [published releases](https://github.com/plumliu/pulsara-agent/releases). Check the version on the release page. To build the current source (0.3.0), Windows with WSL or Ubuntu, see the [development guide](DEVELOPMENT.md).
 
 ## macOS
 
@@ -19,6 +15,14 @@ The 0.2.0-alpha.4 release provides a macOS Apple Silicon DMG. For Windows + WSL 
 If macOS reports that the application is damaged, download the current DMG again. Include the output of `codesign --verify --deep --strict --verbose=2 /Applications/Pulsara.app` in an issue if verification still fails.
 
 macOS separately controls access to Desktop, Documents and other protected folders. Choose the folders you need in System Settings → Privacy & Security → Files & Folders. [Apple file-access guidance](https://support.apple.com/guide/mac-help/mchld5a35146/mac). After re-signing, an existing Full Disk Access grant may no longer match the app. If system logs report a code-requirement mismatch, remove the old entry and add the current Pulsara app to renew that grant. Full Disk Access covers the entire disk; choose the scope you need.
+
+### Desktop control on macOS
+
+Choosing Full Access (完全访问) in the main session lets the agent edit files and operate your desktop through Code Mode for that turn. You can skip the first-run guide. Open Settings → General → System Permissions (设置 → 通用 → 系统权限) at any time to check and request Accessibility for controls and input, or Screen Recording for window screenshots. Screen text, screenshots and input may enter local history and model context.
+
+Enable Pulsara in macOS System Settings → Privacy & Security. If missing, use the plus button to select Pulsara from Applications. Returning to Pulsara refreshes its status. If macOS requires a restart, save your work, quit Pulsara completely and reopen it. Folder access is managed separately.
+
+Open 桌面控制 (Desktop Control) or the menu bar icon during use to see who has control and why the agent paused. Choose 我来接管 (Take Over) to stop desktop actions and capture immediately. Pulsara releases any keys and mouse buttons it holds. If the menu reports an uncertain release, check the keyboard and mouse first. When ready, send a message in the main session. The agent regains control automatically on the new turn and must select the window again.
 
 ## Windows + WSL2
 
@@ -48,7 +52,7 @@ On Windows, these data paths belong to the Linux user. The Windows app-data dire
 
 Fully quit Pulsara before updating; closing its window leaves it running in the background. On macOS, replace the app in Applications. On Windows, run the new installer. The installer refuses to continue if tasks or database maintenance have not settled.
 
-**Back up your data before upgrading from alpha.3 or earlier.** The database schema has changed. Databases created by previous releases require a reset at startup. This permanently deletes local settings, sessions, attachments and quick-start files in the data directory. There is no automatic migration.
+**Pulsara does not automatically migrate incompatible databases.** If you need to retain your data, quit the app and leave the reset unconfirmed.
 
 The Windows uninstaller offers two choices. Both remove the app and its WSL runtime resources:
 

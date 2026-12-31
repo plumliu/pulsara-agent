@@ -7,7 +7,6 @@ condensed request; its subsequent 413 remains a stable byte-limit decision.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -15,7 +14,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import re
 import socket
 from threading import Event, Thread
 from time import monotonic
@@ -27,6 +25,7 @@ import pytest
 from pulsara_agent.conversation_kernel.compaction.contracts import (
     ResolvedCompactionPolicy,
 )
+from pulsara_agent.conversation_kernel.compaction.prompt import compaction_summary_request
 from pulsara_agent.conversation_kernel.host import KernelHostCore
 from pulsara_agent.conversation_kernel.execution_watchdogs import (
     KernelExecutionWatchdogPolicy,
@@ -39,6 +38,7 @@ from pulsara_agent.llm.retry import LLMRetryConfig
 from pulsara_agent.primitives.permission import PermissionMode
 from pulsara_agent.workspace_identity import HostWorkspaceInput
 from tests.dogfood.run_compaction_request_start_dogfood import _seed_history
+from tests.support.sdk_transport import document_messages
 from tests.support.model_config import (
     test_model_binding,
     test_model_limits,
@@ -51,8 +51,6 @@ _SUMMARY = (
     "The historical investigation is complete. Continue the current exact request."
 )
 _CURRENT = "HTTP413_CURRENT_INPUT: " + "new evidence for the current request; " * 3600
-_SUMMARY_MARKER = "The material designated H is the earlier history to summarize."
-_SNAPSHOT_MARKER = "The following is a summary of earlier history."
 _AGENT_FIRST = "LOCAL_AGENT_FIRST_WORK"
 _AGENT_SECOND = "LOCAL_AGENT_SECOND_WORK " + "current task evidence; " * 2400
 _AGENT_HISTORY = "AGENT_VALIDATED_HISTORY " + "complete investigation evidence; " * 8000
@@ -88,9 +86,9 @@ class ByteGate:
 
     def response(self, path: str, body: bytes) -> CapturedRequest:
         document = json.loads(body)
-        text = body.decode("utf-8")
-        summary = _SUMMARY_MARKER in text
-        condensed = _SNAPSHOT_MARKER in text and not summary
+        messages = document_messages(document)
+        summary = any(compaction_summary_request() in text for _, text in messages)
+        condensed = not summary and any(_SUMMARY in text for _, text in messages)
         status = self.oversized_status if len(body) > self.byte_limit else 200
         if (
             condensed
@@ -498,20 +496,7 @@ async def _run_host(
 
 
 def _messages(request):
-    messages = request.document.get("messages", request.document.get("input"))
-    assert isinstance(messages, list)
-    result = []
-    for message in messages:
-        content = message.get("content", "")
-        text = (
-            content
-            if isinstance(content, str)
-            else "".join(
-                part.get("text", "") for part in content if isinstance(part, dict)
-            )
-        )
-        result.append((message.get("role"), text))
-    return result
+    return document_messages(request.document)
 
 
 def _assert_native_retention(retry, snapshot, fresh, original_texts):
@@ -526,16 +511,16 @@ def _assert_native_retention(retry, snapshot, fresh, original_texts):
     assert payload["retained_entry_ids"]
     assert len(payload["retained_entry_ids"]) == len(set(payload["retained_entry_ids"]))
     messages = _messages(retry)
-    snapshots = [(role, text) for role, text in messages if _SNAPSHOT_MARKER in text]
-    assert snapshots == [("user", _SNAPSHOT_MARKER + "\n\n" + _SUMMARY)]
+    (summary_role, summary_text), = [(role, text) for role, text in messages if _SUMMARY in text]
+    assert summary_role == "user" and summary_text.count(_SUMMARY) == 1
     assert [(role, text) for role, text in messages if _CURRENT in text] == [
         ("user", _CURRENT)
     ]
     retained = [(role, text) for role, text in messages if "Historical source " in text]
     assert retained == [("user", text) for text in original_texts]
-    assert all(not text.startswith('"') for _, text in retained)
-    assert "Historical source " not in snapshots[0][1]
-    assert _CURRENT not in snapshots[0][1]
+    assert all(entry_id not in summary_text for entry_id in payload["retained_entry_ids"])
+    assert "Historical source " not in summary_text
+    assert _CURRENT not in summary_text
     assert payload["continuation"]["active_request_entry_id"] == next(
         row["id"] for row in fresh if row["entry_kind"] == "USER_MESSAGE"
     )
@@ -564,6 +549,46 @@ def _assert_wire(gate, api):
 def test_real_http413_compacts_once_then_retries_smaller(
     tmp_path, monkeypatch, isolated_migrated_postgres_database, api, error_format
 ):
+    from pulsara_agent.conversation_kernel.compaction import coordinator
+    from pulsara_agent.conversation_kernel.provider_dispatch import ProviderDispatchCoordinator
+
+    owner = coordinator.CompactionCoordinator
+    publisher = coordinator.CanonicalContentPublisher
+    describe = publisher.describe
+    freeze = owner._freeze_compaction_runtime_source
+    settle = owner._settle_compaction_adoption
+    bind = ProviderDispatchCoordinator.bind_selected_compaction_candidate
+    published, deadlines, confirmed, bound = [], [], [], []
+
+    def describe_snapshot(self, **kwargs):
+        content = describe(self, **kwargs)
+        if kwargs["media_type"] == coordinator.CONTEXT_SNAPSHOT_MEDIA_TYPE:
+            published.append(monotonic())
+        return content
+
+    async def freeze_runtime(self, **kwargs):
+        if published and not confirmed:
+            deadlines.append(kwargs["deadline"])
+        return await freeze(self, **kwargs)
+
+    async def settle_adoption(self, **kwargs):
+        confirmation = await settle(self, **kwargs)
+        confirmed.append(confirmation)
+        return confirmation
+
+    def bind_successor(self, *, family, selected):
+        assert family.owns_execution_authority
+        read = selected.wire_candidate.canonical_read
+        assert read == family.first_candidate_read
+        bound.append((tuple(confirmed), read.compile_snapshot.canonical_input.identity))
+        dispatch = bind(self, family=family, selected=selected)
+        assert not family.owns_resource_authority
+        return dispatch
+
+    monkeypatch.setattr(publisher, "describe", describe_snapshot)
+    monkeypatch.setattr(owner, "_freeze_compaction_runtime_source", freeze_runtime)
+    monkeypatch.setattr(owner, "_settle_compaction_adoption", settle_adoption)
+    monkeypatch.setattr(ProviderDispatchCoordinator, "bind_selected_compaction_candidate", bind_successor)
     gate = ByteGate(error_format=error_format, evidence_label="success-" + error_format)
     result, failure, fresh, snapshots = asyncio.run(
         _run_host(
@@ -580,6 +605,13 @@ def test_real_http413_compacts_once_then_retries_smaller(
     summaries = [request for request in gate.requests if request.summary]
     retries = [request for request in gate.requests if request.condensed]
     assert len(summaries) == len(retries) == len(snapshots) == 1
+    assert deadlines[0] >= published[0] + ResolvedCompactionPolicy().planning_attempt_seconds
+    confirmation, = confirmed
+    assert confirmation.kind is coordinator.CompactionConfirmationKind.FULL
+    assert confirmation.candidate.snapshot.snapshot_id == snapshots[0]["id"]
+    (prior_confirmations, identity), = bound
+    assert prior_confirmations == (confirmation,)
+    assert identity.context_binding_revision_id == confirmation.candidate.binding.binding_revision_id
     assert summaries[0].status == retries[0].status == 200
     assert len(retries[0].raw) < len(original.raw)
     assert _CURRENT.encode() not in summaries[0].raw
@@ -599,6 +631,17 @@ def test_real_http413_compacts_once_then_retries_smaller(
 def test_real_http413_failure_boundaries(
     tmp_path, monkeypatch, isolated_migrated_postgres_database, api, case
 ):
+    from pulsara_agent.conversation_kernel.compaction import coordinator
+
+    promoted = []
+    promote = coordinator.promote_compaction_summary_call
+
+    def capture_summary(semantic, **kwargs):
+        call = promote(semantic, **kwargs)
+        promoted.append(semantic.source_proof)
+        return call
+
+    monkeypatch.setattr(coordinator, "promote_compaction_summary_call", capture_summary)
     gate = ByteGate(
         evidence_label=case,
         byte_limit=230_000 if case == "summary_413" else 300_000,
@@ -634,14 +677,12 @@ def test_real_http413_failure_boundaries(
         assert b"SOURCE_0" in summaries[0].raw and b"SOURCE_7" in summaries[0].raw
         # H-only would fit this same byte gate, yet recovery must not issue it.
         request = summaries[0]
-        instruction = next(
-            text for _, text in _messages(request) if _SUMMARY_MARKER in text
-        )
-        match = re.search(
-            r"Message ordinals (\([^)]*\)) are exact retained", instruction
-        )
-        assert match, instruction
-        reference_ordinals = set(ast.literal_eval(match.group(1)))
+        proof, = promoted
+        assert proof.projection is None and proof.reference_message_indices
+        reference_ordinals = {
+            index for index, source in enumerate(proof.source_message_indices)
+            if source in proof.reference_message_indices
+        }
         document = dict(request.document)
         key = "messages" if api == APIS[0] else "input"
         ordinal = -1

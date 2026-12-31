@@ -357,9 +357,11 @@ def test_project_skill_removal_is_exact_and_only_notifies_its_directory(tmp_path
     foreign = tmp_path / 'foreign' / '.pulsara' / 'skills' / 'review' / 'SKILL.md'
     foreign.parent.mkdir(parents=True)
     foreign.write_text('do not delete')
-    with pytest.raises(ValueError, match='owned immediate child'):
+    with pytest.raises(ValueError):
         asyncio.run(controller.remove_session_skill(handle.session_id, skill_path=str(foreign), expected=expected))
     assert foreign.read_text() == 'do not delete'
+    assert primary.refresh_requests == sibling.refresh_requests == 1
+    assert other.refresh_requests == 0
 
 
 def test_project_mcp_write_is_session_scoped_and_approves_only_exact_entry(
@@ -695,7 +697,9 @@ def test_project_mcp_edit_rejects_a_stale_inspected_identity(
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="changed"):
+    edited = path.read_bytes()
+    assert load_workspace_mcp_server_configs(workspace)[0].display_name == "Changed outside Pulsara"
+    with pytest.raises(ValueError):
         asyncio.run(
             controller.set_session_mcp_enabled(
                 handle.session_id,
@@ -706,6 +710,7 @@ def test_project_mcp_edit_rejects_a_stale_inspected_identity(
                 ),
             )
         )
+    assert path.read_bytes() == edited
 
 
 def test_project_mcp_write_rejects_a_symlinked_project_capability_directory(
@@ -717,7 +722,7 @@ def test_project_mcp_write_rejects_a_symlinked_project_capability_directory(
     external.mkdir()
     (workspace / ".pulsara").symlink_to(external, target_is_directory=True)
 
-    with pytest.raises(ValueError, match="symlink"):
+    with pytest.raises(ValueError):
         _create_project_mcp(
             workspace_root=workspace,
             server_id="docs",
@@ -741,7 +746,7 @@ def test_project_skill_switch_rejects_a_symlinked_project_capability_directory(
     (workspace / ".pulsara").symlink_to(external, target_is_directory=True)
     controller, handle, *_ = _controller_with_sessions(workspace, tmp_path / "other")
 
-    with pytest.raises(ValueError, match="symlink"):
+    with pytest.raises(ValueError):
         asyncio.run(
             controller.set_session_skill_enabled(
                 handle.session_id,

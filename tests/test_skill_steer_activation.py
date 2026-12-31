@@ -141,8 +141,7 @@ def test_adopted_user_batch_preserves_skill_references(
         assert latest.messages[: len(first.messages)] == first.messages
     delivered_users = [
         join_text_content(message.content)
-        for message in latest.messages
-        if message.role is MessageRole.USER
-        and "pulsara_runtime_observation" not in join_text_content(message.content)
+        for message, placement in zip(latest.messages, latest.message_placements, strict=True)
+        if message.role is MessageRole.USER and placement.origin_entry_id is not None
     ]
     assert delivered_users[-len(messages):] == list(messages)

@@ -9,6 +9,10 @@ import pytest
 
 from pulsara_agent.identity import random_id
 from pulsara_agent.llm.input import PromptContent, text_part_values
+from pulsara_agent.model_input.contracts import (
+    ModelInputCompileFailureKind,
+    StructuredModelInputCompileError,
+)
 from tests.support.round3 import ScriptedKernelModel
 from tests.test_round4_plan_host import _open_test_session, _text
 from tests.test_round9_2_hook_integration_postgres import (
@@ -58,6 +62,7 @@ def test_session_start_preparation_failure_retires_context_and_resources(
         release = asyncio.Event()
         handles, borrows, pending, frozen = [], [], [], []
         running = None
+        preparation_error = RuntimeError("Hook context preparation failed")
 
         async def fail_preparation():
             assert pending and pending[0]._committed
@@ -67,7 +72,7 @@ def test_session_start_preparation_failure_retires_context_and_resources(
             assert len(frozen) == (1 if phase == "frozen_context" else 0)
             started.set()
             await release.wait()
-            raise RuntimeError("Hook context preparation failed")
+            raise preparation_error
 
         original_prepare = provider.prepare
 
@@ -142,16 +147,17 @@ def test_session_start_preparation_failure_retires_context_and_resources(
                     root._active_task.cancel()
                     with pytest.raises(asyncio.CancelledError):
                         await asyncio.wait_for(running, 10)
+                elif phase == "pending_context":
+                    release.set()
+                    with pytest.raises(StructuredModelInputCompileError) as failure:
+                        await asyncio.wait_for(running, 10)
+                    assert failure.value.kind is ModelInputCompileFailureKind.SOURCE_CONTRACT_INVALID
+                    assert failure.value.__cause__ is preparation_error
                 else:
                     release.set()
-                    with pytest.raises(Exception) as failure:
+                    with pytest.raises(RuntimeError) as failure:
                         await asyncio.wait_for(running, 10)
-                    causes = []
-                    error = failure.value
-                    while error is not None:
-                        causes.append(str(error))
-                        error = error.__cause__
-                    assert "Hook context preparation failed" in causes
+                    assert failure.value is preparation_error
 
             assert not model.requests
             assert all(item._closed for item in handles)

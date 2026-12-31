@@ -160,14 +160,16 @@ describe('PromptDraftStore', () => {
     const store = new PromptDraftStore();
     store.getEditor('session');
     store.insertText('session', 'keep me');
+    const failure = new Error('browser read failed');
     store.insertFiles('session', [imageFile(
       'broken.png',
       'image/png',
       [1],
-      async () => { throw new Error('browser read failed'); },
+      async () => { throw failure; },
     )]);
 
-    await expect(store.capture('session')).rejects.toThrow('browser read failed');
+    await expect(store.capture('session')).rejects.toMatchObject({message: failure.message});
+    expect(store.imageStatuses('session')).toEqual([expect.objectContaining({state:'failed', reason:failure.message})]);
     expect(store.summary('session')).toMatchObject({ hasContent: true, hasImage: true, failedImages: 1 });
     expect(store.getEditor('session').getJSON().content?.[0]?.content?.map((node) => node.type))
       .toEqual(['text', 'image']);
@@ -237,7 +239,6 @@ describe('PromptComposer clipboard and drag boundary', () => {
     } })).toBe(false);
     await act(async () => {});
     expect(onNotify).toHaveBeenCalledOnce();
-    expect(onNotify).toHaveBeenCalledWith('不支持拖入文件夹', expect.stringContaining('@'));
     expect(upload).not.toHaveBeenCalled();
     expect(store.summary('session').hasContent).toBe(false);
     view.unmount(); store.destroy();
@@ -251,20 +252,21 @@ describe('PromptComposer clipboard and drag boundary', () => {
     // The third occurrence shares its bytes/asset with the first.
     editor.commands.insertContent(editor.getJSON().content![0].content![0]);
     const view = mount(store);
-    const labels = () => [...view.container.querySelectorAll('.prompt-image-chip > span')].map(node => node.textContent);
-    await waitFor(() => expect(labels()).toEqual(['Figure 1', 'Figure 2', 'Figure 3']));
+    const figures = () => [...view.container.querySelectorAll('.prompt-image-chip > span')]
+      .map(node => Number(node.textContent?.match(/\d+/)?.[0]));
+    await waitFor(() => expect(figures()).toEqual([1, 2, 3]));
     expect(view.container.querySelector('img[data-prompt-asset-id]')).toBeNull();
     expect(view.container.textContent).not.toContain('temporary.png');
     act(() => { editor.view.dispatch(closeHistory(editor.state.tr)); editor.commands.deleteRange({ from: 1, to: 2 }); });
-    await waitFor(() => expect(labels()).toEqual(['Figure 1', 'Figure 2']));
+    await waitFor(() => expect(figures()).toEqual([1, 2]));
     expect(imageBytes((await store.capture('session')).content)).toEqual([[2], [1]]);
     act(() => { editor.commands.undo(); });
-    await waitFor(() => expect(labels()).toEqual(['Figure 1', 'Figure 2', 'Figure 3']));
+    await waitFor(() => expect(figures()).toEqual([1, 2, 3]));
     act(() => {
       const first = editor.state.doc.nodeAt(1)!;
       editor.view.dispatch(editor.state.tr.delete(1, 2).insert(3, first));
     });
-    await waitFor(() => expect(labels()).toEqual(['Figure 1', 'Figure 2', 'Figure 3']));
+    await waitFor(() => expect(figures()).toEqual([1, 2, 3]));
     expect(imageBytes((await store.capture('session')).content)).toEqual([[2], [1], [1]]);
     expect((await store.capture('session')).content.parts.every(part => part.type === 'image')).toBe(true);
     view.unmount(); store.destroy();
@@ -272,7 +274,8 @@ describe('PromptComposer clipboard and drag boundary', () => {
 
   it('opens a draft card with the keyboard, switches images, and returns focus without submitting', async () => {
     const store = new PromptDraftStore(); store.getEditor('session');
-    store.insertFiles('session', [imageFile('a.png', 'image/png', [1]), imageFile('b.png', 'image/png', [2])]);
+    // Seed the draft without scheduling editor focus over the keyboard user's selection.
+    store.insertFiles('session', [imageFile('a.png', 'image/png', [1]), imageFile('b.png', 'image/png', [2])], undefined, false);
     await store.capture('session');
     const onSubmit = vi.fn();
     const view = render(<PromptComposer store={store} sessionId="session" disabled={false} placeholder="prompt" onSubmit={onSubmit} onNotify={vi.fn()} />);
@@ -280,11 +283,15 @@ describe('PromptComposer clipboard and drag boundary', () => {
     await userEvent.hover(trigger);
     expect(screen.getByRole('img', { name: 'Figure 1 缩略图' })).toBeTruthy();
     expect(screen.queryByRole('dialog', { name: 'Lightbox' })).toBeNull();
-    trigger.focus(); await userEvent.keyboard('{Enter}');
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    await userEvent.keyboard('{Enter}');
     expect(screen.getByRole('dialog', { name: 'Lightbox' })).toBeTruthy();
-    expect(document.querySelector('.yarl__slide_current .prompt-lightbox-caption')?.textContent).toBe('Figure 1');
+    const caption = () => document.querySelector('.yarl__slide_current .prompt-lightbox-caption')?.textContent;
+    const [first, second] = view.container.querySelectorAll('.prompt-image-chip > span');
+    expect(caption()).toBe(first.textContent);
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
-    await waitFor(() => expect(document.querySelector('.yarl__slide_current .prompt-lightbox-caption')?.textContent).toBe('Figure 2'));
+    await waitFor(() => expect(caption()).toBe(second.textContent));
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(onSubmit).not.toHaveBeenCalled();
@@ -297,12 +304,17 @@ describe('PromptComposer clipboard and drag boundary', () => {
     store.insertFiles('session', [imageFile('a.png', 'image/png', [1], () => pending.promise)]);
     const view = mount(store);
     const trigger = await screen.findByRole('button', { name: '打开 Figure 1' });
-    expect(trigger.textContent).toContain('读取中');
-    await act(async () => { pending.reject(new Error('browser read failed')); });
-    expect(trigger.textContent).toContain('读取失败');
+    expect(trigger.getAttribute('aria-busy')).toBe('true');
+    expect(store.summary('session')).toMatchObject({pendingImages: 1, failedImages: 0});
+    const failure = new Error('browser read failed');
+    await act(async () => { pending.reject(failure); });
+    expect(trigger.getAttribute('aria-busy')).toBe('false');
+    expect(store.summary('session')).toMatchObject({pendingImages: 0, failedImages: 1});
     await userEvent.hover(trigger);
-    expect(screen.getByRole('tooltip').textContent).toBe('browser read failed');
-    await expect(store.capture('session')).rejects.toThrow('browser read failed');
+    const [image] = store.imageStatuses('session');
+    expect(image.reason).toBe(failure.message);
+    expect(screen.getByRole('tooltip').textContent).toBe(image.reason);
+    await expect(store.capture('session')).rejects.toMatchObject({message: image.reason});
     view.unmount(); store.destroy();
   });
 

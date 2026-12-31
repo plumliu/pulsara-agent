@@ -12,6 +12,8 @@ import type { HostOperations } from './host-operations';
 import { posixHostOperations } from './host-posix';
 import { desktopResourcePaths } from './resource-paths';
 
+const fixtureCertificate = '-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----';
+const startupDiagnostic = 'database preparation failed';
 const settings = {runtime_dsn: 'test-runtime-socket', admin_dsn: 'test-admin-socket'};
 async function fixture(mode = 'normal', host: HostOperations = posixHostOperations, wsl?: WslRuntimeOptions) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'pulsara-shell-test-'));
@@ -41,7 +43,7 @@ lines.on('line', line => {
     if (mode === 'pre-ready-exit') process.exit(3);
     if (mode.startsWith('reset-')) { output({type:'failed', phase:'startup', error:'incompatible', resetRequired:mode === 'reset-yes'}); output({type:'stopped', clean:true}); process.exit(1); }
     if (mode.startsWith('startup-settlement-')) {
-      output({type:'failed', phase:'startup', error:'database preparation failed'});
+      output({type:'failed', phase:'startup', error:${JSON.stringify(startupDiagnostic)}});
       output({type:'stopping'});
       if (['startup-settlement-close-failure', 'startup-settlement-close-then-startup'].includes(mode)) output({type:'failed', phase:'shutdown', error:'physical close failed'});
       if (mode === 'startup-settlement-close-then-startup') output({type:'failed', phase:'startup', error:'later startup failure'});
@@ -61,7 +63,7 @@ lines.on('line', line => {
       output({type:'stopping'}); output({type:'stopped', clean:true}); process.exit(1);
     }
     if (mode === 'ready-on-shutdown-failure') return;
-    output({type:'ready', origin:'http://127.0.0.1:12345', database_state:'ready', ...(mode.startsWith('wsl') && mode !== 'wsl-certificate-then-failure' ? {certificatePem:'-----BEGIN CERTIFICATE-----\\nfixture\\n-----END CERTIFICATE-----'} : {})});
+    output({type:'ready', origin:'http://127.0.0.1:12345', database_state:'ready', ...(mode.startsWith('wsl') && mode !== 'wsl-certificate-then-failure' ? {certificatePem:${JSON.stringify(fixtureCertificate)}} : {})});
     if (mode === 'wsl-oauth') output({type:'open-oauth-browser', requestId:'request:aaaaaaaaaaaaaaaaaaaaaaaaaa', url:'https://example.com/authorize'});
     if (mode === 'wsl-interleaved') {
       output({type:'open-oauth-browser', requestId:'request:aaaaaaaaaaaaaaaaaaaaaaaaaa', url:'https://example.com/one'});
@@ -167,15 +169,18 @@ test('WSL startup sends the fixed host identity and requires the current certifi
   const value = await fixture('wsl-normal', posixHostOperations, wslOptions);
   try {
     await value.runtime.start(async () => settings, () => true);
-    assert.match(value.runtime.certificatePem!, /BEGIN CERTIFICATE/);
+    assert.equal(value.runtime.certificatePem, fixtureCertificate);
     assert.deepEqual((await value.calls())[0].host, {platform:'win32', executionDomain:'wsl', distribution:'Ubuntu', user:'plumwsl', interopHelper:wslOptions.interopHelper});
     await value.runtime.stop();
   } finally { await value.close(); }
   const missing = await fixture('normal', posixHostOperations, wslOptions);
   try {
-    await assert.rejects(missing.runtime.start(async () => settings, () => true), /本次连接证书/);
-    await assert.rejects(missing.runtime.stop(), /收尾失败/);
+    await assert.rejects(missing.runtime.start(async () => settings, () => true), {name:'Error'});
+    await assert.rejects(missing.runtime.stop(), {name:'Error'});
     assert.equal(missing.runtime.running, false);
+    assert.equal(missing.runtime.certificatePem, undefined);
+    assert.equal(missing.events.some(event => event.type === 'ready'), false);
+    assert.deepEqual((await missing.calls()).map(call => call.type), ['start', 'shutdown']);
   } finally { await missing.close(); }
 });
 
@@ -184,9 +189,11 @@ for (const mode of ['failed-zero', 'invalid-zero', 'wsl-no-stopped', 'wsl-partia
     const value = await fixture(mode, posixHostOperations, mode.startsWith('wsl') ? wslOptions : undefined);
     try {
       await value.runtime.start(async () => settings, () => true);
-      await assert.rejects(value.runtime.stop(), /收尾失败/);
-      await assert.rejects(value.runtime.stop(), /收尾失败/);
+      await assert.rejects(value.runtime.stop(), {name:'Error'});
+      await assert.rejects(value.runtime.stop(), {name:'Error'});
       assert.equal(value.runtime.running, false);
+      assert.equal(value.children[0].exitCode, 0);
+      assert.deepEqual((await value.calls()).map(call => call.type), ['start', 'shutdown']);
     } finally { await value.close(); }
   });
 }
@@ -196,8 +203,10 @@ for (const mode of ['pre-ready-failure', 'pre-ready-exit']) {
     const value = await fixture(mode);
     try {
       await assert.rejects(value.runtime.start(async () => settings, () => false));
-      await assert.rejects(value.runtime.stop(), /收尾失败/);
+      await assert.rejects(value.runtime.stop(), {name:'Error'});
       assert.equal((await value.calls())[0].type, 'start');
+      assert.equal(value.children[0].exitCode, mode === 'pre-ready-failure' ? 0 : 3);
+      assert.equal(value.events.some(event => event.type === 'ready'), false);
     } finally { await value.close(); }
   });
 }
@@ -205,7 +214,7 @@ for (const mode of ['pre-ready-failure', 'pre-ready-exit']) {
 test('a startup failure with confirmed clean settlement releases the existing process owner', {timeout:10000}, async () => {
   const value = await fixture('startup-settlement-clean');
   try {
-    await assert.rejects(value.runtime.start(async () => settings, () => false), /database preparation failed/);
+    await assert.rejects(value.runtime.start(async () => settings, () => false), {message:startupDiagnostic});
     await Promise.all([value.runtime.stop(), value.runtime.stop()]);
     assert.equal(value.runtime.running, false);
     assert.deepEqual((await value.calls()).map(call => call.type), ['start']);
@@ -217,7 +226,16 @@ for (const mode of ['startup-settlement-missing', 'startup-settlement-no-clean',
     const value = await fixture(mode);
     try {
       await assert.rejects(value.runtime.start(async () => settings, () => false));
-      await assert.rejects(value.runtime.stop(), /收尾失败/);
+      await assert.rejects(value.runtime.stop(), {name:'Error'});
+      const {exitCode, signalCode} = value.children[0];
+      if (mode === 'startup-settlement-signal') {
+        // Windows reports self-termination through the process exit code.
+        if (process.platform === 'win32') assert.ok(exitCode !== null && exitCode !== 0);
+        else assert.deepEqual([exitCode, signalCode], [null, 'SIGTERM']);
+      } else {
+        assert.deepEqual([exitCode, signalCode], [mode === 'startup-settlement-zero' ? 0 : 1, null]);
+      }
+      assert.equal(value.events[0].phase, 'startup');
     } finally { await value.close(); }
   });
 }
@@ -242,7 +260,10 @@ test('a cleanly closed runtime failure after ready still rejects shutdown', {tim
   const value = await fixture('runtime-failure-clean');
   try {
     await value.runtime.start(async () => settings, () => false);
-    await assert.rejects(value.runtime.stop(), /收尾失败/);
+    await assert.rejects(value.runtime.stop(), {name:'Error'});
+    assert.equal(value.events.find(event => event.type === 'failed')?.phase, 'runtime');
+    assert.equal(value.events.find(event => event.type === 'stopped')?.clean, true);
+    assert.equal(value.children[0].exitCode, 1);
   } finally { await value.close(); }
 });
 
@@ -250,15 +271,22 @@ test('an explicit unclean settlement rejects even with exit zero', {timeout:1000
   const value = await fixture('explicit-unclean-zero');
   try {
     await value.runtime.start(async () => settings, () => false);
-    await assert.rejects(value.runtime.stop(), /收尾不完整/);
+    await assert.rejects(value.runtime.stop(), {name:'Error'});
+    assert.equal(value.events.find(event => event.type === 'stopped')?.clean, false);
+    assert.equal(value.children[0].exitCode, 0);
   } finally { await value.close(); }
 });
 
 test('an invalid WSL certificate remains a failure after a later clean startup settlement', {timeout:10000}, async () => {
   const value = await fixture('wsl-certificate-then-failure', posixHostOperations, wslOptions);
   try {
-    await assert.rejects(value.runtime.start(async () => settings, () => false), /本次连接证书/);
-    await assert.rejects(value.runtime.stop(), /本次连接证书/);
+    const failure = await value.runtime.start(async () => settings, () => false).catch(error => error);
+    assert.ok(failure instanceof Error);
+    await assert.rejects(value.runtime.stop(), error => error instanceof Error && error.message.includes(failure.message));
+    assert.equal(value.runtime.certificatePem, undefined);
+    assert.deepEqual(value.events.map(event => event.type), ['stopping', 'failed', 'stopped']);
+    assert.equal(value.events[1].phase, 'startup');
+    assert.equal(value.events[2].clean, true);
   } finally { await value.close(); }
 });
 
@@ -312,7 +340,9 @@ for (const mode of ['inspect-timeout', 'inspect-exit']) {
       await value.runtime.start(async () => settings, () => true);
       const result = await value.runtime.inspectQuit();
       assert.equal(result.type, 'failed');
-      assert.match(result.error!, mode === 'inspect-timeout' ? /暂时无法确认/ : /内核进程已退出/);
+      assert.equal(typeof result.error, 'string');
+      assert.equal(value.children[0].exitCode, mode === 'inspect-timeout' ? null : 0);
+      assert.deepEqual((await value.calls()).map(call => call.type), ['start', 'inspect-quit']);
     } finally { await value.close(); }
   });
 }
@@ -334,8 +364,9 @@ test('host uses one child, private startup frame and correlated quit inspection'
     await value.runtime.waitForPreviousOwner();
     const first = value.runtime.start(async () => settings, () => true);
     // Both calls enter before the filesystem preparation finishes.
-    await assert.rejects(value.runtime.start(async () => settings, () => true), /不能启动第二个内核/);
+    await assert.rejects(value.runtime.start(async () => settings, () => true), {name:'Error'});
     assert.equal(await first, 'http://127.0.0.1:12345');
+    assert.equal(value.children.length, 1);
     const status = await value.runtime.inspectQuit();
     assert.equal(status.activeTasks, 1);
     assert.equal(status.scheduledTasks, 2);
@@ -370,8 +401,9 @@ test('stop waits for the child to finish settlement and permits concurrent stop 
 test('malformed status closes the control pipe and explicit stop does not write after end', {timeout:10000}, async () => {
   const value = await fixture('malformed');
   try {
-    await assert.rejects(value.runtime.start(async () => settings, () => true), /无效的宿主消息/);
-    await assert.rejects(value.runtime.stop(), /收尾失败/);
+    await assert.rejects(value.runtime.start(async () => settings, () => true), {name:'Error'});
+    assert.equal(value.events.some(event => event.type === 'ready'), false);
+    await assert.rejects(value.runtime.stop(), {name:'Error'});
     assert.equal(value.runtime.running, false);
     assert.equal((await value.calls()).filter(value => value.type === 'shutdown').length, 1);
   } finally { await value.close(); }
@@ -393,8 +425,9 @@ test('a ready child reporting close failure rejects shutdown completion', {timeo
   const value = await fixture('close-failure');
   try {
     await value.runtime.start(async () => settings, () => true);
-    await assert.rejects(value.runtime.stop(), /收尾失败/);
+    await assert.rejects(value.runtime.stop(), {name:'Error'});
     assert.equal(value.runtime.running, false);
+    assert.equal(value.children[0].exitCode, 1);
   } finally { await value.close(); }
 });
 
@@ -417,11 +450,10 @@ test('stop retains an already closed ready child nonzero result for every caller
     assert.deepEqual(await closed, [1, null]);
     assert.equal(value.runtime.running, false);
     const stops = await Promise.allSettled([value.runtime.stop(), value.runtime.stop()]);
-    for (const result of stops) {
-      assert.equal(result.status, 'rejected');
-      if (result.status === 'rejected') assert.match(result.reason.message, /收尾失败 \(1\)/);
-    }
-    await assert.rejects(value.runtime.stop(), /收尾失败 \(1\)/);
+    assert.equal(stops[0].status, 'rejected');
+    assert.ok(stops[0].reason instanceof Error);
+    assert.deepEqual(stops[1], stops[0]);
+    await assert.rejects(value.runtime.stop(), stops[0].reason);
     assert.equal((await value.calls()).filter(call => call.type === 'shutdown').length, 1);
   } finally { await value.close(); }
 });
@@ -452,7 +484,7 @@ test('a fresh launch cannot erase the failed exit awaited by an older stop', {ti
     assert.equal(child.kill('SIGTERM'), true);
     assert.deepEqual(await closed, [null, 'SIGTERM']);
     assert.equal(value.runtime.running, false);
-    const stopped = assert.rejects(value.runtime.stop(), /收尾失败 \(SIGTERM\)/);
+    const stopped = assert.rejects(value.runtime.stop(), {name:'Error'});
     const restarted = value.runtime.start(async () => settings, () => false);
     await stopped;
     assert.equal(await restarted, 'http://127.0.0.1:12345');
@@ -469,10 +501,11 @@ test('a child reaching ready while stop is joining still reports its failed exit
   const value = await fixture('ready-on-shutdown-failure');
   try {
     const started = value.runtime.start(async () => settings, () => true);
-    const stopped = assert.rejects(value.runtime.stop(), /收尾失败 \(1\)/);
+    const stopped = assert.rejects(value.runtime.stop(), {name:'Error'});
     assert.equal(await started, 'http://127.0.0.1:12345');
     await stopped;
     assert.equal(value.runtime.running, false);
+    assert.equal(value.children[0].exitCode, 1);
   } finally { await value.close(); }
 });
 
@@ -520,13 +553,14 @@ test('an early child exit is observed while PostgreSQL preparation is still sett
   let release!: () => void;
   const database = new Promise<void>(resolve => { release = resolve; });
   const started = value.runtime.start(async () => { await database; return settings; }, () => true);
-  const rejected = assert.rejects(started, /内核在就绪前退出/);
+  const rejected = assert.rejects(started, {name:'Error'});
   try {
     await waitForFile(path.join(value.home, 'spawned'), t.signal);
     // Observe physical pre-start exit before releasing PG. Sending into a live
     // child would instead be a submitted attempt with an unknown startup result.
     const child = value.children[0];
     if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
+    assert.equal(child.exitCode, 3);
     assert.equal(value.runtime.running, true); // PG owner is still settling.
     const stopping = value.runtime.stop();
     release();
@@ -567,7 +601,7 @@ test('a log append failure remains a runtime event and does not replace shutdown
     await value.runtime.start(async () => settings, () => true);
     await attempted;
     await new Promise(resolve => setImmediate(resolve));
-    assert.ok(value.events.some(event => event.type === 'failed' && event.error === `无法写入内核日志：${String(failure)}`));
+    assert.ok(value.events.some(event => event.type === 'failed' && event.error?.includes(failure.message)));
     assert.equal(value.runtime.running, true);
     await value.runtime.stop();
     assert.equal(value.runtime.running, false);

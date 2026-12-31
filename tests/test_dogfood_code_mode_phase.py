@@ -281,11 +281,17 @@ def test_non_bypass_host_advertises_controls_and_returns_hint(tmp_path, monkeypa
                 events = _tool_call('exec_cell', random_id('call'), {'code': 'throw new Error("must not execute");'})
                 events += _tool_call('query_agents', random_id('call'), {})
             else:
-                results = [text_part_values(m.content)[0]
-                    for m in request.compiled_input.messages if m.role is MessageRole.TOOL_RESULT]
-                assert len(results) == 2
-                assert all('status: ERROR' in r for r in results)
-                assert all('only in bypass-permissions mode' in r for r in results)
+                results = {m.tool_call_id: text_part_values(m.content)[0]
+                    for m in request.compiled_input.messages if m.role is MessageRole.TOOL_RESULT}
+                trace = await asyncio.to_thread(_tool_trace, root)
+                assert [r['tool_name'] for r in trace] == ['exec_cell', 'query_agents']
+                assert set(results) == {r['tool_call_id'] for r in trace}
+                for row in trace:
+                    assert row['result_state'] == 'PERMISSION_DENIED'
+                    assert row['result']['meta']['status'] == 'ERROR'
+                    hint, = row['result']['content']
+                    assert hint['type'] == 'text'
+                    assert hint['value'] in results[row['tool_call_id']]
                 events = _text('Permission hint received')
             for event in events:
                 yield event

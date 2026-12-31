@@ -431,15 +431,17 @@ def test_rejected_direct_prompt_late_async_context_does_not_reach_later_input(
         )
         try:
 
+            failure = ValueError("fixture rejects direct input admission")
+
             async def reject(*args, **kwargs):
                 await asyncio.wait_for(executor.started.wait(), 5)
-                raise ValueError("fixture rejects direct input admission")
+                raise failure
 
             with monkeypatch.context() as patch:
                 patch.setattr(
                     session._runner._turn_admission, "accept_root_intent", reject
                 )
-                with pytest.raises(ValueError, match="rejects direct input admission"):
+                with pytest.raises(ValueError) as rejected:
                     await asyncio.wait_for(
                         session.run_turn(
                             PromptContent.text(_QUEUED_PROMPT),
@@ -447,6 +449,7 @@ def test_rejected_direct_prompt_late_async_context_does_not_reach_later_input(
                         ),
                         10,
                     )
+            assert rejected.value is failure
             assert not model.requests
             executor.release.set()
             await _settle_background(session)

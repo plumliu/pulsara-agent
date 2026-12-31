@@ -266,8 +266,9 @@ def test_redirect_first_preserves_source_and_holds_same_root_open(queue_case):
 def test_completion_first_rejects_redirect_without_losing_fifo_source(queue_case):
     before = rows(queue_case)
     assert complete(queue_case).turn_completed
-    with pytest.raises(QueuedPromptActionRejected, match="STEER_TARGET_CLOSED"):
+    with pytest.raises(QueuedPromptActionRejected) as rejected:
         apply(queue_case, action(queue_case))
+    assert rejected.value.code == "STEER_TARGET_CLOSED"
     assert rows(queue_case) == before
 
 
@@ -286,8 +287,9 @@ def test_action_ack_loss_recovers_exact_command_and_conflict_does_not_mutate(
     )
     assert observed["command_kind"] == "STEER_QUEUED_PROMPT"
     assert observed["target_queue_item_id"] == candidate.replacement_queue_item_id
-    with pytest.raises(QueuedPromptActionRejected, match="COMMAND_CONFLICT"):
+    with pytest.raises(QueuedPromptActionRejected) as rejected:
         apply(queue_case, action(queue_case, command=candidate.command_id, steer=False))
+    assert rejected.value.code == "COMMAND_CONFLICT"
     assert rows(queue_case) == before
 
 
@@ -381,8 +383,9 @@ def test_fifo_consumption_wins_over_both_queue_actions(queue_case):
     before = rows(queue_case)
     assert before[0]["status"] == "CONSUMED"
     for steer in (False, True):
-        with pytest.raises(QueuedPromptActionRejected, match="PROMPT_ALREADY_CONSUMED"):
+        with pytest.raises(QueuedPromptActionRejected) as rejected:
             apply(queue_case, action(queue_case, steer=steer))
+        assert rejected.value.code == "PROMPT_ALREADY_CONSUMED"
     assert rows(queue_case) == before
 
 
@@ -460,12 +463,15 @@ def test_redirect_rolls_back_original_content_ownership(queue_case, monkeypatch)
     source = before[0]["id"]
     original = content_parts(queue_case, source)
 
+    failure = RuntimeError("injected event acceptance failure")
+
     def fail(*args, **kwargs):
-        raise RuntimeError("injected event acceptance failure")
+        raise failure
 
     monkeypatch.setattr(queue_case[0], "_append_queue_management_events", fail)
-    with pytest.raises(RuntimeError, match="injected"):
+    with pytest.raises(RuntimeError) as caught:
         apply(queue_case, action(queue_case))
+    assert caught.value is failure
     assert rows(queue_case) == before
     assert content_parts(queue_case, source) == original
 
@@ -482,14 +488,17 @@ def test_consume_failure_rolls_back_entry_and_content_move(queue_case, monkeypat
     original = content_parts(queue_case, candidate.queue_item_id)
     before = rows(queue_case)
 
+    failure = RuntimeError("injected event acceptance failure")
+
     def fail(*args, **kwargs):
-        raise RuntimeError("injected event acceptance failure")
+        raise failure
 
     monkeypatch.setattr(repository, "_append_events", fail)
-    with pytest.raises(RuntimeError, match="injected"):
+    with pytest.raises(RuntimeError) as caught:
         repository.consume_prepared_prompt_head(
             guard, candidate=candidate, deadline_monotonic=monotonic() + 30
         )
+    assert caught.value is failure
     assert rows(queue_case) == before
     assert content_parts(queue_case, candidate.queue_item_id) == original
     assert content_parts(queue_case, entry_id=candidate.exact_initial_entry_id) == ()

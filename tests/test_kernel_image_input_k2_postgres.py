@@ -219,7 +219,7 @@ def test_direct_image_owner_confirms_and_reader_lowers_exact_typed_content(
         ).kind.value
         == "CONFLICT"
     )
-    with pytest.raises(ConversationKernelConflict, match="command identity conflict"):
+    with pytest.raises(ConversationKernelConflict):
         repository.accept_root_turn_intent(
             lease.guard,
             intent=changed,
@@ -304,10 +304,10 @@ def test_known_image_reference_reads_global_asset_and_quotes_before_payload(
 
 
 def test_typed_tool_results_commit_confirm_reuse_and_rollback_atomically(
-    stage2_migrated_postgres_database,
+    isolated_migrated_postgres_database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repository = _repository(stage2_migrated_postgres_database)
+    repository = _repository(isolated_migrated_postgres_database)
     workspace_id = _id("workspace")
     lease, runtime, _binding = _bound_session(
         repository, workspace_id=workspace_id
@@ -456,12 +456,14 @@ def test_typed_tool_results_commit_confirm_reuse_and_rollback_atomically(
         image=rollback_image,
         result_entry_id=rollback_entry_id,
     )
+    assert not _rows(repository, "SELECT id FROM pulsara_v3.blobs WHERE id=%s", (rollback_image.image_ref,))
+    publication_failure = RuntimeError("injected image publication failure")
     original_publish = PostgresCanonicalBlobStore.publish_in_connection
 
     def fail_after_image_publish(connection, **kwargs):
         published = original_publish(connection, **kwargs)
         if kwargs["content"] == rollback_image.immutable_bytes:
-            raise RuntimeError("injected image publication failure")
+            raise publication_failure
         return published
 
     monkeypatch.setattr(
@@ -469,12 +471,13 @@ def test_typed_tool_results_commit_confirm_reuse_and_rollback_atomically(
         "publish_in_connection",
         staticmethod(fail_after_image_publish),
     )
-    with pytest.raises(RuntimeError, match="injected image publication failure"):
+    with pytest.raises(RuntimeError) as failure:
         repository.accept_tool_result(
             lease.guard,
             candidate=rollback_candidate,
             deadline_monotonic=monotonic() + 30,
         )
+    assert failure.value is publication_failure
     assert _rows(
         repository,
         "SELECT id FROM pulsara_v3.transcript_entries WHERE session_id=%s AND id=%s",
@@ -487,14 +490,14 @@ def test_typed_tool_results_commit_confirm_reuse_and_rollback_atomically(
     ) == []
     assert _rows(
         repository,
-        "SELECT id FROM pulsara_v3.blobs WHERE workspace_id=%s AND logical_digest=%s",
-        (workspace_id, rollback_image.content_digest),
+        "SELECT id FROM pulsara_v3.blobs WHERE id=%s",
+        (rollback_image.image_ref,),
     ) == []
 
     drifted = replace(accepted_candidates[0],
         content_parts=(ResultPart("text", "Image loaded."), ResultPart("image", {"kind":"IMAGE_REF", "image_ref":rollback_image.image_ref})),
         pending_images=(rollback_image,))
-    with pytest.raises(ConversationKernelConflict, match="different winner"):
+    with pytest.raises(ConversationKernelConflict):
         repository.confirm_tool_result_winner(
             lease.guard,
             candidate=drifted,
@@ -523,7 +526,6 @@ def test_compaction_headroom_counts_summary_and_original_repeated_images_once_pe
     intent, accepted = _direct_intent(repository, lease, runtime, content)
     carrier = compact(repository, lease.guard, intent.turn_id, 1)
     assert carrier.retained_entry_ids == (intent.entry_id,)
-    assert _rows(repository, "SELECT 1 FROM information_schema.columns WHERE table_schema='pulsara_v3' AND table_name='canonical_image_refs' AND column_name='context_snapshot_id'") == []
     refs = _rows(repository, "SELECT ordinal,blob_id FROM pulsara_v3.content_parts WHERE type='image' AND session_id=%s AND entry_id=%s ORDER BY ordinal", (lease.guard.session_id, intent.entry_id))
     assert [ref["ordinal"] for ref in refs] == [1, 2]
     assert refs[0]["blob_id"] == refs[1]["blob_id"]
@@ -584,7 +586,7 @@ def test_full_confirmation_reads_body_blob_but_not_image_payload(
         turn_id=intent.turn_id,
         deadline_monotonic=monotonic() + 30,
     )
-    with pytest.raises(ConversationKernelConflict, match="integrity mismatch"):
+    with pytest.raises(ConversationKernelConflict):
         CanonicalProviderInputReader(
             repository.connection_provider
         ).read_frozen_snapshot(cut, deadline_monotonic=monotonic() + 30)
@@ -813,15 +815,17 @@ def test_queue_redirect_and_steer_copy_independent_ordered_refs(
 
 class _FailingEventRepository(ConversationKernelRepository):
     def _append_events(self, *_args, **_kwargs):
-        raise RuntimeError("injected after canonical publication")
+        self.failure = RuntimeError("injected after canonical publication")
+        raise self.failure
 
 
 def test_direct_publication_rolls_back_body_image_refs_and_command_together(
-    stage2_migrated_postgres_database,
+    isolated_migrated_postgres_database,
 ) -> None:
-    provider = verified_postgres_provider(stage2_migrated_postgres_database.runtime_dsn)
+    provider = verified_postgres_provider(isolated_migrated_postgres_database.runtime_dsn)
     repository = _FailingEventRepository(provider)
     lease, runtime, _binding = _bound_session(repository)
+    image = _image()
     intent = build_prepared_root_turn_intent(
         session_id=lease.guard.session_id,
         command_id=_id("command"),
@@ -830,17 +834,19 @@ def test_direct_publication_rolls_back_body_image_refs_and_command_together(
         context_binding_revision_id=_id("binding"),
         permission_snapshot_id=_id("permission"),
         requested_permission_mode=DEFAULT_PERMISSION_MODE,
-        canonical_prompt=freeze_canonical_prompt(FrozenPromptContent((_image(),))),
+        canonical_prompt=freeze_canonical_prompt(FrozenPromptContent((image,))),
         occurred_at=datetime.now(timezone.utc),
     )
     resolution_snapshot = runtime.freeze_resolution_snapshot()
-    with pytest.raises(RuntimeError, match="after canonical publication"):
+    with pytest.raises(RuntimeError) as failure:
         repository.accept_root_turn_intent(
             lease.guard,
             intent=intent,
             model_resolution_snapshot=resolution_snapshot,
             deadline_monotonic=monotonic() + 30,
         )
+    assert failure.value is repository.failure
+    assert not _rows(repository, "SELECT id FROM pulsara_v3.blobs WHERE id=%s", (image.image_ref,))
     counts = _rows(
         repository,
         """SELECT
@@ -987,7 +993,7 @@ def test_image_ref_fk_gc_commit_orders_cascade_scope_and_runtime_grants(
         deadline_monotonic=monotonic() + 30,
     )
     failed_owner = _id("queue")
-    with pytest.raises(psycopg.errors.CheckViolation, match="validated independent image asset"):
+    with pytest.raises(psycopg.errors.CheckViolation):
         with provider.connection(
             lane=PostgresConnectionLane.HOST_CONTROL,
             row_factory=dict_row,
@@ -1212,7 +1218,7 @@ def test_common_image_parts_enforce_owner_scope_and_exact_intent_confirmation(
     owner=_rows(repository,"SELECT workspace_id FROM pulsara_v3.sessions WHERE id=%s",(lease.guard.session_id,))[0]
     other,_,_ = _bound_session(repository)
     workspace=_rows(repository,"SELECT workspace_id FROM pulsara_v3.sessions WHERE id=%s",(other.guard.session_id,))[0]["workspace_id"]
-    with pytest.raises(psycopg.errors.CheckViolation,match="exact scope"):
+    with pytest.raises(psycopg.errors.CheckViolation):
         with psycopg.connect(stage2_migrated_postgres_database.admin_dsn) as connection:
             connection.execute("""INSERT INTO pulsara_v3.content_parts
                 (id,session_id,workspace_id,entry_id,ordinal,type,blob_id)

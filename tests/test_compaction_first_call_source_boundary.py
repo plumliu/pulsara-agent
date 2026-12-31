@@ -411,17 +411,18 @@ def test_repeated_stop_drains_adoption_and_retires_returned_continuation_once() 
         worker = asyncio.create_task(settle())
         caller = asyncio.create_task(_join_compaction_settlement(worker))
         await started.wait()
-        caller.cancel("user stop")
+        stop = object()
+        caller.cancel(stop)
         await asyncio.sleep(0)
         caller.cancel("close")
         await asyncio.sleep(0)
         assert not worker.cancelled() and not worker.done()
         release.set()
-        with pytest.raises(asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError) as cancelled:
             await caller
         assert worker.done() and not worker.cancelled()
-        assert len(closed) == 1
-        assert str(closed[0]) == "user stop"
+        assert closed == [cancelled.value]
+        assert cancelled.value.args == (stop,)
 
     asyncio.run(exercise())
 

@@ -29,7 +29,7 @@ async def validate_media_js_value(name, value, state):
 
     host = CodeModeHost()
     try:
-        cell = await host.start(
+        cell = (await host.start(
             source=(
                 f"let value; try {{value=await tools[{json.dumps(name)}]({{}});}}"
                 "catch(err){value=err.result;} console.log(value);"
@@ -40,7 +40,7 @@ async def validate_media_js_value(name, value, state):
             decision_available=False,
             tool_catalog={name: {"parameters": {}}, "decide": {"parameters": {}}},
             invoke=invoke,
-        )
+        )).cell_id
         await host.wait_state(cell, 30_000)
         lease = await host.lease_output(cell)
         assert lease is not None

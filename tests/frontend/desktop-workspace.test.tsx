@@ -54,7 +54,7 @@ it('uses the close fallback selection before an immediate new tab', async () => 
   act(() => { workspace.open({ id: 'first', sessionId: 'a', title: 'first', kind: 'file' }); workspace.open({ id: 'second', sessionId: 'a', title: 'second', kind: 'file' }); });
   await act(async () => { workspace.browserTabs.open(); });
   act(() => { workspace.activate('first'); workspace.close('first'); workspace.open({ id: 'new', sessionId: 'a', title: 'new', kind: 'file' }); });
-  expect(workspace.tabs.map(tab => tab.title)).toEqual(['second', '新网页', 'new']);
+  expect(workspace.tabs).toMatchObject([{ id: 'second' }, { kind: 'browser' }, { id: 'new' }]);
   expect(workspace.activeId).toBe('new');
 });
 
@@ -71,7 +71,7 @@ it('does not render session-owned file or visualization content while the sessio
   view.rerender(<DesktopWorkspaceProvider sessionId="a" onShow={() => {}}><Pane available={false} /></DesktopWorkspaceProvider>);
   const previousFileCalls = renderFile.mock.calls.length;
   expect(screen.queryByText('file body')).toBeNull();
-  expect(screen.getByText('正在加载会话…')).toBeTruthy();
+  expect(screen.getByRole('tabpanel').contains(screen.getByRole('status'))).toBe(true);
   act(() => workspace.open({ id: 'visualization', sessionId: 'a', title: 'visualization', kind: 'visualization', render: renderVisualization }));
   expect(renderFile).toHaveBeenCalledTimes(previousFileCalls);
   expect(renderVisualization).not.toHaveBeenCalled();
@@ -347,7 +347,7 @@ it('shares the saved pane width across webpages, sessions and remounting, saving
   act(() => workspace.open({ id:'file', sessionId:'a', kind:'file', title:'guide.md' }));
   await act(async () => { workspace.browserTabs.open(); });
   expect(pane().style.getPropertyValue('--workspace-width')).toBe('450px');
-  expect(screen.getByText('在上方输入网址')).toBeTruthy();
+  expect(screen.getByRole('textbox', {name:'网页地址'})).toHaveProperty('value', '');
   act(() => workspace.activate('file'));
   expect(pane().style.getPropertyValue('--workspace-width')).toBe('450px');
   view.rerender(<Host sessionId="b" />);
@@ -509,11 +509,11 @@ it('refreshes inactive Agent tab metadata serially without replacing its identit
   const reading=workspace.tabs.find(tab=>tab.id==='agent-tab')!.view!;
   reading.top=117;
   const locate=workspace.tabs.find(tab=>tab.id==='agent-tab')!.workLocation;
-  expect(screen.getByRole('tab',{name:'Researcher'}).getAttribute('title')).toContain('当前任务：先前调查');
+  expect(screen.getByRole('tab',{name:'Researcher'}).getAttribute('title')).toContain('先前调查');
   await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
   expect(fetch).toHaveBeenCalledTimes(2);
   await act(async () => { finish({agent:row('后续复核')}); await pending; });
-  expect(screen.getByRole('tab',{name:'Researcher'}).getAttribute('title')).toContain('当前任务：后续复核');
+  expect(screen.getByRole('tab',{name:'Researcher'}).getAttribute('title')).toContain('后续复核');
   const tab=workspace.tabs.find(tab=>tab.id==='agent-tab')!;
   expect(tab.title).toBe('Researcher'); expect(tab.view).toBe(reading); expect(tab.view!.top).toBe(117); expect(tab.workLocation).toBe(locate);
   expect(workspace.activeId).toBe('file');
@@ -529,7 +529,7 @@ it('ignores metadata from a closed Agent tab after reopening its exact target', 
   act(() => workspace.close(tab.id));
   await act(async () => { workspace.open(tab); });
   await act(async () => { finish({agent:{...row,current_work:{work_id:'queue:old',work_title:'迟到旧标题',status:'running'}}}); await pending; });
-  expect(screen.getByRole('tab',{name:'Researcher'}).getAttribute('title')).toContain('处理中');
+  expect(workspace.tabs.find(item=>item.id===tab.id)?.agentMetadata?.agent).toEqual(row);
   expect(screen.getByRole('tab',{name:'Researcher'}).getAttribute('title')).not.toContain('迟到旧标题');
 });
 it('does not publish Agent metadata across a root switch', async () => {

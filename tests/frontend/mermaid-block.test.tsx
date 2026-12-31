@@ -33,10 +33,12 @@ describe('Markdown Mermaid diagrams', () => {
   it('keeps streaming source without rendering, then renders the completed message', async () => {
     const body = `\`\`\`mermaid\n${source}\n\`\`\``;
     const { rerender } = render(<MarkdownBody body={body} streaming onNotify={notify} />);
-    expect(screen.getByRole('status').textContent).toBe('图表生成中…');
+    expect(screen.getByRole('status')).toBeTruthy();
+    expect(screen.queryByRole('img')).toBeNull();
     expect(renderDiagram).not.toHaveBeenCalled();
     rerender(<MarkdownBody body={body} onNotify={notify} />);
     await screen.findByRole('img', { name: 'Mermaid 图表' });
+    expect(screen.queryByRole('status')).toBeNull();
     expect(renderDiagram).toHaveBeenCalledTimes(1);
     // Unrelated prose changing must not remount / redraw a completed diagram.
     rerender(<MarkdownBody body={body + '\n\n后续文字'} onNotify={notify} />);
@@ -60,10 +62,10 @@ describe('Markdown Mermaid diagrams', () => {
   it('retains invalid source and allows retry without poisoning another diagram', async () => {
     renderDiagram.mockRejectedValueOnce(new Error('syntax')).mockResolvedValue(diagram);
     const { container } = render(<MarkdownBody body={'```mermaid\nbroken\n```\n\n```mermaid\n' + source + '\n```'} onNotify={notify} />);
-    await screen.findByText('暂时无法绘制，请查看源码。');
+    const retry = await screen.findByRole('button', { name: '重试' });
     expect(container.querySelector('pre code')?.textContent).toBe('broken');
     expect(screen.getAllByRole('img', { name: 'Mermaid 图表' })).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    fireEvent.click(retry);
     await waitFor(() => expect(screen.getAllByRole('img', { name: 'Mermaid 图表' })).toHaveLength(2));
     expect(notify).not.toHaveBeenCalled();
   });

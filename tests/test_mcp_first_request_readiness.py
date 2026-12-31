@@ -92,13 +92,16 @@ def test_configuration_owner_failure_escapes_execution_preparation(tmp_path):
     from pulsara_agent.conversation_kernel.host import KernelHostSession
 
     async def scenario():
+        failure = ValueError('invalid current MCP configuration')
         host = SimpleNamespace(
             _lock=asyncio.Lock(), _capability_refresh_requested_revision=1,
             _capability_refresh_applied_revision=0,
-            reload_capabilities=AsyncMock(side_effect=ValueError('invalid current MCP configuration')),
+            reload_capabilities=AsyncMock(side_effect=failure),
         )
-        with pytest.raises(ValueError, match='invalid current MCP configuration'):
+        with pytest.raises(ValueError) as caught:
             await KernelHostSession._adopt_capabilities_if_requested(host, propagate_failure=True)
+        assert caught.value is failure
+        host.reload_capabilities.assert_awaited_once()
         assert host._capability_refresh_applied_revision == 0
 
     asyncio.run(scenario())
@@ -208,7 +211,7 @@ def test_restored_pending_provider_runs_while_connection_is_blocked(
                 names = {item['function']['name'] for item in requests[0]['tools']}
                 assert {'query_capabilities','call_mcp_tool'} <= names
                 initial_catalog = json.dumps(requests[0]['messages'][2], ensure_ascii=False)
-                assert '当前已启用的 MCP 服务' in initial_catalog and '- fixture' in initial_catalog
+                assert configured[0][0].server_id in initial_catalog
                 await asyncio.wait_for(asyncio.shield(attempt), 5)
                 # A later physical reconnect is not another cold boundary.
                 release.clear()

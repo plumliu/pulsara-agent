@@ -140,4 +140,5 @@ def test_native_seek_timestamp_overflow_is_a_typed_protocol_boundary(tmp_path):
             with pytest.raises(MediaError) as exc:
                 next(decoder.visible_many([Fraction(10**50)]))
         assert exc.value.code == "RESOURCE_BOUNDARY"
-        assert "native timestamp" in str(exc.value)
+        assert isinstance(exc.value.__cause__, OverflowError)
+        assert decoder.decoded_frames == 0

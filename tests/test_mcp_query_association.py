@@ -59,12 +59,17 @@ def test_undiscovered_local_connection_is_one_model_visible_item(tmp_path,scope,
             row,=records(page)
             root=service.workspace_root if scope=='WORKSPACE' else None
             assert row['target']=={'kind':'MCP_CONNECTION','config_path':str(service.mcp.path(LocalMcpTarget('firecrawl',root))),'server_id':'firecrawl'}
-            assert 'resource_count' not in row
-            if state is McpServerState.DISABLED:
-                assert row['status'] == '已配置，当前已禁用。'
+            assert {'resource_count', 'resource_template_count'}.isdisjoint(row)
+            server, = runtime.catalog_for_scope(ModelInputScopeKind.ROOT).servers
+            assert server.status is state
+            assert server.configuration.enabled is (state is not McpServerState.DISABLED)
+            # Only an enabled but undiscovered connection makes a miss incomplete.
+            missing = await query(service, runtime, {'kind': 'MCP', 'query': 'unrelated'})
+            assert missing['meta']['status'] == ('SUCCESS' if state is McpServerState.DISABLED else 'ERROR')
+            assert not records(missing)
             detail=await query(service,runtime,{'target':row['target'],'kind':'MCP'})
             assert detail['meta']['status']=='ERROR'
-            assert '目录未知' in detail['content'][0]['value']
+            assert [part['type'] for part in detail['content']] == ['text']
         finally:
             runtime.release()
             await supervisor.aclose()

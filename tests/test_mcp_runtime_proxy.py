@@ -147,8 +147,9 @@ async def test_proxy_credentials_join_current_process_gate(runtime_network, monk
     async with http_client(credential_boundary=boundary, observe_secrets=observed.extend) as client:
         await client.get("https://mcp.example/mcp")
         await boundary.rotate_async("next-process-secret")
-        with pytest.raises(ValueError, match="proxy contains the protected credential"):
+        with pytest.raises(ValueError) as rejected:
             await client.get("https://mcp.example/mcp")
+        assert "next-process-secret" not in str(rejected.value)
     assert len(calls) == 1
     assert "next-process-secret" in observed
 

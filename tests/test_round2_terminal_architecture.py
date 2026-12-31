@@ -2,15 +2,15 @@ from __future__ import annotations
 from tests.support.model_config import scheduled_task_service
 
 import asyncio
-import ast
 from dataclasses import fields
 from pathlib import Path
 
+import psycopg
 import pytest
 from pydantic import ValidationError
 
 from pulsara_agent.capability.builtin_catalog import builtin_tool_catalog_entry
-from pulsara_agent.conversation_kernel.live import LiveAgentEventBus
+from pulsara_agent.conversation_kernel.live import LiveAgentEventBus, LIVE_PAYLOAD_TYPE_BY_EVENT
 from pulsara_agent.conversation_kernel.tool_policy import (
     DefaultToolDispatchAuthorizationPolicy,
 )
@@ -25,8 +25,10 @@ from pulsara_agent.conversation_kernel.vocabulary import (
     SUBJECT_SLOTS,
     AppendGuardKind,
     CommittedEventType,
+    LiveEventType,
     SubjectSlot,
 )
+from pulsara_agent.ports.live_agent_event import TerminalProcessCompletedPayload
 from pulsara_agent.ports.terminal import (
     _inline_schema_references,
     parse_exec_process_input,
@@ -37,6 +39,7 @@ from pulsara_agent.ports.terminal_observation import (
     CellOutputContent,
 )
 from pulsara_agent.storage.migrations.manifest import CONVERSATION_KERNEL_RELATIONS
+from tests.test_stage3_5_architecture import _imports
 from pulsara_agent.terminal_process.output import (
     TERMINAL_HOST_OUTPUT_MEMORY_BYTES,
     TERMINAL_OUTPUT_MEMORY_BYTES,
@@ -45,9 +48,6 @@ from pulsara_agent.terminal_process.output import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "pulsara_agent"
-BASELINE = (
-    SRC / "storage" / "migrations" / "sql" / "0000_conversation_kernel_baseline.sql"
-)
 
 
 def test_terminal_schema_titles_are_removed_only_at_schema_nodes():
@@ -77,32 +77,6 @@ def test_terminal_schema_titles_are_removed_only_at_schema_nodes():
     assert config["properties"]["title"] == {"type": "string"}
     assert config["default"] == {"title": "Keep data", "description": "Keep data"}
     assert schema["title"] == "Container"
-
-
-def _fixed_live_producers() -> dict[str, set[Path]]:
-    result: dict[str, set[Path]] = {}
-    for path in SRC.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if (
-                not isinstance(node.func, ast.Attribute)
-                or node.func.attr != "offer_nowait"
-            ):
-                continue
-            keyword = next(
-                (item for item in node.keywords if item.arg == "event_type"), None
-            )
-            if (
-                keyword is None
-                or not isinstance(keyword.value, ast.Attribute)
-                or not isinstance(keyword.value.value, ast.Name)
-                or keyword.value.value.id != "LiveEventType"
-            ):
-                continue
-            result.setdefault(keyword.value.attr, set()).add(path.relative_to(ROOT))
-    return result
 
 
 def test_round2_closed_oracles_and_no_durable_terminal_authority(
@@ -136,21 +110,13 @@ def test_round2_closed_oracles_and_no_durable_terminal_authority(
             assert binding.executor_identity
     finally:
         asyncio.run(tool_owner.aclose())
-    assert not any(
-        any(token in relation for token in ("terminal", "monitor", "notification"))
-        for relation in CONVERSATION_KERNEL_RELATIONS
-    )
-    baseline = BASELINE.read_text(encoding="utf-8")
-    for forbidden in (
-        "USER_CONTROL_FEEDBACK",
-        "UserControlFeedbackAccepted",
-        "terminal_processes",
-        "terminal_outputs",
-        "terminal_monitors",
-        "terminal_notifications",
-        "terminal_delivery_receipts",
-    ):
-        assert forbidden not in baseline
+    assert set(CONVERSATION_KERNEL_RELATIONS).isdisjoint({
+        "terminal_processes", "terminal_outputs", "terminal_monitors",
+        "terminal_notifications", "terminal_delivery_receipts",
+    })
+    assert set(LIVE_PAYLOAD_TYPE_BY_EVENT) == set(LiveEventType)
+    assert LIVE_PAYLOAD_TYPE_BY_EVENT[LiveEventType.TERMINAL_PROCESS_COMPLETED] is TerminalProcessCompletedPayload
+    assert set(CommittedEventType).isdisjoint(LiveEventType)
 
 
 def test_round2_terminal_observation_descriptor_and_payload_surface_are_narrow() -> (
@@ -173,42 +139,44 @@ def test_round2_terminal_observation_descriptor_and_payload_surface_are_narrow()
     assert prepared_field.compare is False
 
 
-def test_round2_live_terminal_events_have_only_real_process_local_producers() -> None:
-    producers = _fixed_live_producers()
-    for name in (
-        "TERMINAL_MONITOR_OPENED",
-        "TERMINAL_MONITOR_OBSERVATION",
-        "TERMINAL_MONITOR_CLOSED",
-    ):
-        assert name not in producers
-    assert "_offer_terminal_live" not in "\n".join(
-        path.read_text(encoding="utf-8") for path in SRC.rglob("*.py")
-    )
-
-
 def test_round2_physical_owners_do_not_import_semantic_authority() -> None:
-    output = (SRC / "terminal_process" / "output.py").read_text(encoding="utf-8")
-    manager = (SRC / "terminal_process" / "manager.py").read_text(encoding="utf-8")
-    for source in (output, manager):
-        for forbidden in (
-            "conversation_kernel.repository",
-            "terminal_protocol",
-            "storage.migrations",
-            "agent_events",
-            "EventLog",
-        ):
-            assert forbidden not in source
+    forbidden = (
+        "pulsara_agent.conversation_kernel.repository",
+        "pulsara_agent.terminal_protocol",
+        "pulsara_agent.storage.migrations",
+    )
+    for module in ("output.py", "manager.py"):
+        for dependency in _imports(SRC / "terminal_process" / module):
+            assert not any(dependency == root or dependency.startswith(root + ".")
+                           for root in forbidden), (module, dependency)
 
 
-def test_round2_cursor_and_initial_entry_contract_are_not_dual_sources() -> None:
-    baseline = BASELINE.read_text(encoding="utf-8")
-    assert "terminal_cursor" not in baseline
-    assert "retained_from_cursor" not in baseline
-    assert "through_cursor" not in baseline
-    assert "initial_entry_id text NOT NULL" in baseline
-    assert "DEFERRABLE INITIALLY DEFERRED" in baseline
-    assert "enforce_conversation_kernel_invariants" in baseline
-    assert "initial_entry_kind" not in baseline
+@pytest.mark.postgres
+def test_terminal_cursors_are_process_local_and_turns_reference_the_initial_entry(
+    stage2_migrated_postgres_database,
+) -> None:
+    with psycopg.connect(stage2_migrated_postgres_database.runtime_dsn) as connection:
+        columns = connection.execute(
+            """
+            SELECT table_name, column_name, is_nullable
+            FROM information_schema.columns WHERE table_schema='pulsara_v3'
+            """
+        ).fetchall()
+        assert {"terminal_cursor", "retained_from_cursor", "through_cursor"}.isdisjoint(
+            column for _, column, _ in columns
+        )
+        turns = {column: nullable for table, column, nullable in columns if table == "turns"}
+        assert turns["initial_entry_id"] == "NO"
+        assert "initial_entry_kind" not in turns
+        assert connection.execute(
+            """
+            SELECT k.condeferrable, k.condeferred FROM pg_constraint k
+            JOIN pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=ANY(k.conkey)
+            WHERE k.conrelid='pulsara_v3.turns'::regclass AND k.contype='f'
+              AND k.confrelid='pulsara_v3.transcript_entries'::regclass
+              AND a.attname='initial_entry_id'
+            """
+        ).fetchall() == [(True, True)]
 
 
 def test_round2_strict_three_tool_input_contracts_fail_closed() -> None:

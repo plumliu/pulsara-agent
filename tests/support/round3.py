@@ -807,6 +807,9 @@ class StructuredToolPort:
     async def freeze_compaction_runtime_handoff(self, **_kwargs: object):
         return None
 
+    async def computer_compacted(self):
+        return None
+
     def prepare_resolved_invocation(self, *, tool_name, arguments, surface_borrow):
         surface_borrow.binding_fingerprint(tool_name)
         return PreparedResolvedToolInvocation(
@@ -908,6 +911,16 @@ class _UnavailableTestDecisionPort:
         return False
 
 
+def bind_offline_computer(port: DirectKernelToolPort) -> None:
+    from pulsara_agent.code_mode import CodeModeHost
+    from pulsara_agent.computer_use.runtime import ComputerRuntime
+
+    owner = ComputerRuntime(session_id=port._session_id, code_mode=port._code_mode)
+    port.bind_computer_port(owner)
+    if type(port._code_mode) is CodeModeHost:
+        port._code_mode.set_computer_owner(owner)
+
+
 def seal_test_direct_tool_port(
     port: DirectKernelToolPort, *, interaction=None, capability_reload=None
 ) -> None:
@@ -925,6 +938,7 @@ def seal_test_direct_tool_port(
         type("_EmptyMemoryPort", (), {"tool_names": ()})()
     )
     port.bind_decision_port(_UnavailableTestDecisionPort())
+    bind_offline_computer(port)
     port.bind_mcp_supervisor(_EmptyTestMcpCapabilityOwner())  # type: ignore[arg-type]
     port.bind_capability_reload_port(
         capability_reload if capability_reload is not None else object()
@@ -1021,6 +1035,8 @@ def prepare_test_direct_tool_surface(
             )
         if port._decision is None:  # noqa: SLF001
             port.bind_decision_port(_UnavailableTestDecisionPort())
+        if port._computer is None:  # noqa: SLF001
+            bind_offline_computer(port)
         if port._mcp_supervisor is None:  # noqa: SLF001
             port.bind_mcp_supervisor(  # type: ignore[arg-type]
                 _EmptyTestMcpCapabilityOwner()

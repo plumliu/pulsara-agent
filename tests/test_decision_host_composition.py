@@ -249,7 +249,7 @@ def test_host_close_seals_decision_before_lock_wait_and_joins_active_sdk_request
                 closing = asyncio.create_task(session.aclose())
                 await asyncio.wait_for(sealed.wait(), 5)
                 assert sealing_tasks[0] is closing
-                with pytest.raises(DecisionError, match="closing"):
+                with pytest.raises(DecisionError) as rejected:
                     service.prepare_batches(
                         selected,
                         item_count=1,
@@ -257,6 +257,7 @@ def test_host_close_seals_decision_before_lock_wait_and_joins_active_sdk_request
                             "condition", ("text",), start, end
                         ),
                     )
+                assert rejected.value.code == "DECISION_UNAVAILABLE"
                 await asyncio.wait_for(cleaning.wait(), 5)
                 assert not active.done() and not closing.done()
                 assert not service.physical_close_complete

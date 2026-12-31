@@ -58,10 +58,20 @@ def test_complete_content_uses_real_blob_owner_and_sealed_runtime_rows(isolated_
             with runtime.transaction():
                 runtime.execute("UPDATE pulsara_v3.content_parts SET inline_value=%s WHERE id=%s",
                                 (b"rewritten", accepted[0].id))
+        # Inspect the transferred range before the deferred owner checks.
+        with runtime.transaction(force_rollback=True):
+            move_queue_content_parts(runtime, queue_item_id=queue_id,
+                                     replacement_queue_item_id=replacement_id,
+                                     ordinal_start=1, ordinal_stop=3)
+            assert read_content_parts(runtime, queue_item_id=replacement_id) == accepted[1:3]
+            assert read_content_parts(runtime, queue_item_id=queue_id) == accepted[:1] + accepted[3:]
+            assert read_content_parts(runtime, queue_item_id=queue_id,
+                                      ordinal_start=1, ordinal_stop=4) == accepted[3:4]
         # Having UPDATE on the owner columns does not permit arbitrary moves.
-        with pytest.raises(psycopg.errors.CheckViolation, match="actual steer redirect"):
+        with pytest.raises(psycopg.errors.CheckViolation):
             with runtime.transaction():
                 move_queue_content_parts(runtime, queue_item_id=queue_id,
                                          replacement_queue_item_id=replacement_id)
                 runtime.execute("SET CONSTRAINTS ALL IMMEDIATE")
         assert read_content_parts(runtime, queue_item_id=queue_id) == accepted
+        assert not read_content_parts(runtime, queue_item_id=replacement_id)

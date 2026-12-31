@@ -348,8 +348,9 @@ def test_once_retirement_leaves_only_active_and_paused_filters(owner):
     assert listing("PAUSED") == {paused["id"]}
     assert listing("ACTIVE", due_only=True) == {active["id"]}
     for removed_status in ("ENABLED", "COMPLETED"):
-        with pytest.raises(ScheduledTaskError, match="任务状态无效"):
+        with pytest.raises(ScheduledTaskError) as invalid:
             listing(removed_status)
+        assert invalid.value.code == "INVALID_STATUS"
     with pytest.raises(ScheduledTaskError) as rejected:
         enqueue(owner, admission(once))
     assert rejected.value.code == "TASK_NOT_FOUND"
@@ -416,8 +417,9 @@ def test_edits_revisions_and_old_rejection_do_not_pause_new_cut(owner):
         )
         == "STALE"
     )
-    with pytest.raises(ScheduledTaskError, match="重新加载"):
+    with pytest.raises(ScheduledTaskError) as stale:
         mutate(owner, t, "pause")
+    assert stale.value.code == "REVISION_CONFLICT"
     assert read(owner, t["id"])["status"] == "ACTIVE"
 
 
@@ -1022,13 +1024,16 @@ def test_runtime_delay_preserves_each_timer_occurrence_and_atomic_progress(owner
     assert len({queue_id for queue_id, _due in expected}) == 3
     original = repo._settle_scheduled_acceptance_in_connection
 
+    failure = RuntimeError("after schedule advance, before transaction commit")
+
     def failed(*args, **kwargs):
         original(*args, **kwargs)
-        raise RuntimeError("after schedule advance, before transaction commit")
+        raise failure
 
     monkeypatch.setattr(repo, "_settle_scheduled_acceptance_in_connection", failed)
-    with pytest.raises(RuntimeError, match="before transaction commit"):
+    with pytest.raises(RuntimeError) as raised:
         enqueue(owner, admission(current))
+    assert raised.value is failure
     assert read(owner, t["id"])["next_run_at"] == current["next_run_at"]
     with repo.connection_provider.connection(
         lane=PostgresConnectionLane.INSPECTOR, deadline_monotonic=monotonic() + 30,

@@ -1,6 +1,7 @@
 """The initial remote model directory is owned without blocking the local shell."""
 
 import asyncio
+import logging
 from unittest.mock import AsyncMock
 
 from aiohttp import ClientSession
@@ -178,15 +179,19 @@ def test_unexpected_scheduler_failure_is_observed_and_close_still_joins(tmp_path
                 return snapshot
 
         app, snapshot = _application(tmp_path, monkeypatch, Client())
-        monkeypatch.setattr(app.core, "start_scheduled_tasks", AsyncMock(side_effect=RuntimeError("scheduler startup failed")))
+        failure = RuntimeError("scheduler startup failed")
+        monkeypatch.setattr(app.core, "start_scheduled_tasks", AsyncMock(side_effect=failure))
         await app.start()
-        with pytest.raises(RuntimeError, match="scheduler startup failed"):
+        with pytest.raises(RuntimeError) as startup:
             await app._initial_catalog_task
+        assert startup.value is failure
         await asyncio.sleep(0)  # Deliver the owned task's completion observer.
         assert not app.model_catalog_loading
-        assert "Initial model catalog startup continuation failed" in caplog.text
-        with pytest.raises(RuntimeError, match="scheduler startup failed"):
+        assert any(record.levelno == logging.ERROR and record.exc_info and record.exc_info[1] is failure
+                   for record in caplog.records)
+        with pytest.raises(RuntimeError) as close:
             await app.aclose()
+        assert close.value is failure
         assert app.http is None
         assert app.protocol_server is None
 
@@ -255,18 +260,23 @@ def test_manual_catalog_refresh_recovers_during_backoff(tmp_path, monkeypatch):
 
 def test_catalog_diagnostics_preserve_context_without_proxy_credentials(tmp_path, monkeypatch):
     async def exercise():
+        context = tmp_path.name
+        secret = "proxy-secret"
+        proxy = f"http://person:{secret}@localhost:8080"
+
         class Client:
             async def fetch(self):
-                raise OSError("connection failed via http://person:proxy-secret@localhost:8080")
+                raise OSError(f"{context} via {proxy}")
 
-        monkeypatch.setenv("HTTPS_PROXY", "http://person:proxy-secret@localhost:8080")
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
         app, _ = _application(tmp_path, monkeypatch, Client())
         try:
             await app.start()
             await app._initial_catalog_task
             error = (await _bootstrap(app))["model_catalog_error"]
-            assert "connection failed" in str(error)
-            assert "proxy-secret" not in str(error)
+            assert error["kind"] == "connection"
+            assert context in str(error)
+            assert secret not in str(error)
         finally:
             await app.aclose()
 

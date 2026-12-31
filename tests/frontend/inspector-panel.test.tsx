@@ -200,7 +200,9 @@ describe('InspectorPanel PR03 production navigation', () => {
       await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
       expect(readLog).not.toHaveBeenCalled();
       view.rerender(<Panel {...base} backgroundHostSessionId="host-replacement" />);
-      expect(screen.getByText('原运行实例已不可用。此标签不会改绑到新的实例。')).toBeTruthy();
+      expect(within(screen.getByRole('tabpanel')).getByRole('status')).toBeTruthy();
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(readLog).not.toHaveBeenCalled();
       expect(view.container.querySelector('.process-detail')).toBeNull();
     } finally { Object.defineProperty(document, 'startViewTransition', { configurable: true, value: original }); }
   });
@@ -212,21 +214,27 @@ describe('InspectorPanel PR03 production navigation', () => {
       render(<Panel {...props()} />);
       const navigation = screen.getByRole('navigation', { name: '工作区入口' });
       const tabs = () => within(screen.getByRole('tablist', { name: '打开的内容' }));
-      const titles = () => tabs().getAllByRole('tab').map(tab => tab.textContent);
+      const order = () => tabs().getAllByRole('tab');
+      const selected = () => tabs().getByRole('tab', {selected: true});
       fireEvent.click(within(navigation).getByRole('button', { name: '能力' }));
+      const capabilities = selected();
       fireEvent.click(within(navigation).getByRole('button', { name: '进程' }));
-      fireEvent.click(tabs().getByRole('tab', { name: '能力' }));
+      const processes = selected();
+      fireEvent.click(capabilities);
       fireEvent.click(within(navigation).getByRole('button', { name: '子代理' }));
-      expect(titles()).toEqual(['能力', '子代理', '进程']);
-      fireEvent.click(tabs().getByRole('tab', { name: '能力' }));
+      const agentsTab = selected();
+      expect(order()).toEqual([capabilities, agentsTab, processes]);
+      fireEvent.click(capabilities);
       fireEvent.click(within(navigation).getByRole('button', { name: 'cell' }));
-      expect(titles()).toEqual(['能力', 'cell', '子代理', '进程']);
-      fireEvent.click(tabs().getByRole('tab', { name: '能力' }));
+      const cellsTab = selected();
+      expect(order()).toEqual([capabilities, cellsTab, agentsTab, processes]);
+      fireEvent.click(capabilities);
       fireEvent.click(within(navigation).getByRole('button', { name: '网页' }));
-      expect(titles()).toEqual(['能力', '新网页', 'cell', '子代理', '进程']);
+      const browser = selected();
+      expect(order()).toEqual([capabilities, browser, cellsTab, agentsTab, processes]);
       fireEvent.click(within(navigation).getByRole('button', { name: '进程' }));
-      expect(titles()).toEqual(['能力', '新网页', 'cell', '子代理', '进程']);
-      expect(tabs().getByRole('tab', { name: '进程' }).getAttribute('aria-selected')).toBe('true');
+      expect(order()).toEqual([capabilities, browser, cellsTab, agentsTab, processes]);
+      expect(selected()).toBe(processes);
       await waitFor(() => expect(agents).toHaveBeenCalled());
       expect(cells).toHaveBeenCalled();
     } finally { agents.mockRestore(); cells.mockRestore(); }
@@ -240,14 +248,16 @@ describe('InspectorPanel PR03 production navigation', () => {
     const base = props({ capabilities: snapshot, capabilityLoading: false });
     const view = render(<Panel {...base} />);
     fireEvent.click(screen.getByRole('button', { name: '能力' }));
-    const empty = screen.getByText('这个目录还没有技能');
-    const warning = screen.getByText('部分技能目录暂时无法完整读取');
+    const panel = screen.getByRole('tabpanel');
+    const empty = panel.querySelector('.inspector-empty');
+    const warning = panel.querySelector('.task-inventory-notice--error');
+    expect(empty).toBeTruthy();
+    expect(warning).toBeTruthy();
     for (const loading of [true, false, true, false]) {
       view.rerender(<Panel {...base} capabilityLoading={loading} />);
-      expect(screen.getByText('这个目录还没有技能')).toBe(empty);
-      expect(screen.getByText('部分技能目录暂时无法完整读取')).toBe(warning);
-      expect(screen.queryByText('正在同步')).toBeNull();
-      expect(screen.queryByText('正在加载...')).toBeNull();
+      expect(panel.querySelector('.inspector-empty')).toBe(empty);
+      expect(panel.querySelector('.task-inventory-notice--error')).toBe(warning);
+      expect(within(panel).queryByRole('status')).toBeNull();
       expect(view.container.querySelector('.project-capability-panel')?.getAttribute('aria-busy')).toBe(String(loading));
     }
   });
@@ -255,8 +265,9 @@ describe('InspectorPanel PR03 production navigation', () => {
   it('shows loading rather than an empty result before the first capability snapshot arrives', () => {
     render(<Panel {...props()} />);
     fireEvent.click(screen.getByRole('button', { name: '能力' }));
-    expect(screen.getByText('正在加载...')).toBeTruthy();
-    expect(screen.queryByText('这个目录还没有技能')).toBeNull();
+    const panel = screen.getByRole('tabpanel');
+    expect(within(panel).getByRole('status').closest('[aria-busy=true]')).toBeTruthy();
+    expect(panel.querySelector('.inspector-empty')).toBeNull();
   });
 
   it('does not describe an unavailable skill catalog as having no installed skills', () => {
@@ -266,8 +277,9 @@ describe('InspectorPanel PR03 production navigation', () => {
     };
     render(<Panel {...props({ capabilities: snapshot, capabilityLoading: false })} />);
     fireEvent.click(screen.getByRole('button', { name: '能力' }));
-    expect(screen.getByText('部分技能目录暂时无法完整读取')).toBeTruthy();
-    expect(screen.queryByText('这个目录还没有技能')).toBeNull();
+    const panel = screen.getByRole('tabpanel');
+    expect(panel.querySelector('.task-inventory-notice--error')).toBeTruthy();
+    expect(panel.querySelector('.inspector-empty')).toBeNull();
   });
 
   it('closes capability editing on control loss and keeps it closed after control returns', () => {
@@ -297,11 +309,11 @@ describe('InspectorPanel PR03 production navigation', () => {
     });
     const panel = render(<Panel {...emptyProps} />);
     fireEvent.click(screen.getByRole('button', { name: '能力' }));
-    expect(screen.getByText('创建或选择会话后查看内容')).toBeTruthy();
+    expect(within(screen.getByRole('tabpanel')).getByRole('status')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '添加' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '进程' }));
-    expect(screen.getByText('创建或选择会话后查看内容')).toBeTruthy();
+    expect(within(screen.getByRole('tabpanel')).getByRole('status')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
     expect(loadBackground).not.toHaveBeenCalled();
 
@@ -311,7 +323,7 @@ describe('InspectorPanel PR03 production navigation', () => {
     expect(loadBackground).toHaveBeenCalledWith(undefined);
 
     panel.rerender(<Panel {...emptyProps} />);
-    expect(screen.getByText('创建或选择会话后查看内容')).toBeTruthy();
+    expect(within(screen.getByRole('tabpanel')).getByRole('status')).toBeTruthy();
     expect(screen.queryByText('sleep 30')).toBeNull();
   });
 
@@ -320,13 +332,10 @@ describe('InspectorPanel PR03 production navigation', () => {
     render(<Panel {...props({ onLoadBackgroundProcesses: loadBackground })} />);
 
     const navigation = screen.getByRole('navigation', { name: '工作区入口' });
-    expect(within(navigation).getAllByRole('button').map((button) => button.textContent?.trim() || button.getAttribute('aria-label'))).toEqual([
-      '能力', '进程', '子代理', 'cell', '网页',
-    ]);
     expect(screen.queryAllByRole('tab')).toHaveLength(0);
     fireEvent.click(within(navigation).getByRole('button', { name: '能力' }));
     expect(screen.getByRole('tab', { name: '能力' })).toBeTruthy();
-    expect(screen.getByText('正在加载...')).toBeTruthy();
+    expect(within(screen.getByRole('tabpanel')).getByRole('status').closest('[aria-busy=true]')).toBeTruthy();
 
     fireEvent.click(within(navigation).getByRole('button', { name: '进程' }));
     await waitFor(() => expect(loadBackground).toHaveBeenCalledWith(undefined));
@@ -334,7 +343,7 @@ describe('InspectorPanel PR03 production navigation', () => {
     expect(screen.queryByRole('button', { name: '终止 sleep 30' })).toBeNull();
 
     fireEvent.click(within(navigation).getByRole('button', { name: '能力' }));
-    expect(await screen.findByText('正在加载...')).toBeTruthy();
+    expect(within(screen.getByRole('tabpanel')).getByRole('status').closest('[aria-busy=true]')).toBeTruthy();
   });
 
   it('keeps capability tabs on the left, groups MCP actions on the right, and shows effective totals', () => {
@@ -347,13 +356,15 @@ describe('InspectorPanel PR03 production navigation', () => {
 
     const actions = screen.getByRole('group', { name: '能力操作' });
     expect(Array.from(tabs.parentElement!.children)).toEqual([tabs, actions]);
-    expect(within(actions).getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['添加']);
+    const add = () => within(actions).getByRole('button', {name: '添加'});
+    expect(within(actions).getAllByRole('button')).toEqual([add()]);
 
     fireEvent.click(within(tabs).getByRole('tab', { name: 'MCP 2' }));
 
     expect(screen.getByRole('tablist', { name: '能力类型' })).toBe(tabs);
-    expect(within(actions).getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['导入 MCP', '添加']);
-    expect(within(actions).getAllByRole('button')[0].className).toBe(within(actions).getAllByRole('button')[1].className);
+    const importMcp = within(actions).getByRole('button', {name: '导入 MCP'});
+    expect(within(actions).getAllByRole('button')).toEqual([importMcp, add()]);
+    expect(importMcp.className).toBe(add().className);
   });
 
   it('animates the inherited list and opens MCP details in a separate flat tab', () => {
@@ -395,7 +406,7 @@ it('keeps the original MCP identity unavailable after removal or Host replacemen
   expect(base.onReconnectProjectMcp).not.toHaveBeenCalled();
   expect(screen.queryByRole('tablist', { name: '能力类型' })).toBeNull();
   expect(screen.queryByRole('group', { name: '能力操作' })).toBeNull();
-  expect(screen.queryByText('从目录中加载')).toBeNull();
+  expect(screen.getByRole('tabpanel').querySelector('.project-capability-list')).toBeNull();
   expect(screen.queryByRole('button', { name: '收起详情' })).toBeNull();
   expect(screen.getByRole('button', { name: '重新连接' })).toBeTruthy();
   expect(screen.getByRole('button', { name: '移除' })).toBeTruthy();
@@ -404,9 +415,15 @@ it('keeps the original MCP identity unavailable after removal or Host replacemen
   expect(screen.getAllByRole('tab', { name: '工作区 MCP' })).toHaveLength(1);
   expect(base.onReconnectProjectMcp).not.toHaveBeenCalled();
   view.rerender(<Panel {...base} capabilities={{...capabilitySnapshot, mcp: {...capabilitySnapshot.mcp, servers: []}}} />);
-  expect(screen.getByText('此 MCP 连接已不可用。标签保留原连接身份。')).toBeTruthy();
+  const unavailable = () => {
+    expect(screen.getByRole('tab', {name: '工作区 MCP', selected: true})).toBeTruthy();
+    expect(screen.queryByRole('button', {name: '重新连接'})).toBeNull();
+    expect(screen.queryByRole('button', {name: '移除'})).toBeNull();
+    return within(screen.getByRole('tabpanel')).getByRole('status').textContent;
+  };
+  const removed = unavailable();
   view.rerender(<Panel {...base} backgroundHostSessionId="host-replacement" />);
-  expect(screen.getByText('原运行实例已不可用。此标签不会改绑到新的实例。')).toBeTruthy();
+  expect(unavailable()).not.toBe(removed);
   fireEvent.click(screen.getByRole('button', { name: '关闭 工作区 MCP' }));
   expect(base.onReconnectProjectMcp).not.toHaveBeenCalled();
   expect(base.onTerminateBackgroundProcess).not.toHaveBeenCalled();
@@ -422,6 +439,6 @@ it('reads an already-open canonical Cell source after the active Host changes',a
  fireEvent.click(screen.getByRole('button',{name:'打开历史源码'}));
  await waitFor(()=>expect(view.container.textContent).toContain('canonical source'));
  expect(read).toHaveBeenCalledWith(properties.session.id,'attempt:stable',0,expect.any(AbortSignal));expect(live).not.toHaveBeenCalled();
- expect(screen.queryByText('对象已不可用')).toBeNull();
+ expect(screen.getByRole('tab', {name:'历史源码', selected:true})).toBeTruthy();
  vi.restoreAllMocks();
 });

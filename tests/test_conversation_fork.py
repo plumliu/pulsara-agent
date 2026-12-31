@@ -4,7 +4,7 @@ from tests.support.tool_outputs import prepare_output
 from pulsara_agent.conversation_kernel.content_parts import ResultPart
 from tests.support.images import bound_test_image
 
-from pulsara_agent.identity import random_id
+from pulsara_agent.identity import is_valid_id, random_id
 
 from datetime import datetime, timezone
 from io import BytesIO
@@ -625,7 +625,7 @@ def test_fork_tool_body_and_late_closure_are_history_only(repo, late):
     sources = [item.tool_result_context.timing.source_turn_ref
         for item in snapshot.items
         if item.tool_result_context is not None]
-    assert sources and all(source.startswith("history:") for source in sources)
+    assert sources and all(is_valid_id(source, "history") for source in sources)
     assert len(snapshot.late_outcomes) == int(late) and len(snapshot.closures) == int(
         late
     )
@@ -884,7 +884,7 @@ def test_protocol_projects_only_anchor_eligibility_and_genesis_without_occurrenc
         assert [row.fork_eligible for row in projected] == [False, False, False, True]
         assert [row.root_final for row in projected] == [False, True, False, True]
         assert all(row.entry_owner_kind == "IMPORTED_HISTORY" for row in projected)
-        assert all(row.turn_id.startswith("history:") for row in projected)
+        assert all(is_valid_id(row.turn_id, "history") for row in projected)
         control = protocol._control(
             connection,
             session_id=created.child_session_id,
@@ -938,7 +938,7 @@ def test_web_fork_outcomes_are_closed_and_open_is_post_commit(
             "session:i57pxzdyhsytkgynv3h2acm5ea", anchor_entry_id="entry:lqbyc3pbwy7gywvl2ogtett7ce"
         )
         child = core.fork_conversation.await_args.kwargs["child_session_id"]
-        assert child.startswith("session:") and len(child) == 34
+        assert is_valid_id(child, "session")
         assert result["outcome"] == expected and result["child_session_id"] == child
         assert controller.resume_session.await_count == int(created)
 
@@ -1583,7 +1583,11 @@ def test_database_rejects_imported_execution_targets(repo):
         (child,),
     )[0]["anchor_entry_id"]
     executed, _, local_final = turn(repo, child_lease(repo, child).guard, "local")
-    with pytest.raises(psycopg.errors.CheckViolation, match="exact executed turn"):
+    assert rows(
+        repo, "SELECT entry_owner_kind FROM pulsara_v3.transcript_entries WHERE id=%s",
+        (inherited,),
+    ) == [{"entry_owner_kind": "IMPORTED_HISTORY"}]
+    with pytest.raises(psycopg.errors.CheckViolation):
         with repo.connection_provider.connection(
             lane=PostgresConnectionLane.HOST_CONTROL,
             row_factory=dict_row,
@@ -1604,9 +1608,7 @@ def test_database_rejects_imported_execution_targets(repo):
         "SELECT * FROM pulsara_v3.agent_events WHERE session_id=%s AND subject_entry_id IS NOT NULL LIMIT 1",
         (child,),
     )[0]
-    event.update(
-        event_id=identity("event"), event_sequence=100, subject_entry_id=inherited
-    )
+    event.update(event_id=identity("event"), event_sequence=100)
     from psycopg.types.json import Jsonb
 
     event = {
@@ -1615,16 +1617,26 @@ def test_database_rejects_imported_execution_targets(repo):
     }
     from pulsara_agent.conversation_kernel._repository.fork import _insert
 
-    with pytest.raises(
-        psycopg.errors.CheckViolation,
-        match="execution occurrence cannot target imported history",
-    ):
+    # Run the same deferred constraints on an executed entry first, then
+    # change only the subject. Neither probe should publish an event.
+    with repo.connection_provider.connection(
+        lane=PostgresConnectionLane.HOST_CONTROL,
+        row_factory=dict_row,
+        deadline_monotonic=monotonic() + 30,
+    ) as connection:
+        with connection.transaction(force_rollback=True):
+            _insert(connection, "agent_events", event)
+            connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    with pytest.raises(psycopg.errors.CheckViolation):
         with repo.connection_provider.connection(
             lane=PostgresConnectionLane.HOST_CONTROL,
             row_factory=dict_row,
             deadline_monotonic=monotonic() + 30,
         ) as connection:
-            _insert(connection, "agent_events", event)
+            _insert(connection, "agent_events", dict(event, subject_entry_id=inherited))
+    assert rows(
+        repo, "SELECT 1 FROM pulsara_v3.agent_events WHERE event_id=%s", (event["event_id"],),
+    ) == []
 
 
 def test_fork_new_child_activity_does_not_inherit_old_sort_position(repo):

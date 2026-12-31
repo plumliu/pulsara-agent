@@ -90,6 +90,12 @@ run = ["npm --prefix desktop test", ".venv/bin/python desktop/scripts/smoke_reso
 depends = ["desktop:verify"]
 run = "npm --prefix desktop run package -- --publish never"
 
+[tasks."desktop:dev"]
+description = "Run rebuilt resources in the existing project-local Electron host"
+depends = ["desktop:resources"]
+dir = "desktop"
+run = ["node scripts/prepare-computer-dev.cjs --host-only", "npm run build", "node_modules/.bin/electron ."]
+
 # Guest resources are built on native Ubuntu; Windows only verifies/carries them.
 [tasks."desktop:wsl-payload"]
 depends = ["desktop:resources"]

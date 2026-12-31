@@ -5,6 +5,7 @@ from tests.support.images import bound_test_image
 from pulsara_agent.identity import derive_id
 
 import asyncio
+from base64 import b64encode
 from io import BytesIO
 from pathlib import Path
 from time import monotonic
@@ -425,10 +426,12 @@ def test_k2_public_host_reports_image_validation_reason_before_hook_or_command(
     stage2_migrated_postgres_database,
 ) -> None:
     import pulsara_agent.conversation_kernel.host as kernel_host
+    from pulsara_agent.conversation_kernel.image_validation import PromptImageValidationError
 
     payload = BytesIO()
     Image.new("RGB", (7, 5), (11, 23, 41)).save(payload, "PNG")
     hook_calls = 0
+    command_id = derive_id("command", "test-fixture", "k2-invalid-image")
 
     async def unexpected_hook(*_args, **_kwargs):
         nonlocal hook_calls
@@ -458,12 +461,19 @@ def test_k2_public_host_reports_image_validation_reason_before_hook_or_command(
             HostWorkspaceInput(workspace_kind="project", workspace_root=tmp_path)
         )
         try:
-            outcome = await session.submit_prompt(
-                command_id=derive_id("command", "test-fixture", "k2-invalid-image"),
-                content=PromptContent(
-                    (PromptImagePart(payload.getvalue(), "image/jpeg"),)
-                ),
+            freeze = session._image_validator.freeze
+            valid = await freeze(
+                PromptContent((PromptImagePart(payload.getvalue(), "image/png"),)),
+                deadline_monotonic=monotonic() + 30,
             )
+            assert valid.parts[0].immutable_bytes == payload.getvalue()
+            invalid = PromptContent((PromptImagePart(payload.getvalue(), "image/jpeg"),))
+            with pytest.raises(PromptImageValidationError) as rejected:
+                await freeze(invalid, deadline_monotonic=monotonic() + 30)
+            outcome = await session.submit_prompt(
+                command_id=command_id, content=invalid,
+            )
+            assert outcome.public_message == str(rejected.value)
             return session.session_id, outcome
         finally:
             await core.close_session(
@@ -476,10 +486,7 @@ def test_k2_public_host_reports_image_validation_reason_before_hook_or_command(
     assert hook_calls == 0
     assert outcome.status == "REJECTED"
     assert outcome.public_code == "INVALID_PROMPT"
-    assert outcome.public_message == (
-        "PromptImageValidationError: "
-        "declared image MIME does not match the decoded format"
-    )
+    assert outcome.command_id == command_id
     with psycopg.connect(stage2_migrated_postgres_database.admin_dsn) as connection:
         persisted = connection.execute(
             """SELECT
@@ -489,7 +496,7 @@ def test_k2_public_host_reports_image_validation_reason_before_hook_or_command(
                     WHERE session_id=%s)""",
             (
                 session_id,
-                "command:k2-invalid-image",
+                command_id,
                 session_id,
             ),
         ).fetchone()
@@ -509,6 +516,7 @@ def test_k2_root_install_freezes_ordered_image_gap_for_agent_invocation(
     image_bytes = payload.getvalue()
     model = _DogfoodModelPort()
     invocation_snapshots = []
+    before, after = f"{tmp_path.name} before", f"{tmp_path.name} after"
     original_snapshot = provider_dispatch._prepare_agent_invocation_snapshot
 
     def capture_snapshot(*, dispatch, compiled_input):
@@ -546,9 +554,9 @@ def test_k2_root_install_freezes_ordered_image_gap_for_agent_invocation(
             result = await session.run_turn(
                 PromptContent(
                     (
-                        LLMTextPart("before"),
+                        LLMTextPart(before),
                         PromptImagePart(image_bytes, "image/png"),
-                        LLMTextPart("after"),
+                        LLMTextPart(after),
                     )
                 ),
                 command_id='command:uoiue6s3jhw5ve5fvjnbndmcfe',
@@ -565,10 +573,12 @@ def test_k2_root_install_freezes_ordered_image_gap_for_agent_invocation(
     expected_reference = image_reference_part(
         bound_test_image("image/png", image_bytes, 7, 5)
     ).text
-    assert invocation_snapshots[0].initial_context_units == (
-        f"USER: before{expected_reference}"
-        "[image part 2 omitted from parent context; visual content unavailable]after",
-    )
+    unit, = invocation_snapshots[0].initial_context_units
+    prefix, suffix = unit.split(expected_reference)
+    assert prefix.endswith(before)
+    gap, tail = suffix.split(after)
+    assert gap.strip() and not tail
+    assert b64encode(image_bytes).decode() not in unit
 
 
 def test_k2_public_host_consumes_typed_image_steer_at_provider_safe_point(

@@ -286,14 +286,16 @@ def test_cancelled_request_holds_shared_gate_until_sdk_close_joins(monkeypatch):
         await request_started.wait()
         second = asyncio.create_task(service.evaluate(batches[:1]))
         await asyncio.sleep(0)
-        first.cancel("first cancel")
+        original = object()
+        first.cancel(original)
         await close_started.wait()
-        first.cancel("second cancel")
+        first.cancel(object())
         await asyncio.sleep(0)
         assert not first.done() and not second.done() and len(observed) == 1
         close_release.set()
-        with pytest.raises(asyncio.CancelledError, match="first cancel"):
+        with pytest.raises(asyncio.CancelledError) as cancelled:
             await first
+        assert cancelled.value.args == (original,)
         assert await second == (0.5,) * 20
         await service.aclose()
         assert (
@@ -384,10 +386,12 @@ def test_unconfirmed_sdk_close_seals_service_before_releasing_gate(monkeypatch):
             monkeypatch, lambda request: httpx2.Response(200, json=answers(request))
         )
 
+        failure = RuntimeError("controlled close failure")
+
         async def close(client):
             close_started.set()
             await release.wait()
-            raise RuntimeError("controlled close failure")
+            raise failure
 
         monkeypatch.setattr(openai.AsyncOpenAI, "close", close)
         service = DecisionService()
@@ -399,14 +403,18 @@ def test_unconfirmed_sdk_close_seals_service_before_releasing_gate(monkeypatch):
         second = asyncio.create_task(service.evaluate(batches))
         await asyncio.sleep(0)
         release.set()
-        with pytest.raises(DecisionError, match="controlled close failure"):
+        with pytest.raises(DecisionError) as failed:
             await first
+        assert failed.value.code == "DECISION_REQUEST_FAILED"
+        assert str(failure) in str(failed.value)
         with pytest.raises(asyncio.CancelledError):
             await second
-        with pytest.raises(DecisionError, match="closing"):
+        with pytest.raises(DecisionError) as sealed:
             await service.evaluate(batches)
-        with pytest.raises(DecisionError, match="controlled close failure"):
+        assert sealed.value.code == "DECISION_UNAVAILABLE"
+        with pytest.raises(DecisionError) as closed:
             await service.aclose()
+        assert closed.value is failed.value
         assert len(seen) == 1 and not service.physical_close_complete
 
     asyncio.run(run())
@@ -450,9 +458,10 @@ def test_service_close_repeated_cancellation_joins_sdk_and_other_sessions_contin
         await request_started.wait()
         closing = asyncio.create_task(service.aclose())
         await close_started.wait()
-        closing.cancel("first close cancel")
+        original = object()
+        closing.cancel(original)
         await asyncio.sleep(0)
-        closing.cancel("second close cancel")
+        closing.cancel(object())
         other_batches = other.prepare_batches(
             connection("system_one"), item_count=1, build_request=builder(["x"])
         )
@@ -463,8 +472,9 @@ def test_service_close_repeated_cancellation_joins_sdk_and_other_sessions_contin
             and not service.physical_close_complete
         )
         close_release.set()
-        with pytest.raises(asyncio.CancelledError, match="first close cancel"):
+        with pytest.raises(asyncio.CancelledError) as cancelled:
             await closing
+        assert cancelled.value.args == (original,)
         with pytest.raises(asyncio.CancelledError):
             await call
         await service.aclose()
@@ -649,15 +659,17 @@ def test_pending_cancellation_before_admission_differs_from_historical_count(
         )
 
         async def caller():
-            asyncio.current_task().cancel("preexisting request")
+            original = object()
+            asyncio.current_task().cancel(original)
             if already_delivered:
-                with pytest.raises(asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError) as cancelled:
                     await asyncio.sleep(0)
                 assert asyncio.current_task().cancelling() == 1
                 assert await service.evaluate(batches) == (0.5,)
             else:
-                with pytest.raises(asyncio.CancelledError, match="preexisting request"):
+                with pytest.raises(asyncio.CancelledError) as cancelled:
                     await service.evaluate(batches)
+            assert cancelled.value.args == (original,)
 
         await asyncio.create_task(caller())
         await service.aclose()
@@ -715,11 +727,11 @@ def test_pending_caller_cancellation_during_service_close_still_joins(monkeypatc
         await started.wait()
 
         async def close_caller():
-            asyncio.current_task().cancel("pending close cancellation")
-            with pytest.raises(
-                asyncio.CancelledError, match="pending close cancellation"
-            ):
+            original = object()
+            asyncio.current_task().cancel(original)
+            with pytest.raises(asyncio.CancelledError) as cancelled:
                 await service.aclose()
+            assert cancelled.value.args == (original,)
 
         closer = asyncio.create_task(close_caller())
         await close_started.wait()

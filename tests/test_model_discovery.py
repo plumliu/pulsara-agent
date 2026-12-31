@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 import gzip
 import json
+from urllib.parse import urlsplit
 
 from aiohttp import web
 import pytest
@@ -58,6 +59,31 @@ def test_sdk_discovery_path_auth_ids_and_close(monkeypatch, key):
     asyncio.run(exercise())
 
 
+def test_model_discovery_routes_only_remote_requests_via_system_proxy(monkeypatch):
+    proxy_requests = []
+
+    async def proxy(request):
+        proxy_requests.append((request.host, request.headers.get('Authorization')))
+        return web.json_response({'data': [{'id': 'remote'}]})
+
+    async def local(request):
+        return web.json_response({'data': [{'id': 'local'}]})
+
+    async def exercise():
+        async with provider(proxy) as proxy_url, provider(local) as local_url:
+            address = urlsplit(proxy_url)._replace(path='').geturl()
+            monkeypatch.setattr('httpx2._utils.getproxies', lambda: {'http': address})
+            assert await discovery.discover_model_ids(
+                base_url=local_url, api_key='local-only-key'
+            ) == ['local']
+            assert await discovery.discover_model_ids(
+                base_url='http://models.invalid/gateway/v1', api_key=None
+            ) == ['remote']
+            assert proxy_requests == [('models.invalid', None)]
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize('payload', [None, {'models': []}, {'data': {}}, {'data': [{'id': ''}]}, {'data': [{'name': 'model'}]}, {'data': [{'id': ' key-sentinel '}]}, {'data': [{'id': 'key-sentinel'}]}])
 def test_invalid_list_never_exposes_key(monkeypatch, payload):
     clients = track_clients(monkeypatch)
@@ -79,18 +105,20 @@ def test_invalid_list_never_exposes_key(monkeypatch, payload):
 def test_provider_failure_is_single_attempt_with_exact_secret_redaction(monkeypatch, status):
     clients = track_clients(monkeypatch)
     observed = []
+    credential = 'key-sentinel'
+    provider_detail = 'upstream model directory is busy'
 
     async def handler(request):
         observed.append(request)
-        return web.json_response({'detail': 'use key-sentinel; diagnostic retained'}, status=status)
+        return web.json_response({'detail': f'{credential} {provider_detail}'}, status=status)
 
     async def exercise():
         async with provider(handler) as url:
             with pytest.raises(discovery.ModelDiscoveryFailure) as error:
-                await discovery.discover_model_ids(base_url=url, api_key='key-sentinel')
+                await discovery.discover_model_ids(base_url=url, api_key=credential)
             assert str(status) in str(error.value)
-            assert 'diagnostic retained' in str(error.value)
-            assert 'key-sentinel' not in str(error.value)
+            assert provider_detail in str(error.value)
+            assert credential not in str(error.value)
         assert len(observed) == 1 and clients[0].is_closed()
 
     asyncio.run(exercise())
@@ -112,8 +140,10 @@ def test_empty_list_and_compressed_resource_boundary(monkeypatch):
         async with provider(handler) as url:
             assert await discovery.discover_model_ids(base_url=url, api_key=None) == []
             oversized = True
-            with pytest.raises(discovery.ModelDiscoveryFailure, match='byte bound'):
+            with pytest.raises(discovery.ModelDiscoveryFailure):
                 await discovery.discover_model_ids(base_url=url, api_key=None)
+            monkeypatch.setattr(discovery, 'MAX_COMPLETED_PROVIDER_RESPONSE_AGGREGATE_BYTES', 3000)
+            assert await discovery.discover_model_ids(base_url=url, api_key=None) == ['x' * 2000]
         assert all(client.is_closed() for client in clients)
 
     asyncio.run(exercise())
@@ -142,8 +172,9 @@ def test_cancellation_and_timeout_close_client(monkeypatch, cancel):
                     with pytest.raises(asyncio.CancelledError):
                         await task
                 else:
-                    with pytest.raises(discovery.ModelDiscoveryFailure, match='超时'):
+                    with pytest.raises(discovery.ModelDiscoveryFailure) as failure:
                         await task
+                    assert isinstance(failure.value.__context__, TimeoutError)
                 assert clients[0].is_closed()
             finally:
                 release.set()

@@ -4,7 +4,7 @@ import { performance } from 'node:perf_hooks';
 import { randomIdentity, isCanonicalIdentity } from '../../_vendor/code_mode/identity-core.mjs';
 import { QuickJS } from '../../_vendor/code_mode/quickjs-wasi/dist/index.js';
 
-const {limits, cellBuffer, hostBuffer, timingBuffer, toolNames, decisionAvailable, runAgentFields} = workerData;
+const {limits, cellBuffer, hostBuffer, timingBuffer, toolNames, decisionAvailable, runAgentFields, computerMethods} = workerData;
 if (typeof decisionAvailable !== 'boolean') throw new TypeError('Code Mode Decision availability must be a boolean');
 const cell = new Int32Array(cellBuffer, 8), used = new BigInt64Array(cellBuffer, 0, 1);
 const host = new BigInt64Array(hostBuffer);
@@ -12,7 +12,7 @@ const timing = new Float64Array(timingBuffer);
 const diagnosticBytes = Math.min(4096, limits.control_bytes);
 let source = workerData.source; delete workerData.source;
 const pending = new Map(), unhandled = new Map(), preparationCharges = new Map();
-let vm, root, helper, deferredFactory, parse, render, diagnose, errorFactory;
+let vm, root, helper, deferredFactory, parse, parseComputer, render, diagnose, errorFactory;
 let active = false, segmentStart = 0, segmentSpent = 0, segmentSequence = 0;
 let returnRendered = false, returnPresent = false, returnText, returnCharge = 0;
 let accepting = true;
@@ -37,9 +37,17 @@ function release(bytes) {
   const amount = BigInt(bytes);
   Atomics.sub(used, 0, amount); Atomics.sub(host, 0, amount);
 }
+function outputRecord(kind, text) {
+  const values = JSON.parse(text);
+  // A guest Proxy can enumerate integer keys out of order. The Node wire
+  // canonicalizes them, so never carry object ordinals across such a change.
+  if (values.some(item => item.computer_parts) && JSON.stringify(values) !== text)
+    for (const item of values) delete item.computer_parts;
+  return {kind, values};
+}
 function emit(kind, text) {
   if(ended || Atomics.load(cell, 1)) throw new Error('Code Mode cell has stopped');
-  const message = {type: 'output', record: {kind, values: JSON.parse(text)}};
+  const message = {type: 'output', record: outputRecord(kind, text)};
   const charge = wireBytes(message) + 256;
   reserve(charge);
   send({...message, charge});
@@ -109,14 +117,15 @@ function finish(state, error) {
 function disposeDeferred(record) {
   record.promise.dispose(); record.resolve.dispose(); record.reject.dispose();
 }
-function newRequest(type, name, json, preparation) {
+function newRequest(type, name, json, preparation, rejectedSelection = false) {
   if (root?.promiseState === 2) accepting = false;
   if (!accepting || ended || tripped || Atomics.load(cell, 1)) throw new Error('Code Mode cell has stopped');
   let id;
   do { id = randomIdentity('request'); }
   while (pending.has(id) || preparationCharges.has(id) || awaitingResume === id);
   const message = {type, request_id: id, ...(type === 'call' ? {sequence: String(++sequence), tool_name: name} : {}),
-    arguments_json: json, ...(preparation === null ? {} : {preparation})};
+    arguments_json: json, ...(preparation === null ? {} : {preparation}),
+    ...(rejectedSelection ? {rejected_selection: true} : {})};
   // A pending call also reserves its eventual small accepted-result locator.
   // The same allowance transfers to a late output if the VM disappears.
   const charge = wireBytes(message) + 1024;
@@ -125,7 +134,7 @@ function newRequest(type, name, json, preparation) {
   try {
     const value = vm.callFunction(deferredFactory, vm.undefined);
     try { record = {promise: value.getProp('promise'), resolve: value.getProp('resolve'),
-      reject: value.getProp('reject'), charge, type}; } finally { value.dispose(); }
+      reject: value.getProp('reject'), charge, type, name}; } finally { value.dispose(); }
     pending.set(id, record);
     send({...message, charge});
     // The SDK disposes host-function returned handles. Keep our three owned handles.
@@ -172,7 +181,7 @@ async function checkCompletion() {
           if (returnPresent) {
             const text = vm.callFunction(render, vm.undefined, result.value);
             try { returnText = text.toString(); } finally { text.dispose(); }
-            returnCharge = wireBytes({type:'output',record:{kind:'return',values:JSON.parse(returnText)}}) + 256;
+            returnCharge = wireBytes({type:'output',record:outputRecord('return', returnText)}) + 256;
             reserve(returnCharge);
           }
           vm.executePendingJobs();
@@ -182,7 +191,7 @@ async function checkCompletion() {
       if (unhandled.size) return checkCompletion();
     }
     if (returnPresent) {
-      send({type:'output', record:{kind:'return',values:JSON.parse(returnText)}, charge:returnCharge});
+      send({type:'output', record:outputRecord('return', returnText), charge:returnCharge});
       returnCharge = 0; returnText = null;
     }
     finish('completed');
@@ -206,8 +215,9 @@ try {
   });
   const guest = await readFile(new URL('./guest.js', import.meta.url), 'utf8');
   segment(() => {
-    const invoke = vm.newFunction('pulsaraInvoke', (name, json, preparation) =>
-      newRequest('call', name.toString(), json.toString(), preparation.isNull ? null : preparation.toString()));
+    const invoke = vm.newFunction('pulsaraInvoke', (name, json, preparation, rejectedSelection) =>
+      newRequest('call', name.toString(), json.toString(), preparation.isNull ? null : preparation.toString(),
+        rejectedSelection.toBoolean()));
     const prepare = vm.newFunction('pulsaraPrepare', json => newRequest('prepare', '', json.toString(), null));
     const nameHint = vm.newFunction('pulsaraNameHint', json => newRequest('name_hint', '', json.toString(), null));
     const discard = vm.newFunction('pulsaraDiscard', id => {
@@ -223,13 +233,15 @@ try {
     const names = vm.hostToHandle(toolNames);
     const availability = vm.hostToHandle(decisionAvailable);
     const assignmentFields = vm.hostToHandle(runAgentFields);
+    const methods = vm.hostToHandle(computerMethods);
     const diagnosticChars = vm.newNumber(Math.max(1, Math.floor((diagnosticBytes - 1024) / 4)));
     const install = vm.evalCode(guest, 'pulsara-guest.js');
-    try { helper = vm.callFunction(install, vm.undefined, invoke, prepare, discard, output, names, diagnosticChars, availability, assignmentFields, nameHint); }
-    finally { install.dispose(); nameHint.dispose(); names.dispose(); availability.dispose(); assignmentFields.dispose(); diagnosticChars.dispose(); invoke.dispose(); prepare.dispose(); discard.dispose(); output.dispose(); }
+    try { helper = vm.callFunction(install, vm.undefined, invoke, prepare, discard, output, names, diagnosticChars, availability, assignmentFields, nameHint, methods); }
+    finally { install.dispose(); nameHint.dispose(); names.dispose(); methods.dispose(); availability.dispose(); assignmentFields.dispose(); diagnosticChars.dispose(); invoke.dispose(); prepare.dispose(); discard.dispose(); output.dispose(); }
     owned.push(helper);
     for (const [key, assign] of [
       ['deferred', h => deferredFactory = h], ['parse', h => parse = h], ['render', h => render = h],
+      ['parseComputer', h => parseComputer = h],
       ['diagnose', h => diagnose = h], ['error', h => errorFactory = h],
     ]) { const handle = helper.getProp(key); owned.push(handle); assign(handle); }
     root = vm.evalCode(`(async function() {\n${source}\n})()`, 'cell.js');
@@ -254,7 +266,8 @@ parentPort.on('message', async message => {
       segment(() => {
         const json = vm.newString(message.json);
         let value;
-        try { value = vm.callFunction(parse, vm.undefined, json); } finally { json.dispose(); }
+        const parser = !message.error && record.name === 'computer' ? parseComputer : parse;
+        try { value = vm.callFunction(parser, vm.undefined, json); } finally { json.dispose(); }
         try {
           if (message.error) {
             const error = vm.callFunction(errorFactory, vm.undefined, value);

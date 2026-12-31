@@ -26,17 +26,17 @@ it('keeps each notice outside intermediate results while the next turn runs and 
       {id:'partial',role:'assistant' as const,turnId:'stopped',assistantKind:'trajectory' as const,time:'now',body:'partial answer',entrySequence:2},
       {id:'next',role:'user' as const,turnId:'next-turn',time:'now',body:'continue',entrySequence:3}]};
   const view=render(<ConversationMessages {...props} isRunning={true}/>);
-  const marker=screen.getByText('本轮回复已中断。').closest('.conversation-interruption')!;
+  const marker=screen.getByRole('button',{name:'查看中断详情'}).closest('.conversation-interruption')!;
   expect(marker.closest('.conversation-run')).toBeNull();
   expect(marker.compareDocumentPosition(screen.getByText('continue')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   view.rerender(<ConversationMessages {...props} isRunning={false}/>);
-  expect(screen.getAllByText('本轮回复已中断。')).toHaveLength(1);
+  expect(screen.getAllByRole('button',{name:'查看中断详情'})).toHaveLength(1);
 });
 
 it('renders a standalone mounted notice even when a hidden Cell result has no visible message', () => {
   const view=render(<ConversationMessages messages={[]} interruptionNotices={[{...notice,displayAfterMessageId:undefined,displayAfterEntryId:'cell-result'}]}
     history={{hasOlder:false,loading:false,windows:[{id:'cell-result-window',entryIds:['cell-result'],hasOlder:false,hasNewer:false,loading:false}]}}
     outputOwnerKey="cell-result-only" onReadToolOutput={vi.fn()} onNotify={vi.fn()} />);
-  expect(screen.getAllByText('本轮回复已中断。')).toHaveLength(1);
+  expect(screen.getAllByRole('button',{name:'查看中断详情'})).toHaveLength(1);
   expect(view.container.querySelector('.conversation-interruption')?.closest('.conversation-run')).toBeNull();
 });

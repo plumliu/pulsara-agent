@@ -59,11 +59,13 @@ def test_plan_terminal_drains_all_pages_and_image_before_successor(stage2_migrat
     queues.append(_enqueue(repo, lease, turn, FrozenPromptContent((image,))))
     # Commit first, then lose the acknowledgement; confirmation must recover
     # the original atomic Plan winner rather than replay any queue entry.
+    lost_ack = ConnectionError('injected post-commit ACK loss')
     def committed_then_lost_ack():
         repo.accept_plan_tool_batch(lease.guard, candidate=candidate, deadline_monotonic=monotonic()+60)
-        raise ConnectionError('injected post-commit ACK loss')
-    with pytest.raises(ConnectionError, match='ACK loss'):
+        raise lost_ack
+    with pytest.raises(ConnectionError) as raised:
         committed_then_lost_ack()
+    assert raised.value is lost_ack
     accepted = repo.confirm_plan_tool_batch_winner(candidate=candidate, deadline_monotonic=monotonic()+30)
     assert accepted is not None
     assert repo.accept_plan_tool_batch(lease.guard, candidate=candidate, deadline_monotonic=monotonic()+30) == accepted
@@ -112,15 +114,17 @@ def test_plan_terminal_input_failure_rolls_back_everything(stage2_migrated_postg
     queues = [_enqueue(repo, lease, turn, FrozenPromptContent.text(f'message {i}')) for i in range(3)]
     original = repo._write_consumed_prompt_steer
     count = 0
+    failure = RuntimeError('injected input write failure')
     def failing(*args, **kwargs):
         nonlocal count
         count += 1
         if count == 2:
-            raise RuntimeError('injected input write failure')
+            raise failure
         return original(*args, **kwargs)
     monkeypatch.setattr(repo, '_write_consumed_prompt_steer', failing)
-    with pytest.raises(RuntimeError, match='injected input write failure'):
+    with pytest.raises(RuntimeError) as raised:
         repo.accept_plan_tool_batch(lease.guard, candidate=candidate, deadline_monotonic=monotonic()+30)
+    assert raised.value is failure and count == 2
     with repo.connection_provider.connection(lane=PostgresConnectionLane.INSPECTOR, row_factory=dict_row,
             deadline_monotonic=monotonic()+30) as c:
         rows = c.execute('SELECT status,consumed_entry_id FROM pulsara_v3.prompt_queue_items WHERE id=ANY(%s)', (queues,)).fetchall()

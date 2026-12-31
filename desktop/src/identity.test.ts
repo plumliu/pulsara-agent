@@ -13,3 +13,13 @@ test('shared Electron identity uses the Python canonical vectors', () => {
 });
 
 test('rejects removed artifact identity allocation', () => { assert.throws(() => randomIdentity('artifact' as never)); });
+
+test('computer identities distinguish installations, running instances and windows', () => {
+  const kinds = ['desktop-app', 'desktop-instance', 'desktop-window', 'observation'] as const;
+  for (const kind of kinds) {
+    const id = randomIdentity(kind);
+    for (const expected of kinds) {
+      assert.equal(isCanonicalIdentity(id, expected), kind === expected);
+    }
+  }
+});

@@ -19,9 +19,9 @@ from pulsara_agent.process_credential_boundary import ProcessCredentialBoundary
 
 def remote_error(result):
     assert result.kind == "TEXT"
+    assert result.state == "SYSTEM_ERROR"
     text = result.content.decode("utf-8")
-    assert "服务已收到本次请求" in text and "未自动重做" in text
-    return json.JSONDecoder().raw_decode(text.split("服务返回错误：", 1)[1])[0]
+    return json.JSONDecoder().raw_decode(text, text.index("{"))[0]
 
 
 _SERVER = '''
@@ -177,11 +177,14 @@ def test_remote_error_data_retains_diagnostics_and_scrubs_actual_secret(tmp_path
             permit.mark_attempt_accepted()
             result = await executor.invoke(permit, {})
             body = remote_error(result)
+            assert body["code"] == -32602
             assert secret.encode() not in result.content
+            assert isinstance(body["data"].pop("credential"), str)
             assert body["data"] == {
-                "reason":"server rejected request", "retryHint":"fix parameters",
-                "credential":"[credential removed]",
+                "reason": "server rejected request", "retryHint": "fix parameters",
             }
+            requests = json.loads((tmp_path / "requests.json").read_text())
+            assert sum(request["method"] == "tools/call" for request in requests) == 1
 
     asyncio.run(exercise())
 

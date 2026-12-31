@@ -209,9 +209,9 @@ async def check_vm():
     async def no_tool(_):
         raise AssertionError('unexpected tool dispatch')
     try:
-        cell=await owner.start(source="return 'relocated QuickJS';", source_exec_attempt_id=random_id('attempt'),
+        cell=(await owner.start(source="return 'relocated QuickJS';", source_exec_attempt_id=random_id('attempt'),
             turn_id=random_id('turn'), snapshot=None, tool_catalog={'decide': {}}, invoke=no_tool,
-            decision_available=False)
+            decision_available=False)).cell_id
         records=[]
         async with asyncio.timeout(10):
             state=await owner.wait_state(cell,10_000)

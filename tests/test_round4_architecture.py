@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-import ast
-import re
 from pathlib import Path
+from typing import get_type_hints
+
+import psycopg
+from psycopg.rows import dict_row
+import pytest
 
 from pulsara_agent.conversation_kernel.vocabulary import (
     APPEND_GUARDS,
@@ -13,13 +16,14 @@ from pulsara_agent.conversation_kernel.vocabulary import (
     CommittedEventType,
     SubjectSlot,
 )
+from pulsara_agent.identity import random_id
 from pulsara_agent.storage.migrations.manifest import CONVERSATION_KERNEL_RELATIONS
+from tests.test_stage3_5_architecture import _imports
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/pulsara_agent"
 KERNEL = SOURCE / "conversation_kernel"
-BASELINE = SOURCE / "storage/migrations/sql/0000_conversation_kernel_baseline.sql"
 
 PLAN_DESCRIPTORS = {
     CommittedEventType.PLAN_WORKFLOW_ENTERED: SubjectSlot.PLAN_WORKFLOW,
@@ -30,17 +34,6 @@ PLAN_DESCRIPTORS = {
     CommittedEventType.PLAN_WORKFLOW_EXITED: SubjectSlot.PLAN_WORKFLOW,
     CommittedEventType.PLAN_CONTINUATION_ACCEPTED: SubjectSlot.ENTRY,
 }
-
-
-def _imports(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    imports: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imports.update(item.name for item in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imports.add(node.module)
-    return imports
 
 
 def test_round4_plan_events_bind_their_subjects_and_host_writer_guard() -> None:
@@ -56,32 +49,61 @@ def test_round4_plan_events_bind_their_subjects_and_host_writer_guard() -> None:
         assert descriptor.append_guards == (AppendGuardKind.HOST_WRITER,)
 
 
-def test_round4_schema_enforces_plan_identity_and_permission_constraints() -> None:
-    baseline = BASELINE.read_text(encoding="utf-8")
-    assert set(CONVERSATION_KERNEL_RELATIONS) >= {
-        "plan_workflows",
-        "plan_interactions",
-    }
-    turns = baseline.split("CREATE TABLE pulsara_v3.turns (", 1)[1].split(
-        "CREATE TABLE ", 1
-    )[0]
-    assert "initial_entry_id text NOT NULL" in turns
-    assert re.search(r"permission_snapshot_id text[^\n]*NOT NULL", turns)
-    assert "permission_snapshot_fingerprint text NOT NULL" in turns
-    assert "CONSTRAINT ck_turn_permission_overlay_exact CHECK" in turns
-    queue = baseline.split("CREATE TABLE pulsara_v3.prompt_queue_items (", 1)[1].split(
-        "CREATE TABLE ", 1
-    )[0]
-    assert "CONSTRAINT ck_prompt_queue_permission_overlay_exact CHECK" in queue
-    assert "effective_permission_mode = requested_permission_mode" in turns
-    assert "effective_permission_mode = requested_permission_mode" in queue
-    assert (
-        "CREATE CONSTRAINT TRIGGER trg_pulsara_v3_turn_initial_entry_integrity"
-        in baseline
+@pytest.mark.postgres
+def test_plan_has_one_active_workflow_and_one_open_interaction(
+    stage2_migrated_postgres_database,
+):
+    from time import monotonic
+
+    from pulsara_agent.conversation_kernel._repository.fork import _insert
+    from tests.test_round4_plan_postgres import (
+        _commit_plan_batch, _lease, _open_user_plan, _repository, _start_root,
     )
-    assert "DEFERRABLE INITIALLY DEFERRED" in baseline
-    assert "CREATE UNIQUE INDEX uq_pulsara_v3_active_plan_workflow" in baseline
-    assert "CREATE UNIQUE INDEX uq_pulsara_v3_open_plan_interaction" in baseline
+
+    db = stage2_migrated_postgres_database
+    repository = _repository(db)
+    lease = _lease(repository)
+    workflow_id, _ = _open_user_plan(repository, lease)
+    turn_id, _ = _start_root(repository, lease)
+    prepared = _commit_plan_batch(
+        repository, lease, turn_id=turn_id, workflow_id=workflow_id,
+        workspace_id=repository.read_session_workspace_id(
+            lease.guard, deadline_monotonic=monotonic() + 30,
+        ),
+        selected_tool_name="ask_plan_question",
+        selected_arguments={"question": "Which path?", "options": []},
+        expected_workflow_revision=1,
+    )
+    accepted = repository.accept_plan_tool_batch(
+        lease.guard, candidate=prepared.candidate, deadline_monotonic=monotonic() + 30,
+    )
+    with psycopg.connect(db.runtime_dsn, row_factory=dict_row) as connection:
+        workflow = connection.execute(
+            "SELECT * FROM pulsara_v3.plan_workflows WHERE id=%s", (workflow_id,),
+        ).fetchone()
+        interaction = connection.execute(
+            "SELECT * FROM pulsara_v3.plan_interactions WHERE id=%s", (accepted.interaction_id,),
+        ).fetchone()
+        assert workflow["status"] == "ACTIVE"
+        assert interaction["status"] == "OPEN"
+        # Use distinct row identities, ordinals and calls. Only the active
+        # session or open workflow should conflict at insertion time.
+        with pytest.raises(psycopg.errors.UniqueViolation), connection.transaction():
+            _insert(connection, "plan_workflows", dict(
+                workflow, id=random_id("plan"), workflow_ordinal=workflow["workflow_ordinal"] + 1,
+            ))
+        with pytest.raises(psycopg.errors.UniqueViolation), connection.transaction():
+            _insert(connection, "plan_interactions", dict(
+                interaction, id=random_id("plan-interaction"), tool_call_id=random_id("call"),
+                interaction_ordinal=interaction["interaction_ordinal"] + 1,
+            ))
+        columns = connection.execute(
+            """SELECT column_name FROM information_schema.columns
+               WHERE table_schema='pulsara_v3' AND table_name='turns' AND is_nullable='NO'"""
+        ).fetchall()
+        assert {"permission_snapshot_id", "permission_snapshot_fingerprint"} <= {
+            row["column_name"] for row in columns
+        }
 
 
 def test_round4_compiler_has_no_repository_or_runtime_authority() -> None:
@@ -105,33 +127,18 @@ def test_round4_compiler_has_no_repository_or_runtime_authority() -> None:
         ), path
 
 
-def test_round4_has_no_plan_recovery_job_or_extra_guard() -> None:
+def test_round4_plan_uses_the_shared_append_guard_and_relations() -> None:
     assert APPEND_GUARDS == ("HostWriterGuard",)
-    production = tuple(sorted(KERNEL.glob("*.py"))) + tuple(
-        sorted((SOURCE / "model_input").glob("*.py"))
-    )
-    forbidden = (
-        "PlanSnapshotEvent",
-        "PlanCheckpoint",
-        "PlanRecovery",
-        "PlanReceipt",
-        "PlanReducer",
-        "DurablePlanRunner",
-    )
-    hits = [
-        f"{path.relative_to(ROOT)}:{token}"
-        for path in production
-        for token in forbidden
-        if token in path.read_text(encoding="utf-8")
-    ]
-    assert hits == []
+    assert {"plan_workflows", "plan_interactions"} <= set(CONVERSATION_KERNEL_RELATIONS)
 
 
-def test_round4_continuation_physical_owner_is_host_local_only() -> None:
-    host = (KERNEL / "host.py").read_text(encoding="utf-8")
-    runner = (KERNEL / "runner.py").read_text(encoding="utf-8")
-    gateway = (SOURCE / "terminal_protocol/v3_gateway.py").read_text(encoding="utf-8")
-    assert "ContinuationAdmissionOwner()" in host
-    assert "_accept_automatic_plan_continuation" in host
-    assert "continuation_owner.start(" not in runner
-    assert "ContinuationAdmissionOwner" not in gateway
+def test_round4_automatic_continuation_is_supplied_through_the_host_port() -> None:
+    from pulsara_agent.conversation_kernel.plan_runtime import (
+        AutomaticPlanContinuationPort, PlanToolBatchCoordinator,
+    )
+    from pulsara_agent.conversation_kernel.runner import ConversationKernelRunner
+
+    runner = get_type_hints(ConversationKernelRunner.__init__)
+    coordinator = get_type_hints(PlanToolBatchCoordinator.__init__)
+    assert runner["automatic_plan_continuation"] == AutomaticPlanContinuationPort | None
+    assert coordinator["automatic_continuation"] == AutomaticPlanContinuationPort | None

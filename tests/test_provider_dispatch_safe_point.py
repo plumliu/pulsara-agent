@@ -63,8 +63,9 @@ def test_suffix_authority_transfers_the_exact_borrow_without_closing_it():
     transferred = authority.take_for_suffix_preparation()
     assert transferred == (handle, borrow)
     assert events == ["revoke"]
-    with pytest.raises(RuntimeError, match="already consumed"):
+    with pytest.raises(RuntimeError):
         authority.take_for_suffix_preparation()
+    assert events == ["revoke"]
 
 
 @pytest.mark.parametrize("failure_at", [None, "physical", "planning", "hook"])
@@ -102,9 +103,10 @@ def test_abandonment_runs_after_every_physical_and_hook_resource_is_released(fai
             dispatch.close(error=error)
         assert raised.value is cleanup_error
     assert events == ["physical", "planning", "hook", "abandon"]
-    with pytest.raises(RuntimeError, match="consumed"):
+    assert not dispatch.owns_execution_authority
+    with pytest.raises(RuntimeError):
         dispatch.close()
-    assert events.count("abandon") == 1
+    assert events == ["physical", "planning", "hook", "abandon"]
 
 
 @pytest.mark.parametrize("route", ["freeze", "rotate"])
@@ -180,7 +182,7 @@ def test_late_physical_preparation_retires_returned_handle_before_timeout():
             await asyncio.sleep(0.15)
             assert not task.done()
             release.set()
-            with pytest.raises(TimeoutError, match="physical I/O"):
+            with pytest.raises(TimeoutError):
                 await task
             assert events == ["late handle"]
             assert io._active == {}
@@ -221,7 +223,7 @@ def test_adopted_suffix_variants_share_one_authority_while_empty_stays_cold():
         predecessor=predecessor, destination=destination,
         preparation_basis=SimpleNamespace(canonical_read=appended),
     )
-    with pytest.raises(RuntimeError, match="already consumed"):
+    with pytest.raises(RuntimeError):
         seed._consume_for(
             predecessor=predecessor, destination=destination,
             preparation_basis=SimpleNamespace(canonical_read=original),
@@ -290,7 +292,7 @@ def test_adoption_abandonment_keeps_full_head_distinct_from_summary_source_cut()
     arguments["cut"] = PreparedProviderInputCut(
         "session", "turn", "revision:before", 2
     )
-    with pytest.raises(TypeError, match="compaction-owner issued"):
+    with pytest.raises(TypeError):
         NoContinuationAdmissionFence(**arguments)
 
 

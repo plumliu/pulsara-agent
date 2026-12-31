@@ -4,10 +4,12 @@ from __future__ import annotations
 import asyncio
 from time import monotonic
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import psycopg
 import pytest
 
+from pulsara_agent.conversation_kernel import memory_tools
 from pulsara_agent.conversation_kernel.repository import ConversationKernelRepository
 from pulsara_agent.conversation_kernel.io import KernelSessionIO
 from pulsara_agent.conversation_kernel.memory.contracts import (
@@ -73,6 +75,13 @@ def create(
     )
 
 
+def read_record(memory, fact_id):
+    repo, _, binding = memory
+    return PostgresMemoryQuery(repo.connection_provider).get(
+        read_binding=binding, fact_id=fact_id, deadline_monotonic=monotonic() + 30
+    )
+
+
 def change(memory, record, **kwargs):
     repo, _, binding = memory
     return repo.update_memory(
@@ -122,6 +131,13 @@ async def close(value, io):
     await io.aclose(deadline_monotonic=monotonic() + 5)
 
 
+@pytest.fixture
+def observation_render(monkeypatch):
+    render = Mock(wraps=memory_tools.render_memory_observation)
+    monkeypatch.setattr(memory_tools, "render_memory_observation", render)
+    return render
+
+
 def test_shared_crud_normalization_duplicates_scope_and_microsecond_conflicts(memory):
     first = create(memory, "  Cafe\u0301\r\n", "  内容\r\n  内部缩进\r\n ")
     second = create(memory, "Café", "内容\n  内部缩进")
@@ -130,10 +146,8 @@ def test_shared_crud_normalization_duplicates_scope_and_microsecond_conflicts(me
         and first.title == "Café"
         and first.statement == "内容\n  内部缩进"
     )
-    assert (
-        first.value()["updated_at"].endswith("Z")
-        and len(first.updated_at.split(".")[1].rstrip("Z")) == 6
-    )
+    instant = memory_timestamp(first.updated_at)
+    assert first.value()["updated_at"] == instant.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     untouched = change(memory, first, statement=first.statement)
     assert not untouched.changed and untouched.record.updated_at == first.updated_at
     updated = change(
@@ -152,26 +166,13 @@ def test_shared_crud_normalization_duplicates_scope_and_microsecond_conflicts(me
         lambda: change(memory, first, statement="过时覆盖"),
         lambda: delete(memory, first),
     ):
-        with pytest.raises(MemoryManagementError, match="记忆已变化"):
+        with pytest.raises(MemoryManagementError) as exc:
             operation()
+        assert (exc.value.code, exc.value.status) == ("MEMORY_CHANGED", 409)
+        assert read_record(memory, first.fact_id).value() == updated.value()
     delete(memory, updated)
-    query = PostgresMemoryQuery(memory[0].connection_provider)
-    assert (
-        query.get(
-            read_binding=memory[2],
-            fact_id=updated.fact_id,
-            deadline_monotonic=monotonic() + 30,
-        )
-        is None
-    )
-    assert (
-        query.get(
-            read_binding=memory[2],
-            fact_id=second.fact_id,
-            deadline_monotonic=monotonic() + 30,
-        )
-        is not None
-    )
+    assert read_record(memory, updated.fact_id) is None
+    assert read_record(memory, second.fact_id).value() == second.value()
 
 
 def test_text_codepoint_limits_and_preference_body_before_ordinary_validation(memory):
@@ -275,10 +276,9 @@ def test_manage_requires_actual_installed_or_saved_snapshot_not_latest_database(
             rejected = await value.invoke(
                 tool_name="manage_memory", arguments=args, invocation_context=context
             )
-            assert (
-                rejected.public_value()["meta"]["status"] == "ERROR"
-                and "先用query_memory" in rejected.public_value()["content"][0]["value"]
-            )
+            assert rejected.state == "APPLICATION_ERROR"
+            assert rejected.public_value()["meta"]["status"] == "ERROR"
+            assert read_record(memory, record.fact_id).value() == record.value()
             value.bind_installed_observation_reader(
                 lambda: MemoryObservationState(recall=(record.value(),))
             )
@@ -290,51 +290,66 @@ def test_manage_requires_actual_installed_or_saved_snapshot_not_latest_database(
             assert memory_timestamp(
                 result.public_value()["meta"]["updated_at"]
             ) > memory_timestamp(record.updated_at)
+            saved = read_record(memory, record.fact_id)
+            assert saved.statement == args["statement"]
+            assert saved.updated_at == result.public_value()["meta"]["updated_at"]
             conflict = await value.invoke(
                 tool_name="manage_memory",
                 arguments={**args, "statement": "cannot replace"},
                 invocation_context=context,
             )
-            assert (
-                conflict.public_value()["meta"]["status"] == "ERROR"
-                and "已变化" in conflict.public_value()["content"][0]["value"]
-            )
+            assert conflict.state == "APPLICATION_ERROR"
+            assert conflict.public_value()["meta"]["status"] == "ERROR"
+            assert read_record(memory, record.fact_id) == saved
         finally:
             await close(value, io)
 
     asyncio.run(run())
 
 
-def test_observation_preferences_append_replace_and_clear_only_after_install(memory):
+def test_observation_preferences_append_replace_and_clear_only_after_install(
+    memory, observation_render,
+):
     async def run():
         value, io = port(memory)
         try:
             first = await value.prepare_memory_observation(
                 "简短", previous_state=MemoryObservationState()
             )
-            assert (
-                "当前完整回答偏好" in first.body[0].text and "[]" in first.body[0].text
-            )
+            observation_render.assert_called_with((), False, (), ())
+            assert first.body and first.next_state.preferences == ()
             state = first.next_state
             assert not (
                 await value.prepare_memory_observation("简短", previous_state=state)
             ).body
             pref = create(memory, "先结论", "ignored", kind="RESPONSE_PREFERENCE")
             added = await value.prepare_memory_observation("简短", previous_state=state)
-            assert (
-                "新增回答偏好" in added.body[0].text
-                and pref.title in added.body[0].text
-            )
+            observation_render.assert_called_with((pref.value(),), True, (), ())
+            assert pref.title in added.body[0].text
+            assert added.next_state.preferences == (pref.value(),)
             assert state.preferences == ()  # preparing does not install P
-            state = added.next_state
+            other = create(memory, "列要点", "ignored", kind="RESPONSE_PREFERENCE")
+            appended = await value.prepare_memory_observation(
+                "简短", previous_state=added.next_state
+            )
+            observation_render.assert_called_with((other.value(),), True, (), ())
+            assert other.title in appended.body[0].text
+            assert pref.title not in appended.body[0].text
+            assert appended.next_state.preferences == (other.value(), pref.value())
             delete(memory, pref)
+            replaced = await value.prepare_memory_observation(
+                "简短", previous_state=appended.next_state
+            )
+            observation_render.assert_called_with((other.value(),), False, (), ())
+            assert other.title in replaced.body[0].text
+            assert pref.title not in replaced.body[0].text
+            assert replaced.next_state.preferences == (other.value(),)
+            delete(memory, other)
             cleared = await value.prepare_memory_observation(
-                "简短", previous_state=state
+                "简短", previous_state=replaced.next_state
             )
-            assert (
-                "当前完整回答偏好" in cleared.body[0].text
-                and cleared.next_state.preferences == ()
-            )
+            observation_render.assert_called_with((), False, (), ())
+            assert cleared.body and cleared.next_state.preferences == ()
             assert not (
                 await value.prepare_memory_observation(
                     "简短", previous_state=cleared.next_state
@@ -368,7 +383,7 @@ def test_preferences_select_eight_newest_across_global_and_project(memory):
 
 
 def test_observation_accumulates_recall_and_notifies_changes_outside_current_top_five(
-    memory,
+    memory, observation_render,
 ):
     records = [create(memory, f"项目事实{i}", f"正文{i}") for i in range(7)]
 
@@ -401,13 +416,20 @@ def test_observation_accumulates_recall_and_notifies_changes_outside_current_top
                 "当前仍只选后五项", previous_state=state
             )
             text = third.body[0].text
-            assert (
-                records[0].title in text
-                and "已删除" in text
-                and records[1].title in text
-                and "已修改" in text
+            preferences, append, recall, notices = observation_render.call_args.args
+            assert (preferences, append, recall) == (None, False, ())
+            assert [(item["target"], item["title"]) for item in notices] == [
+                (item.value()["target"], item.title) for item in records[:2]
+            ]
+            assert read_record(memory, records[0].fact_id) is None
+            assert read_record(memory, records[1].fact_id).value() == updated.value()
+            assert notices[0]["notice"] != notices[1]["notice"]
+            assert all(
+                item["notice"] and item["notice"] in text and item["title"] in text
+                for item in notices
             )
-            assert "新版但未入选" not in text and len(third.next_state.recall) == 5
+            assert updated.statement not in text
+            assert third.next_state.recall == tuple(item.value() for item in records[2:7])
             fourth = await value.prepare_memory_observation(
                 "当前仍只选后五项", previous_state=third.next_state
             )
@@ -416,11 +438,9 @@ def test_observation_accumulates_recall_and_notifies_changes_outside_current_top
             fifth = await value.prepare_memory_observation(
                 "本次相关查询选到了新版本", previous_state=fourth.next_state
             )
-            assert (
-                "新版但未入选" in fifth.body[0].text
-                and "已修改" not in fifth.body[0].text
-            )
-            assert len(fifth.next_state.recall) == 6
+            observation_render.assert_called_with(None, False, (updated.value(),), ())
+            assert updated.statement in fifth.body[0].text
+            assert fifth.next_state.recall == (*third.next_state.recall, updated.value())
         finally:
             await close(value, io)
 
@@ -428,27 +448,27 @@ def test_observation_accumulates_recall_and_notifies_changes_outside_current_top
 
 
 def test_required_storage_failure_emits_no_partial_increment_and_preserves_state(
-    memory,
+    memory, observation_render,
 ):
     pref = create(memory, "简短回答", "", kind="RESPONSE_PREFERENCE")
 
     async def run():
         value, io = port(memory)
         previous = MemoryObservationState(preferences=(pref.value(),))
+        failure = OSError("actual read failure")
 
         def failed(**kwargs):
-            raise OSError("actual read failure")
+            raise failure
 
         value._query.current_records = failed
         try:
             result = await value.prepare_memory_observation(
                 "简短", previous_state=previous
             )
-            assert (
-                result.next_state is None
-                and "actual read failure" in result.body[0].text
-            )
-            assert "response_preferences:" not in result.body[0].text
+            assert result.next_state is None
+            assert str(failure) in result.body[0].text
+            observation_render.assert_not_called()
+            assert pref.title not in result.body[0].text
             assert previous.preferences[0]["title"] == pref.title
         finally:
             await close(value, io)
@@ -606,7 +626,7 @@ def test_complete_saved_results_supply_largest_timestamp_without_reading_pages(m
                 invocation_context=context,
             )
             assert result.public_value()["meta"]["status"] == "SUCCESS"
-            assert result.public_value()["content"][0]["value"] == "已删除记忆。"
+            assert read_record(memory, first.fact_id) is None
         finally:
             await close(value, io)
 
@@ -682,11 +702,10 @@ def test_remember_related_candidates_are_complete_at_most_three_and_failure_keep
         )
         try:
 
+            searches = []
+
             async def candidates(query, *, limit):
-                assert (
-                    query == "title: saved title\nstatement: complete body"
-                    and limit == 4
-                )
+                searches.append((query, limit))
                 return others[:4]
 
             value._search_memories = candidates
@@ -703,6 +722,9 @@ def test_remember_related_candidates_are_complete_at_most_three_and_failure_keep
             payload = result.public_value()
             identifier = payload["target"]["memory_id"]
             assert result.state == "SUCCESS" and payload["meta"]["updated_at"]
+            saved = read_record(memory, identifier)
+            assert (saved.title, saved.statement) == ("saved title", "complete body")
+            assert searches == [(saved.retrieval_text, 4)]
             projected = [
                 part["value"] for part in payload["content"] if part["type"] == "object"
             ]
@@ -711,8 +733,10 @@ def test_remember_related_candidates_are_complete_at_most_three_and_failure_keep
             )
             assert all(item["target"]["memory_id"] != identifier for item in projected)
 
+            failure = RuntimeError("rank endpoint unavailable")
+
             async def failed(*args, **kwargs):
-                raise RuntimeError("rank endpoint unavailable")
+                raise failure
 
             value._search_memories = failed
             result = await value.invoke(
@@ -726,20 +750,10 @@ def test_remember_related_candidates_are_complete_at_most_three_and_failure_keep
                 invocation_context=context,
             )
             payload = result.public_value()
-            assert (
-                result.state == "SUCCESS"
-                and "rank endpoint unavailable" in payload["content"][1]["value"]
-            )
-            assert (
-                PostgresMemoryQuery(memory[0].connection_provider)
-                .get(
-                    read_binding=memory[2],
-                    fact_id=payload["target"]["memory_id"],
-                    deadline_monotonic=monotonic() + 30,
-                )
-                .title
-                == "saved despite rank failure"
-            )
+            assert result.state == "SUCCESS"
+            assert str(failure) in payload["content"][1]["value"]
+            saved = read_record(memory, payload["target"]["memory_id"])
+            assert saved.title == "saved despite rank failure"
         finally:
             await close(value, io)
 

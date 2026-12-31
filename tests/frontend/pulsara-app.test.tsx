@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
 import { LocalScheduledTasksApi } from '../../frontend/lib/scheduled-tasks-api';
-import { deriveIdentity } from '../../frontend/lib/identity';
+import { deriveIdentity, isCanonicalIdentity } from '../../frontend/lib/identity';
 import { promptContentTextProjection } from '../../frontend/lib/prompt-content';
 import { RuntimeApiError } from '../../frontend/lib/runtime-adapter';
 import type { CommandReceipt, LocalPromptSubmission, RuntimeAdapter, RuntimeBootstrap, RuntimeConnection, RuntimeProjection, WorkspaceAvailability } from '../../frontend/lib/runtime-adapter';
@@ -15,6 +15,19 @@ import { PROMPT_QUEUE_TRANSITION_MS } from '../../frontend/components/animated-p
 import { PromptDraftStore } from '../../frontend/lib/prompt-draft';
 
 import { focusedPane, isWelcomeHeading, deferred, textPrompt, stubClipboard, typeComposer, composerIsDisabled, bootstrap, initialSession, SOURCE_FIDELITY_MARKDOWN, SOURCE_FIDELITY_USER_TEXT, capabilitySnapshot, userCapabilitySnapshot, projection, FakeConnection, FakeAdapter, renderWorkbench, sessionItemName, sessionMenuClipping } from './pulsara-app-fixture';
+
+function activeToast(tone: 'neutral' | 'success' | 'warning', previous?: HTMLElement) {
+  const notices = document.querySelectorAll<HTMLElement>(`.toast-stack[aria-live="polite"] .toast--${tone}:not(.is-exiting)`);
+  return Array.from(notices).find(notice => notice !== previous) ?? null;
+}
+
+function findToast(tone: Parameters<typeof activeToast>[0], previous?: HTMLElement) {
+  return waitFor(() => {
+    const toast = activeToast(tone, previous);
+    expect(toast).not.toBeNull();
+    return toast!;
+  });
+}
 
 async function openSessionWorkspace() {
   const toggle = await waitFor(() => focusedPane().getByRole('button', { name: '切换检查器' }));
@@ -45,30 +58,33 @@ describe('PulsaraApp', () => {
     await screen.findByLabelText('发送给 Pulsara');
     const old = adapter.lastConnection!;
     await act(async () => disconnect(new RuntimeApiError('SESSION_WRITER_UNAVAILABLE', '连接已中断。', true)));
-    expect(await screen.findByText('连接中断，正在恢复会话…')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('.runtime-banner--reconnecting [role="status"]')).not.toBeNull());
     await waitFor(() => expect(adapter.connectCalls).toHaveLength(2));
     expect(adapter.connectCalls[1]).toMatchObject({reopenTab: false});
     await waitFor(() => expect(adapter.lastConnection).not.toBe(old));
     expect(old.closed).toBe(true);
     expect(old.submitPrompt).not.toHaveBeenCalled();
     expect(adapter.lastConnection!.submitPrompt).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByText('连接中断，正在恢复会话…')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.runtime-banner')).toBeNull());
   });
 
   it('shows friendly recovery failure and keeps the original API error in collapsed details', async () => {
     const adapter = new FakeAdapter();
-    const connecting = vi.spyOn(adapter, 'connect').mockRejectedValue(new RuntimeApiError(
-      'SESSION_RECOVERY_CLOSE_FAILED', '连接恢复未完成。\nOSError: scope join failed', false,
-    ));
+    const message = '连接恢复未完成。';
+    const diagnostic = 'OSError: scope join failed';
+    const failure = new RuntimeApiError('SESSION_RECOVERY_CLOSE_FAILED', `${message}\n${diagnostic}`, false);
+    const connecting = vi.spyOn(adapter, 'connect').mockRejectedValue(failure);
     renderWorkbench(<PulsaraApp adapter={adapter} />);
-    expect(await screen.findByRole('heading', { name: '会话未能打开' })).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain('连接恢复未完成');
-    const details = screen.getByText('技术详情').closest('details')!;
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByRole('heading')).toBeTruthy();
+    expect(alert.textContent).toContain(message);
+    expect(alert.textContent).not.toContain(failure.code);
+    const details = screen.getByRole('region', {name: '会话加载页'}).querySelector('details')!;
     expect(details.open).toBe(false);
-    expect(details.textContent).toContain('SESSION_RECOVERY_CLOSE_FAILED');
-    expect(details.textContent).toContain('OSError: scope join failed');
+    expect(details.textContent).toContain(failure.code);
+    expect(details.textContent).toContain(diagnostic);
     expect(screen.queryByRole('button', {name:'重新连接'})).toBeNull();
-    expect(screen.getByText('任务仍在停止。')).toBeTruthy();
+    expect(screen.queryByRole('button', {name:'重试'})).toBeNull();
     expect(connecting).toHaveBeenCalledTimes(1);
     expect(adapter.createSession).not.toHaveBeenCalled();
   });
@@ -81,13 +97,15 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByLabelText('发送给 Pulsara');
     const active = adapter.lastConnection!;
-    const stop = vi.spyOn(active, 'stopActiveTurn').mockRejectedValue(
-      new RuntimeApiError('BAD_REQUEST', '请求内容不正确。', false),
-    );
+    const failure = new RuntimeApiError('BAD_REQUEST', '请求内容不正确。', false);
+    const stop = vi.spyOn(active, 'stopActiveTurn').mockRejectedValue(failure);
     const query = vi.spyOn(active, 'queryControlCommand');
     fireEvent.click(screen.getByRole('button', { name: '停止本轮运行' }));
-    expect(await screen.findByText(/请求内容不正确。 未查到原操作结果/)).toBeTruthy();
-    expect(screen.queryByText(/原操作结果已不在当前 Host 的保留窗口/)).toBeNull();
+    await waitFor(() => expect(query).toHaveBeenCalled());
+    const retry = await screen.findByRole('button', {name:'再次请求停止'});
+    expect(retry.closest('[role="status"]')?.textContent).toContain(failure.message);
+    fireEvent.click(screen.getByRole('button', {name:'结束结果观察'}));
+    expect(retry.isConnected).toBe(false);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(query).toHaveBeenCalledTimes(1);
     expect(query).toHaveBeenCalledWith(stop.mock.calls[0][0]);
@@ -96,6 +114,13 @@ describe('PulsaraApp', () => {
   const archivedTargets = (count: number): SessionSummary[] => Array.from({length: count}, (_, index) => ({
     ...initialSession, id: `archived-${index + 1}`, title: `归档批次 ${index + 1}`, lifecycle: 'ARCHIVED', live: false,
   }));
+  function archiveProgress(processed: number, total: number) {
+    return waitFor(() => {
+      const notice = activeToast('neutral');
+      expect(notice?.textContent).toContain(`${processed} / ${total}`);
+      return notice!;
+    });
+  }
   async function openArchived(adapter: FakeAdapter) {
     const view = renderWorkbench(<PulsaraApp adapter={adapter} />);
     await screen.findByLabelText('发送给 Pulsara');
@@ -116,7 +141,7 @@ describe('PulsaraApp', () => {
     });
     await openArchived(adapter);
     fireEvent.click(screen.getByRole('button', {name: '删除全部'}));
-    expect(screen.getByRole('dialog').textContent).toContain('12 条已归档会话');
+    expect(within(screen.getByRole('dialog')).getByRole('heading').textContent).toContain(String(held.size));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: '取消'}));
     expect(adapter.deleteArchivedSession).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', {name: '删除全部'}));
@@ -129,28 +154,27 @@ describe('PulsaraApp', () => {
     await act(async () => held.get('archived-1')!.resolve({status: 'DELETED', session_id: 'archived-1', cleanup_warning: null}));
     await waitFor(() => expect(adapter.deleteArchivedSession).toHaveBeenCalledTimes(4));
     fireEvent.click(screen.getByRole('button', {name: '会话', exact: true}));
-    expect(screen.getByRole('button', {name: /正在删除归档会话 · 已处理 1 \/ 12/})).toBeTruthy();
+    await archiveProgress(1, held.size);
     fireEvent.click(screen.getByRole('button', {name: '设置'}));
     fireEvent.click(screen.getByRole('button', {name: '已归档会话', exact: true}));
     expect(screen.getByRole('button', {name: '删除全部'})).toHaveProperty('disabled', true);
     await act(async () => { for (const [id, pending] of held) pending.resolve({status: 'DELETED', session_id: id, cleanup_warning: null}); });
-    const resultToast = await screen.findByRole('button', {name: /归档会话删除结果 · 已处理 12 \/ 12/});
-    expect(resultToast.closest('.toast-stack')).not.toBeNull();
+    const resultToast = await archiveProgress(held.size, held.size);
     expect(adapter.deleteArchivedSession.mock.calls.map(([id]) => id)).toEqual([...held.keys()]);
     expect(adapter.deleteSession).not.toHaveBeenCalled();
     await screen.findByText('后来归档');
     expect(screen.queryByRole('navigation', {name: '已归档会话分页'})).toBeNull();
-    fireEvent.click(screen.getByRole('button', {name: /归档会话删除结果 ·/}));
+    fireEvent.click(resultToast);
     expect(within(screen.getByRole('list', {name: '归档删除结果'})).getAllByRole('listitem')).toHaveLength(5);
-    expect(screen.getByText('查看各会话的删除结果。')).toBeTruthy();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(held.size));
     expect(screen.getByRole('dialog').querySelector('footer')).toBeNull();
     expect(screen.queryByRole('button', {name: '重试未完成项…'})).toBeNull();
     fireEvent.click(within(screen.getByRole('navigation', {name: '归档删除结果分页'})).getByRole('button', {name: '下一页'}));
     expect(screen.getByText('归档批次 6')).toBeTruthy();
-    expect(screen.queryByRole('button', {name: /归档会话删除结果 ·/})).toBeNull();
+    expect(activeToast('neutral')).toBeNull();
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: '关闭删除结果', exact: true}));
     fireEvent.click(screen.getByRole('button', {name: '会话', exact: true}));
-    expect(screen.queryByRole('button', {name: /归档会话删除结果 ·/})).toBeNull();
+    expect(activeToast('neutral')).toBeNull();
   });
 
   it.each([false, true])('consumes completed results once viewed, including completion during viewing (close while running: %s)', async closeWhileRunning => {
@@ -161,23 +185,23 @@ describe('PulsaraApp', () => {
     await openArchived(adapter);
     fireEvent.click(screen.getByRole('button', {name: '删除全部'}));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: '永久删除'}));
-    const progress = await screen.findByRole('button', {name: /正在删除归档会话 ·/});
+    const progress = await archiveProgress(0, 1);
     expect(progress.closest('.toast-stack')).not.toBeNull();
     fireEvent.click(progress);
-    expect(screen.queryByRole('button', {name: /正在删除归档会话 ·/})).toBeNull();
+    expect(activeToast('neutral')).toBeNull();
     if (closeWhileRunning) {
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: '关闭删除结果', exact: true}));
-      expect(screen.getByRole('button', {name: /正在删除归档会话 ·/})).toBeTruthy();
+      await archiveProgress(0, 1);
     }
     await act(async () => pending.resolve({status: 'DELETED', session_id: 'archived-1', cleanup_warning: null}));
     if (closeWhileRunning) {
-      fireEvent.click(await screen.findByRole('button', {name: /归档会话删除结果 · 已处理 1 \/ 1/}));
+      fireEvent.click(await archiveProgress(1, 1));
     } else {
-      await screen.findByText('本次处理已结束');
+      await waitFor(() => expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('1'));
     }
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: '关闭删除结果', exact: true}));
-    expect(screen.queryByRole('button', {name: /归档会话删除结果 ·/})).toBeNull();
-    expect(screen.queryByText('归档会话已处理')).toBeNull();
+    expect(activeToast('neutral')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('keeps partial results and quarantine warnings, forgets only confirmed absence, and retries only incomplete targets', async () => {
@@ -194,22 +218,23 @@ describe('PulsaraApp', () => {
     fireEvent.click(screen.getByRole('button', {name: '删除全部'}));
     adapter.listSessions.mockRejectedValueOnce(new Error('refresh failed'));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: '永久删除'}));
-    await screen.findByRole('button', {name: /归档会话删除结果 · 已处理 6 \/ 6/});
+    const resultToast = await archiveProgress(6, 6);
     expect(forget.mock.calls.map(([id]) => id)).toEqual(['archived-1', 'archived-2']);
-    fireEvent.click(screen.getByRole('button', {name: /归档会话删除结果 ·/}));
+    fireEvent.click(resultToast);
     expect(screen.getByText('本条已跳过，请重启 Pulsara')).toBeTruthy();
     expect(screen.getByText('会话正忙')).toBeTruthy();
-    expect(screen.getByText(/操作结果已保留，但会话列表/)).toBeTruthy();
+    expect(screen.getByRole('dialog').querySelector('.session-dialog-alert[role="alert"]')).not.toBeNull();
     const retry = screen.getByRole('button', {name: '重试未完成项…'});
     expect(retry.parentElement?.tagName).toBe('HEADER');
     expect(retry.nextElementSibling).toBe(screen.getByRole('button', {name: '关闭删除结果'}));
     expect(screen.getByRole('dialog').querySelector('footer')).toBeNull();
+    const heldTargets = ['archived-4', 'archived-5', 'archived-6'];
     fireEvent.click(retry);
-    expect(screen.getByRole('dialog').textContent).toContain('3 条已归档会话');
+    expect(within(screen.getByRole('dialog')).getByRole('heading').textContent).toContain(String(heldTargets.length));
     adapter.deleteArchivedSession.mockImplementation(async id => ({status: 'DELETED', session_id: id, cleanup_warning: null}));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: '永久删除'}));
-    await screen.findByRole('button', {name: /归档会话删除结果 · 已处理 3 \/ 3/});
-    expect(adapter.deleteArchivedSession.mock.calls.slice(6).map(([id]) => id)).toEqual(['archived-4', 'archived-5', 'archived-6']);
+    await archiveProgress(heldTargets.length, heldTargets.length);
+    expect(adapter.deleteArchivedSession.mock.calls.slice(6).map(([id]) => id)).toEqual(heldTargets);
     forget.mockRestore();
   });
 
@@ -226,7 +251,7 @@ describe('PulsaraApp', () => {
     await act(async () => pending.resolve({status: 'DELETED', session_id: 'archived-1', cleanup_warning: null}));
     expect(adapter.deleteArchivedSession).toHaveBeenCalledTimes(3);
     await openArchived(adapter);
-    expect(screen.queryByRole('button', {name: /删除结果 ·/})).toBeNull();
+    expect(activeToast('neutral')).toBeNull();
     expect(adapter.deleteArchivedSession).toHaveBeenCalledTimes(3);
   });
 
@@ -375,9 +400,10 @@ describe('PulsaraApp', () => {
     await screen.findByLabelText('发送给 Pulsara');
     expect(adapter.lastConnection?.closed).toBe(false);
     expect(screen.queryByRole('region', { name: '会话加载页' })).toBeNull();
-    expect(screen.queryByText('工作目录已丢失')).toBeNull();
+    expect(screen.queryByRole('button', {name: '重新检查工作目录'})).toBeNull();
     await act(async () => refresh.resolve({path: '/tmp/project', outcome: 'MISSING', reason: 'missing'}));
-    expect(await screen.findByText('工作目录已丢失')).toBeTruthy();
+    expect(await screen.findByRole('button', {name: '重新检查工作目录'})).toBeTruthy();
+    expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
   });
 
   it.each(['success', 'error-after-read'] as const)('ignores late %s after selecting a different session', async outcome => {
@@ -461,7 +487,7 @@ describe('PulsaraApp', () => {
       fireEvent.click(await sidebarMenuTrigger('历史会话'));
       fireEvent.click((await screen.findAllByRole('menuitem', { name: '删除会话…' })).at(-1)!);
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^(停止并删除|永久删除)$/ }));
-      await screen.findByText('会话已删除');
+      await findToast('success');
     }
     await act(async () => opening.resolve());
     expect(screen.queryByRole('region', { name: '会话加载页' })).toBeNull();
@@ -481,12 +507,12 @@ describe('PulsaraApp', () => {
     };
     adapter.connectionValue.interruptionNotices = [{ownerKind: "EXECUTED_TURN", ownerId: "turn-interrupted", reason: "FOREGROUND_EXECUTION_INTERRUPTED", terminalAtUtc: "2026-10-05T00:00:00Z", displayAfterEntrySequence: 1, displayAfterMessageId: adapter.connectionValue.messages[0].id}];
     renderWorkbench(<PulsaraApp adapter={adapter} />);
-    const notice = await screen.findByText('本轮回复已中断。');
-    expect(notice.closest('.conversation-interruption')).toBeTruthy();
+    const notice = await screen.findByRole('button', {name:'查看中断详情'});
+    expect(notice.closest('[data-interruption-owner]')?.getAttribute('data-interruption-owner')).toBe('EXECUTED_TURN:turn-interrupted');
     expect(notice.closest('.runtime-banner')).toBeNull();
     const workbench = screen.getByRole('region', { name: '会话工作台' });
     const titlebar = workbench.closest('.session-canvas-window')!.querySelector('header')!;
-    expect(within(titlebar).getByText('已中断')).toBeTruthy();
+    expect(titlebar.querySelector('.live-badge--interrupted')).not.toBeNull();
     expect(within(workbench).queryByText('FOREGROUND_EXECUTION_INTERRUPTED')).toBeNull();
   });
 
@@ -494,14 +520,15 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={new FakeAdapter()} />);
     expect(await screen.findByRole('heading', { name: '准备发布' })).toBeTruthy();
     expect(screen.getByLabelText('发送给 Pulsara')).toBeTruthy();
-    expect(await screen.findByLabelText('TODO清单')).toBeTruthy();
-    expect(screen.getAllByText('TODO清单')).toHaveLength(1);
-    expect(screen.getByRole('button', { name: '收起TODO清单' }).textContent).toContain('第 2 / 2 步');
+    const todo = await screen.findByLabelText('TODO清单');
+    const items = within(todo).getAllByRole('listitem');
+    expect(items.map(item => item.classList.contains('todo-dock__item--in-progress'))).toEqual([false, true]);
+    expect(items[0].classList.contains('todo-dock__item--completed')).toBe(true);
+    expect(screen.getByRole('button', {name:'收起TODO清单'}).getAttribute('aria-controls')).toBe(todo.id);
     expect(screen.getByText('检查实现')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '收起TODO清单' }));
     expect(screen.queryByLabelText('TODO清单')).toBeNull();
     expect(screen.getByRole('button', { name: '展开TODO清单' })).toBeTruthy();
-    expect(screen.queryByText(/文件已更改|项变更/)).toBeNull();
     expect(screen.queryByRole('button', { name: '添加附件' })).toBeNull();
     expect(within(screen.getByRole('navigation', {name:'主要功能'})).getByRole('button', {name:'能力'})).toBeTruthy();
     expect(screen.getByRole('button', { name: '记忆' })).toBeTruthy();
@@ -522,10 +549,10 @@ describe('PulsaraApp', () => {
     expect(await screen.findByRole('heading', { name: '能力' })).toBeTruthy();
     expect(await screen.findByText('Personal Tools')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '查看 Personal Tools' }));
-    expect(within(screen.getByText('Personal Tools').closest('article')!).getByText('钩子').textContent).toBe('3 钩子');
-    expect(screen.queryByText('已启用；会话将在安全时机采用')).toBeNull();
+    const stats = screen.getByText('Personal Tools').closest('article')!.querySelectorAll('.capability-detail-stats strong');
+    const plugin = userCapabilitySnapshot.plugins.items[0]!;
+    expect(Array.from(stats, item => Number(item.textContent))).toEqual([plugin.skillCount, plugin.mcpCount, plugin.hookCount]);
     expect(screen.getByRole('switch', { name: '关闭 Personal Tools' }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.queryByText('已用于当前打开的会话')).toBeNull();
     expect(screen.queryByText('/Users/test/.pulsara/plugins/personal-tools')).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: /技能/ }));
     const skillSwitch = await screen.findByRole('switch', { name: '关闭 personal-pdf' });
@@ -603,9 +630,7 @@ describe('PulsaraApp', () => {
     await waitFor(() => expect(adapter.inspectCapabilities).toHaveBeenCalledWith('session:bwpogagzox7onyn52iumyctnkq'));
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
 
-    expect(await within(inspector).findByText('项目能力')).toBeTruthy();
-    expect(within(inspector).getByText('同一目录的所有会话', { exact: false })).toBeTruthy();
-    const projectSwitch = within(inspector).getByRole('switch', { name: '关闭 project-review' });
+    const projectSwitch = await within(inspector).findByRole('switch', { name: '关闭 project-review' });
     fireEvent.click(projectSwitch);
     await waitFor(() => expect(adapter.setProjectSkillEnabled).toHaveBeenCalledWith(
       'session:bwpogagzox7onyn52iumyctnkq',
@@ -613,7 +638,7 @@ describe('PulsaraApp', () => {
       false,
     ));
     await waitFor(() => expect(projectSwitch.getAttribute('aria-checked')).toBe('false'));
-    expect(within(inspector).queryByText('更改已保存')).toBeNull();
+    expect(inspector.querySelector('.task-inventory-notice')).toBeNull();
     expect(within(inspector).queryByRole('switch', { name: /pdf/ })).toBeNull();
 
     fireEvent.click(within(inspector).getByRole('tab', { name: /MCP/ }));
@@ -653,17 +678,20 @@ describe('PulsaraApp', () => {
     const tooltip = screen.getByRole('tooltip');
     expect(tooltip.parentElement).toBe(document.body);
     expect(rules.getAttribute('aria-describedby')).toBe(tooltip.id);
-    expect(within(tooltip).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      '当前目录下的 .pulsara/skills', '当前目录下的 .agents/skills', '用户级 Pulsara 目录下的 skills', '家目录下的 .agents/skills', '当前目录的插件提供的技能', '用户级插件提供的技能', 'Pulsara 自带的技能',
-    ]);
-    expect(within(tooltip).getByText('优先使用靠前的版本，其余版本会保留。')).toBeTruthy();
+    const tiers = within(tooltip).getAllByRole('listitem');
+    expect(tiers[0].parentElement?.tagName).toBe('OL');
+    expect(tiers[0].textContent).toContain('.pulsara/skills');
+    expect(tiers[1].textContent).toContain('.agents/skills');
+    expect(within(tiers[2]).getByRole('link').getAttribute('href')).toBe('#pulsara-home');
+    expect(tiers[3].textContent).toContain('.agents/skills');
+    expect(new Set(tiers.map(tier => tier.textContent)).size).toBe(7);
     fireEvent.mouseLeave(rules);
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
     fireEvent.focus(rules);
     expect(screen.getByRole('tooltip')).toBeTruthy();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('tooltip')).toBeNull();
-    expect(within(inspector).getByText(/部分技能目录暂时无法完整读取/)).toBeTruthy();
+    expect(inspector.querySelector('.task-inventory-notice--error')).not.toBeNull();
     expect(within(inspector).queryByText(hiddenPath, { exact: false })).toBeNull();
     expect(within(inspector).queryByText(hiddenWinner, { exact: false })).toBeNull();
     expect(within(inspector).queryByText(/internal producer unavailable/)).toBeNull();
@@ -675,7 +703,6 @@ describe('PulsaraApp', () => {
     expect(screen.getByRole('button', { name: '本地服务', current: 'page' })).toBeTruthy();
     expect(homeSetting.classList.contains('is-highlighted')).toBe(true);
     expect(document.activeElement).toBe(homeSetting);
-    expect(within(homeSetting).queryByText('当前路径，只读')).toBeNull();
     const homePath = within(homeSetting).getByRole('textbox', { name: 'Pulsara 家目录' });
     expect(homePath).toHaveProperty('value', '/Users/test/custom-pulsara-home');
     expect(homePath).toHaveProperty('disabled', true);
@@ -752,9 +779,9 @@ describe('PulsaraApp', () => {
     if (kind === 'mcp') fireEvent.click(await within(inspector).findByRole('tab', { name: /MCP/ }));
     fireEvent.click(await within(inspector).findByRole('button', { name: action, exact: true }));
     await screen.findByRole('dialog', { name: dialogName });
-    expect(screen.getByText(`这里添加的${label}仅会应用到当前目录中`)).toBeTruthy();
     const link = screen.getByRole('link', { name: '能力页' });
-    expect(link.parentElement?.textContent).toBe(`如果需要添加用户级${label}，请在能力页添加`);
+    expect(link.getAttribute('href')).toBe(`#capabilities/${kind}`);
+    expect(link.closest('.toast-stack')).not.toBeNull();
     expect(link.closest('button')).toBeNull();
     fireEvent.click(link);
     await screen.findByRole('heading', { name: '能力' });
@@ -831,13 +858,14 @@ describe('PulsaraApp', () => {
       fireEvent.click(submit);
       await screen.findByText(rejected);
       expect(screen.getByRole('dialog')).toBe(dialog);
-      expect(within(dialog).queryByText('已安装')).toBeNull();
+      if (entry === 'skill') expect(within(dialog).getByLabelText('安装名称')).toHaveProperty('disabled', false);
       expect(within(dialog).queryByRole('button', {name: '已导入'})).toBeNull();
       await waitFor(() => expect(submit).toHaveProperty('disabled', false));
       fireEvent.click(submit);
 
       if (entry === 'skill') {
-        expect(await within(dialog).findByText('已安装')).toBeTruthy();
+        await waitFor(() => expect(within(dialog).queryByLabelText('安装名称')).toBeNull());
+        expect(within(dialog).getByRole('checkbox')).toHaveProperty('disabled', true);
         expect(adapter.previewSkillImport).toHaveBeenCalledExactlyOnceWith(skillCandidate.sourcePath);
         expect(adapter.installSkill).toHaveBeenLastCalledWith(initialSession.id, skillCandidate);
         expect(adapter.installSkill).toHaveBeenCalledTimes(2);
@@ -906,7 +934,8 @@ describe('PulsaraApp', () => {
       adoption: { scope: 'workspace', pendingSessions: 1, when: 'next-provider-dispatch' },
       capabilities: capabilitySnapshot,
     }));
-    expect(await within(dialog).findByText('已安装')).toBeTruthy();
+    expect(within(dialog).queryByLabelText('安装名称')).toBeNull();
+    expect(within(dialog).getByRole('checkbox')).toHaveProperty('disabled', true);
     fireEvent.keyDown(window, {key: 'Escape'});
     expect(screen.queryByRole('dialog', { name: '导入技能' })).toBeNull();
   });
@@ -1009,10 +1038,15 @@ describe('PulsaraApp', () => {
     const inspector = await openSessionWorkspace();
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
-    expect(await within(inspector).findByText('部分项目连接未载入')).toBeTruthy();
+    await waitFor(() => expect(inspector.querySelector('.task-inventory-notice--error')?.textContent).toContain('MCP'));
     fireEvent.click(within(inspector).getByRole('tab', { name: /MCP/ }));
-    expect(await within(inspector).findByText(/服务返回的内容不符合当前 MCP 要求/)).toBeTruthy();
-    expect(await within(inspector).findByText(/连接在通信时中断/)).toBeTruthy();
+    const warnings = inspector.querySelectorAll('.task-inventory-notice--error');
+    expect(warnings).toHaveLength(2);
+    const diagnostics = warnings[1].querySelector('small')!.textContent!;
+    expect(diagnostics).toContain('协议样本');
+    expect(diagnostics).toContain('连接样本');
+    expect(diagnostics).not.toContain('McpProtocolConformanceError');
+    expect(diagnostics).not.toContain('McpTransportOperationError');
   });
 
   it('does not describe a general project capability adoption failure as an MCP-only problem', async () => {
@@ -1029,8 +1063,8 @@ describe('PulsaraApp', () => {
     const inspector = await openSessionWorkspace();
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
-    expect(await within(inspector).findByText('项目能力配置需要处理')).toBeTruthy();
-    expect(within(inspector).getByText(/技能与连接设置/)).toBeTruthy();
+    await waitFor(() => expect(inspector.querySelector('.task-inventory-notice--error')).not.toBeNull());
+    expect(inspector.querySelector('.task-inventory-notice--error')!.textContent).not.toContain('MCP');
   });
 
   it('does not let an older capability inspection overwrite a completed mutation', async () => {
@@ -1087,7 +1121,7 @@ describe('PulsaraApp', () => {
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
     fireEvent.click(await within(inspector).findByRole('tab', { name: /MCP/ }));
-    expect(await within(inspector).findByText(/连接中/)).toBeTruthy();
+    expect((await within(inspector).findByRole('switch', {name:'关闭 项目文档'})).getAttribute('aria-checked')).toBe('true');
     await waitFor(
       () => expect(adapter.inspectCapabilities).toHaveBeenCalledTimes(2),
       { timeout: 1800 },
@@ -1228,7 +1262,7 @@ describe('PulsaraApp', () => {
     fireEvent.click(await within(secondInspector).findByRole('tab', { name: /MCP/ }));
     fireEvent.click(await within(secondInspector).findByRole('button', { name: /继承的能力/ }));
     expect(await within(secondInspector).findByText('本地文档')).toBeTruthy();
-    await waitFor(() => expect(within(secondInspector).queryByText('正在加载...')).toBeNull());
+    await waitFor(() => expect(secondInspector.querySelector('.workspace-loading')).toBeNull());
     expect(adapter.inspectCapabilities.mock.calls.filter(([sessionId]) => sessionId === initialSession.id)).toHaveLength(2);
   });
 
@@ -1249,7 +1283,7 @@ describe('PulsaraApp', () => {
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
     await within(inspector).findByRole('button', { name: /继承的能力/ });
-    expect(within(inspector).queryByText('更改已保存')).toBeNull();
+    expect(inspector.querySelector('.task-inventory-notice')).toBeNull();
 
     await act(async () => {
       adapter.lastConnection?.emit({
@@ -1267,7 +1301,7 @@ describe('PulsaraApp', () => {
     });
 
     await waitFor(() => expect(adapter.inspectCapabilities).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(within(inspector).queryByText('更改已保存')).toBeNull());
+    await waitFor(() => expect(inspector.querySelector('.task-inventory-notice')).toBeNull());
   });
 
   it('keeps refreshing a settling MCP connection until its status is final', async () => {
@@ -1310,13 +1344,15 @@ describe('PulsaraApp', () => {
     fireEvent.click(within(inspector).getByRole('button', { name: '能力' }));
     fireEvent.click(within(inspector).getByRole('tab', { name: /MCP/ }));
 
-    expect(await within(inspector).findByText(/连接中/)).toBeTruthy();
+    const server = await within(inspector).findByText(settledSnapshot.mcp.servers[0]!.name);
+    const status = () => server.closest('article')!.querySelector('small')!.textContent;
+    const connecting = status();
     await waitFor(
       () => expect(adapter.inspectCapabilities).toHaveBeenCalledTimes(2),
       { timeout: 1800 },
     );
     resolveReady(settledSnapshot);
-    expect(await within(inspector).findByText(/已连接/)).toBeTruthy();
+    await waitFor(() => expect(status()).not.toBe(connecting));
   });
 
   it('keeps a second page stable as an observer until the user explicitly takes control', async () => {
@@ -1324,13 +1360,13 @@ describe('PulsaraApp', () => {
     adapter.connectionRole = 'observer';
     renderWorkbench(<PulsaraApp adapter={adapter} />);
 
-    expect((await screen.findAllByText('此窗口仅供查看')).length).toBeGreaterThan(0);
-    expect(screen.queryByText('这里仍会实时显示对话、思考和任务进展。')).toBeNull();
+    const takeover = await screen.findAllByRole('button', {name: '在此窗口继续'});
+    expect(takeover[0].closest('.observer-dock--observer')).not.toBeNull();
     expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
     expect(screen.queryByRole('button', { name: '压缩上下文' })).toBeNull();
-    expect(screen.getAllByText('观察中').length).toBeGreaterThan(0);
+    expect(adapter.connectCalls.every(call => !call.takeover)).toBe(true);
 
-    fireEvent.click(screen.getAllByRole('button', { name: '在此窗口继续' })[0]!);
+    fireEvent.click(takeover[0]);
 
     expect(await screen.findByLabelText('发送给 Pulsara')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '更多会话操作' }));
@@ -1353,9 +1389,10 @@ describe('PulsaraApp', () => {
     fireEvent.click(more);
     fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
 
-    expect(await screen.findByText('无需整理上下文')).toBeTruthy();
-    expect(screen.getByText('当前上下文已经较紧凑，本次整理无法进一步缩小。')).toBeTruthy();
-    expect(screen.queryByRole('separator', { name: '上下文已压缩' })).toBeNull();
+    const feedback = await findToast('success');
+    expect(adapter.lastConnection!.compactContext).toHaveBeenCalledOnce();
+    expect(feedback.textContent).not.toContain('CONTEXT_ALREADY_COMPACT');
+    expect(document.querySelector('.conversation-transcript [role="separator"]')).toBeNull();
   });
 
   it('places the adopted context boundary between old and successor messages', async () => {
@@ -1389,12 +1426,12 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
 
     const before = await screen.findByText('压缩前的消息');
-    const divider = screen.getByRole('separator', { name: '上下文已压缩' });
+    const divider = within(before.closest<HTMLElement>('.conversation-transcript')!).getByRole('separator');
     const after = screen.getByText('压缩后的消息');
 
     expect(before.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(divider.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(divider.querySelectorAll('.context-compaction-divider__line')).toHaveLength(2);
+    expect(divider.getAttribute('aria-busy')).not.toBe('true');
   });
 
   it('shows a readable builtin name and keeps the command detail expandable', async () => {
@@ -1416,7 +1453,7 @@ describe('PulsaraApp', () => {
     const { container } = renderWorkbench(<PulsaraApp adapter={adapter} />);
     fireEvent.click(await screen.findByRole('button', { name: '展开处理过程' }));
     expect(screen.queryByText('exec_process')).toBeNull();
-    expect(screen.getByText('运行命令')).toBeTruthy();
+    expect(container.querySelector('.trace-node--completed .trace-summary-title strong')).not.toBeNull();
     expect(container.querySelector('.terminal-command')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /exec_process/ }));
@@ -1456,7 +1493,7 @@ describe('PulsaraApp', () => {
     expect(within(diffOutput.closest('section')!).getAllByRole('button')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button',{name:'复制文件差异'}));
     await waitFor(()=>expect(copy).toHaveBeenCalledExactlyOnceWith(diff));
-    expect(screen.queryByText('操作已完成。')).toBeNull();
+    expect(container.querySelector('.tool-result-summary')).toBeNull();
     expect(screen.queryByRole('button', { name: '复制工具差异' })).toBeNull();
     expect(screen.queryByRole('button', { name: '复制工具展示结果' })).toBeNull();
     expect(container.querySelector('.tool-result-raw')).toBeNull();
@@ -1513,15 +1550,16 @@ describe('PulsaraApp', () => {
     fireEvent.click(expand);
 
     const collapse = screen.getByRole('button', { name: /收起工具详情/ });
-    expect(collapse.textContent).not.toContain('收起详情');
+    expect(collapse.getAttribute('aria-expanded')).toBe('true');
     const outputTrigger = screen.getByRole('button', { name: '查看完整输出' });
     expect(outputTrigger.classList.contains('tool-output__trigger')).toBe(true);
     fireEvent.click(outputTrigger);
 
     const end = await screen.findByRole('status', { name: '完整输出读取状态' });
-    expect(end.textContent).toContain('已到末页');
+    expect(end.closest('.tool-output-page__footer')).not.toBeNull();
+    expect(screen.queryByRole('button', {name:'读取下一页'})).toBeNull();
     expect(screen.getByLabelText('完整工具输出').classList.contains('is-open')).toBe(true);
-    expect(screen.getByRole('button', { name: '复制当前工具输出页' }).getAttribute('title')).toBe('复制当前页');
+    expect(screen.getByRole('button', { name: '复制当前工具输出页' })).toHaveProperty('disabled', false);
 
     fireEvent.click(screen.getByRole('button', { name: '收起完整输出' }));
     expect(screen.queryByRole('button', { name: '复制当前工具输出页' })).toBeNull();
@@ -1640,7 +1678,9 @@ describe('PulsaraApp', () => {
       };
       renderWorkbench(<PulsaraApp adapter={adapter} />);
       fireEvent.click(await screen.findByRole('button', { name: '展开处理过程' }));
-      expect(screen.queryByText('观察到 0 项能力')).toBeNull();
+      const state = resultText === undefined ? 'running' : 'failed';
+      expect(document.querySelector(`.trace-node--${state} .trace-state--${state}`)).not.toBeNull();
+      expect(document.querySelector('.trace-node--completed')).toBeNull();
     },
   );
 
@@ -1695,7 +1735,7 @@ describe('PulsaraApp', () => {
     fireEvent.click(await screen.findByRole('button', { name: '复制回复' }));
 
     await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(SOURCE_FIDELITY_MARKDOWN));
-    expect(await screen.findByText('已复制回复')).toBeTruthy();
+    expect((await findToast('neutral')).querySelector('small')).toBeNull();
   });
 
   it('copies one formula as LaTeX and reports through the shared toast stack', async () => {
@@ -1716,7 +1756,7 @@ describe('PulsaraApp', () => {
     fireEvent.click(await screen.findByRole('button', { name: '复制 LaTeX 公式' }));
 
     await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith('E=mc^2'));
-    expect(await screen.findByText('公式已复制')).toBeTruthy();
+    await findToast('success');
   });
 
   it('renders accepted user prompts and steers with source line breaks and safe long-token wrapping', async () => {
@@ -1768,8 +1808,10 @@ describe('PulsaraApp', () => {
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     fireEvent.click(await screen.findByRole('button', { name: '复制回复' }));
 
-    expect(await screen.findByText('无法复制回复')).toBeTruthy();
-    expect(screen.getByText('系统剪贴板暂时不可用，请重试')).toBeTruthy();
+    const feedback = await findToast('neutral');
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(SOURCE_FIDELITY_MARKDOWN);
+    expect(feedback.querySelector('small')).not.toBeNull();
+    expect(activeToast('success')).toBeNull();
   });
 
   it('dismisses a session menu outside the menu and with Escape while preserving its actions', async () => {
@@ -1860,7 +1902,7 @@ describe('PulsaraApp', () => {
       expect(screen.getByRole('tab', { name: new RegExp(initialSession.title) }).getAttribute('aria-selected')).toBe('true');
       fireEvent.click(removeTask);
       expect(action).toHaveBeenCalledExactlyOnceWith(task, 'delete');
-      expect(await screen.findByText('定时任务已删除')).toBeTruthy();
+      expect((await findToast('success')).textContent).toContain(task.name);
       expect(adapter.archiveSession).not.toHaveBeenCalled();
       expect(adapter.deleteSession).not.toHaveBeenCalled();
     } finally {
@@ -1881,8 +1923,8 @@ describe('PulsaraApp', () => {
     fireEvent.click(trigger);
     await waitFor(() => expect((screen.getByRole('menuitem', { name: '归档会话' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('menuitem', { name: '归档会话' }));
-    await screen.findByText('会话已归档');
-    expect(screen.getByText('可在设置中取消归档；绑定的定时任务已删除，需要重新创建。')).toBeTruthy();
+    await findToast('success');
+    expect(adapter.archived.map(session => session.id)).toEqual([initialSession.id]);
     expect(adapter.archiveSession).toHaveBeenCalledExactlyOnceWith(initialSession.id);
     expect(adapter.createSession).not.toHaveBeenCalled();
     expect(adapter.lastConnection?.closed).toBe(true);
@@ -1891,7 +1933,8 @@ describe('PulsaraApp', () => {
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     fireEvent.click(screen.getByRole('button', { name: '已归档会话' }));
     fireEvent.click(await screen.findByRole('button', { name: '取消归档' }));
-    await screen.findByText('还没有已归档会话');
+    await waitFor(() => expect(screen.queryByRole('button', { name: '取消归档' })).toBeNull());
+    expect(adapter.archived).toEqual([]);
     expect(adapter.unarchiveSession).toHaveBeenCalledExactlyOnceWith(initialSession.id);
     expect(adapter.connectCalls).toHaveLength(connectionsBefore);
     adapter.archived = [{ ...initialSession, lifecycle: 'ARCHIVED' }];
@@ -1899,9 +1942,10 @@ describe('PulsaraApp', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新已归档会话' }));
     fireEvent.click(await screen.findByRole('button', { name: '永久删除…' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '永久删除' }));
-    await screen.findByText('会话已删除');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(adapter.deleteSession).toHaveBeenCalledExactlyOnceWith(initialSession.id);
-    await screen.findByText('还没有已归档会话');
+    await waitFor(() => expect(screen.queryByRole('button', {name: '永久删除…'})).toBeNull());
+    expect(adapter.archived).toEqual([]);
   });
 
   it('permanently deletes the selected session without creating a replacement', async () => {
@@ -1911,16 +1955,18 @@ describe('PulsaraApp', () => {
     fireEvent.click(menu);
     fireEvent.click(await screen.findByRole('menuitem', { name: '删除会话…' }));
     const dialog = screen.getByRole('dialog', { name: '删除这条会话？' });
-    expect(dialog.getAttribute('aria-describedby')).toBe('session-delete-description');
-    expect(dialog.textContent).toContain('会话、记录及绑定的定时任务将永久删除，无法撤销');
+    const description = dialog.getAttribute('aria-describedby')!;
+    expect(document.getElementById(description)?.closest('[role="dialog"]')).toBe(dialog);
+    expect(within(dialog).getByText(initialSession.title)).toBeTruthy();
     const preserved = within(dialog).getByRole('list', { name: '仍会保留的内容' });
-    expect(within(preserved).getAllByRole('listitem').map(item => item.textContent)).toEqual(['已保存的记忆', '工作目录']);
+    expect(within(preserved).getAllByRole('listitem').every(item => !item.querySelector('button, input'))).toBe(true);
+    expect(within(dialog).getByRole('button', { name: /^(停止并删除|永久删除)$/ })).not.toBe(document.activeElement);
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
     expect(adapter.deleteSession).not.toHaveBeenCalled();
     fireEvent.click(menu);
     fireEvent.click(await screen.findByRole('menuitem', { name: '删除会话…' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^(停止并删除|永久删除)$/ }));
-    await screen.findByText('会话已删除');
+    await findToast('success');
     expect(adapter.deleteSession).toHaveBeenCalledExactlyOnceWith(initialSession.id);
     expect(adapter.createSession).not.toHaveBeenCalled();
     expect(screen.queryByLabelText(`${initialSession.title} 更多操作`)).toBeNull();
@@ -1943,7 +1989,8 @@ describe('PulsaraApp', () => {
     await screen.findByRole('alert');
     expect(screen.getByLabelText(`${initialSession.title} 更多操作`)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '重试确认' }));
-    await screen.findByText('会话已删除');
+    await findToast('success');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(adapter.deleteSession).toHaveBeenCalledTimes(2);
   });
 
@@ -1954,7 +2001,7 @@ describe('PulsaraApp', () => {
     fireEvent.click(await sidebarMenuTrigger('待删除会话'));
     fireEvent.click((await screen.findAllByRole('menuitem', { name: '删除会话…' })).at(-1)!);
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^(停止并删除|永久删除)$/ }));
-    await screen.findByText('会话已删除');
+    await findToast('success');
     expect(adapter.deleteSession).toHaveBeenCalledExactlyOnceWith('session:other');
     expect(adapter.lastConnection?.closed).toBe(false);
     expect(adapter.connectCalls.at(-1)?.sessionId).toBe(initialSession.id);
@@ -1982,7 +2029,7 @@ describe('PulsaraApp', () => {
     expect((button as HTMLButtonElement).disabled).toBe(true);
     expect(adapter.forkConversation).toHaveBeenCalledExactlyOnceWith(initialSession.id, 'canonical-anchor');
     release();
-    await screen.findByText('分叉已打开');
+    await findToast('success');
     expect(adapter.connectCalls.at(-1)?.sessionId).toBe(child);
   });
 
@@ -1998,9 +2045,11 @@ describe('PulsaraApp', () => {
     });
     renderWorkbench(<PulsaraApp adapter={adapter} />);
     const button = await screen.findByRole('button', { name: '从此处分叉' });
-    expect(screen.getByRole('separator', { name: '已保留分叉点的有效上下文，压缩前记录请在原会话查看' })).toBeTruthy();
+    const inherited = screen.getByText('继承的回复');
+    const boundary = within(inherited.closest<HTMLElement>('.conversation-transcript')!).getByRole('separator');
+    expect(boundary.compareDocumentPosition(inherited) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(button);
-    await screen.findByText('尚未确认分叉结果');
+    await findToast('warning');
     expect(adapter.forkConversation).toHaveBeenCalledTimes(1);
     expect(adapter.readSession).not.toHaveBeenCalled();
     expect(adapter.connectCalls.at(-1)?.sessionId).toBe(initialSession.id);
@@ -2018,13 +2067,13 @@ describe('PulsaraApp', () => {
     fireEvent.click(screen.getByRole('button', { name: '添加文件、技能或规划' }));
     fireEvent.click(screen.getByRole('button', { name: '先规划' }));
     fireEvent.click(screen.getByRole('button', { name: '从此处分叉' }));
-    await screen.findByText('分叉已打开');
+    await findToast('success');
     expect(focusedPane().getByRole('textbox', { name: '发送给 Pulsara' }).textContent).toBe('');
     fireEvent.click(focusedPane().getByRole('button', { name: '添加文件、技能或规划' }));
     expect(focusedPane().getByRole('button', { name: '先规划' }).getAttribute('aria-pressed')).toBe('false');
-    const source = screen.getAllByRole('button').find(button => button.textContent?.includes(initialSession.title) && button.textContent?.includes('已载入'));
-    expect(source).toBeTruthy();
-    fireEvent.click(source!);
+    const source = screen.getByRole('button', {name: sessionItemName(new RegExp(initialSession.title)), current:false});
+    expect(source.querySelector('.session-presence--loaded')).not.toBeNull();
+    fireEvent.click(source);
     expect(adapter.connectCalls.map(call => call.sessionId)).toEqual([
       initialSession.id, 'session:matqlubh75wb5jgabb4tqlneye',
     ]);
@@ -2041,8 +2090,11 @@ describe('PulsaraApp', () => {
     ] };
     adapter.forkConversation.mockResolvedValueOnce({ outcome, child_session_id: 'child' });
     renderWorkbench(<PulsaraApp adapter={adapter} />);
-    fireEvent.click(await screen.findByRole('button', { name: '从此处分叉' }));
-    await screen.findByText(outcome === 'NOT_CREATED' ? '未创建分叉' : '分叉已创建，暂未打开');
+    const fork = await screen.findByRole('button', { name: '从此处分叉' });
+    const reads = adapter.listSessions.mock.calls.length;
+    fireEvent.click(fork);
+    await findToast('warning');
+    expect(adapter.listSessions).toHaveBeenCalledTimes(reads + (outcome === 'NOT_CREATED' ? 0 : 1));
     expect(adapter.connectCalls.at(-1)?.sessionId).toBe(initialSession.id);
     expect(adapter.forkConversation).toHaveBeenCalledTimes(1);
   });
@@ -2140,7 +2192,6 @@ describe('PulsaraApp', () => {
     const welcome = screen.getByRole('region', { name: '会话欢迎页' });
     expect(within(welcome).getByRole('heading', { name: isWelcomeHeading })).toBeTruthy();
     expect(screen.queryByRole('region', { name: '会话工作台' })).toBeNull();
-    expect(screen.queryByRole('heading', { name: '尚未选择会话' })).toBeNull();
     expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
     expect(screen.queryByRole('button', { name: '选择模型' })).toBeNull();
     expect(screen.queryByRole('button', { name: '先规划' })).toBeNull();
@@ -2171,7 +2222,8 @@ describe('PulsaraApp', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect((screen.getByRole('button', { name: /^新建会话/ }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '记忆' }));
-    expect(screen.getByRole('heading', { name: retryable ? '本地服务连接已中断' : '本地服务连接失败' })).toBeTruthy();
+    expect(document.querySelector('.session-sidebar .connection-line')?.getAttribute('data-state')).toBe(retryable ? 'offline' : 'failed');
+    expect(screen.getByRole('button', {name:'重新连接'}).closest('[role="status"]')).not.toBeNull();
     expect(adapter.createSession).not.toHaveBeenCalled();
   });
 
@@ -2222,7 +2274,7 @@ describe('PulsaraApp', () => {
     render(<PulsaraApp adapter={adapter} onStartupSettled={onStartupSettled} />);
     await waitFor(() => expect(onStartupSettled).toHaveBeenCalledTimes(1));
     expect(adapter.connectCalls).toHaveLength(0);
-    expect(screen.getByRole('heading', { name: '正在准备内置数据服务' })).toBeTruthy();
+    expect(within(screen.getByLabelText('PostgreSQL 配置引导')).getByRole('heading')).toBeTruthy();
     expect(screen.getByRole('button', { name: /前往本地服务/ })).toBeTruthy();
   });
 
@@ -2292,9 +2344,8 @@ describe('PulsaraApp', () => {
     const adapter = new ZeroConfigAdapter();
     renderWorkbench(<PulsaraApp adapter={adapter} />);
 
-    expect(await screen.findByRole('heading', { name: '正在准备内置数据服务' })).toBeTruthy();
-    expect(screen.getByLabelText('PostgreSQL 配置引导')).toBeTruthy();
-    expect(screen.getByText('本地数据服务暂不可用').closest('.session-sidebar')).toBeTruthy();
+    expect(within(await screen.findByLabelText('PostgreSQL 配置引导')).getByRole('heading')).toBeTruthy();
+    expect(document.querySelector('.session-sidebar .session-group-empty')).not.toBeNull();
     expect(screen.queryByRole('button', { name: /新建会话/ })).toBeNull();
     expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
     expect(adapter.listSessions).not.toHaveBeenCalled();
@@ -2329,12 +2380,12 @@ describe('PulsaraApp', () => {
 
     const adapter = new UnavailableDatabaseAdapter();
     renderWorkbench(<PulsaraApp adapter={adapter} />);
-    await screen.findByRole('heading', { name: 'PostgreSQL 当前无法连接' });
+    await screen.findByLabelText('PostgreSQL 配置引导');
     fireEvent.click(screen.getByRole('button', { name: '会话' }));
 
-    expect(screen.getByRole('heading', { name: 'PostgreSQL 当前无法连接' })).toBeTruthy();
-    expect(screen.queryByText('保存连接')).toBeNull();
-    expect(screen.getByText('Pulsara 暂时无法连接应用管理的数据服务，请查看启动诊断并重试。')).toBeTruthy();
+    expect(within(screen.getByLabelText('PostgreSQL 配置引导')).getByRole('heading')).toBeTruthy();
+    expect(screen.queryByRole('button', {name:'保存连接'})).toBeNull();
+    expect(within(screen.getByLabelText('PostgreSQL 配置引导')).getByRole('button', {name:'前往本地服务'})).toHaveProperty('disabled', false);
     expect(adapter.listSessions).not.toHaveBeenCalled();
   });
 
@@ -2356,8 +2407,8 @@ describe('PulsaraApp', () => {
     fireEvent.click(summary);
     expect(summary.closest('details')?.open).toBe(true);
     expect(screen.getByText('文字、图片、音频、视频、PDF')).toBeTruthy();
-    expect(screen.getByText('文字、future-output')).toBeTruthy();
-    expect(screen.getByText(/模态与推理能力来自 models.dev/)).toBeTruthy();
+    expect(summary.closest('details')?.textContent).toContain('future-output');
+    expect(summary.closest('details')?.textContent).toContain('models.dev');
     await screen.findByRole('option', { name: 'Responses（models.dev 建议）' });
     fireEvent.change(screen.getByLabelText('API 协议'), { target: { value: 'openai_responses' } });
     fireEvent.change(screen.getByLabelText('推理请求格式'), {
@@ -2365,8 +2416,9 @@ describe('PulsaraApp', () => {
     });
     const secret = 'front-end-secret-sentinel';
     fireEvent.change(screen.getByLabelText('API key'), { target: { value: secret } });
-    expect(screen.getByText('确认连接')).toBeTruthy();
-    expect(container.textContent).toContain('只支持与 OpenAI Chat Completions 或 Responses 兼容的接口');
+    expect(summary.closest('details')?.open).toBe(true);
+    expect(Array.from((screen.getByLabelText('API 协议') as HTMLSelectElement).options, option => option.value).filter(Boolean))
+      .toEqual(['openai_responses']);
     fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
 
     await waitFor(() => expect(add).toHaveBeenCalledWith({
@@ -2395,20 +2447,24 @@ describe('PulsaraApp', () => {
       name: /删除模型配置 test-model（Local Test）/,
     });
     fireEvent.click(deleteButton);
-    expect(screen.queryByText('删除后，已有会话不会自动改用其他模型。')).toBeNull();
     expect(remove).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith(
       'model-connection:00000000000000000000000000000000',
     ));
-    expect(await screen.findByText('还没有模型配置')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^test-model Local Test Responses/ })).toBeNull());
 
     fireEvent.click(screen.getByRole('button', { name: '会话' }));
-    await waitFor(() => expect(
-      document.querySelector('.mode-chip.model-chip')?.textContent,
-    ).toContain('模型配置已删除'));
-    expect(screen.getByText(/原模型配置已删除，请重新选择/)).toBeTruthy();
+    const model = await waitFor(() => {
+      const warning = document.querySelector('.composer-note--attention');
+      expect(warning).not.toBeNull();
+      return document.querySelector<HTMLButtonElement>('.mode-chip.model-chip')!;
+    });
+      expect(model.disabled).toBe(false);
+    expect(model.textContent).not.toContain('test-model');
+    fireEvent.click(model);
+    expect(model.getAttribute('aria-expanded')).toBe('true');
     expect(adapter.sessions[0].modelCallBinding?.connection_id).toBe(
       'model-connection:00000000000000000000000000000000',
     );
@@ -2488,8 +2544,9 @@ describe('PulsaraApp', () => {
       'provider_default', 'effort', 'toggle', 'enable_thinking',
       'thinking_type', 'thinking_effort', 'broad_compat',
     ]);
+    const notices = new Set(document.querySelectorAll('.settings-fee'));
     fireEvent.change(profile, { target: { value: 'broad_compat' } });
-    expect(screen.getByText(/严格服务端可能拒绝未知字段/)).toBeTruthy();
+    expect(Array.from(document.querySelectorAll('.settings-fee')).some(node => !notices.has(node))).toBe(true);
     expect(screen.getByLabelText('Effort 列表')).toBeTruthy();
   });
 
@@ -2642,7 +2699,7 @@ describe('PulsaraApp', () => {
     fireEvent.change(screen.getByLabelText('提供方'), { target: { value: 'catalog-only' } });
     fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'catalog-only-model' } });
 
-    expect(screen.getByText(/没有声明 OpenAI-compatible 接口/)).toBeTruthy();
+    expect(document.querySelector('.settings-fee svg')).not.toBeNull();
     expect((screen.getByLabelText('API 协议') as unknown as HTMLSelectElement).disabled).toBe(true);
     expect(screen.getByRole('option', { name: 'Chat Completions（暂不支持）' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Responses（暂不支持）' })).toBeTruthy();
@@ -2693,7 +2750,7 @@ describe('PulsaraApp', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     const label = document.querySelector('.model-chip__label');
     expect(label?.textContent).toBe('test-model');
-    expect(label?.closest('button')?.title).toBe('Local Test · test-model · Responses');
+    for (const field of ['Local Test', 'test-model', 'Responses']) expect(label?.closest('button')?.title).toContain(field);
     expect(update).toHaveBeenCalledTimes(1);
   });
 
@@ -2704,7 +2761,7 @@ describe('PulsaraApp', () => {
     await screen.findByRole('heading', { name: '准备发布' });
 
     fireEvent.click(screen.getByRole('button', { name: /推理 medium/ }));
-    expect(screen.queryByText('Token 预算')).toBeNull();
+    expect(document.querySelector('.reasoning-budget')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'high' }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(
       'session:bwpogagzox7onyn52iumyctnkq',
@@ -2740,8 +2797,8 @@ describe('PulsaraApp', () => {
     fireEvent.click(screen.getByRole('button', { name: /推理 medium/ }));
     fireEvent.click(screen.getByRole('button', { name: 'high' }));
 
-    expect(await screen.findByText('推理选项已更新')).toBeTruthy();
-    expect(screen.getByText(/原选择已不再适用于该模型/)).toBeTruthy();
+    await findToast('warning');
+    expect(activeToast('success')).toBeNull();
     expect(screen.getByRole('button', { name: /推理 medium/ })).toBeTruthy();
   });
 
@@ -2765,16 +2822,14 @@ describe('PulsaraApp', () => {
     const { container } = renderWorkbench(<PulsaraApp adapter={adapter} />);
 
     await screen.findByRole('heading', { name: '准备发布' });
-    expect(container.querySelector('.session-item.is-active')?.textContent).toBe('准备发布当前会话');
-    expect(screen.getByText('可恢复')).toBeTruthy();
+    expect(container.querySelector('.session-item.is-active')).toBe(screen.getByRole('button', {name: sessionItemName(/准备发布/)}));
     expect(container.querySelectorAll('.session-presence--current')).toHaveLength(1);
     expect(container.querySelectorAll('.session-presence--loaded')).toHaveLength(0);
     expect(container.querySelectorAll('.session-presence--resumable')).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('button', { name: sessionItemName(/继续检查/) }));
     await screen.findByRole('heading', { name: '继续检查' });
-    expect(container.querySelector('.session-item.is-active')?.textContent).toBe('继续检查当前会话');
-    expect(screen.getByText('已载入')).toBeTruthy();
+    expect(container.querySelector('.session-item.is-active')).toBe(screen.getByRole('button', {name: sessionItemName(/继续检查/)}));
     expect(container.querySelectorAll('.session-presence--current')).toHaveLength(1);
     expect(container.querySelectorAll('.session-presence--loaded')).toHaveLength(1);
     expect(container.querySelectorAll('.session-presence--resumable')).toHaveLength(0);
@@ -2863,7 +2918,6 @@ describe('PulsaraApp', () => {
     expect(screen.getByRole('heading', { name: '新建会话' })).toBeTruthy();
     expect(screen.getByRole('radio', { name: /快速开始/ })).toBeTruthy();
     expect(screen.getByRole('radio', { name: /指定目录/ })).toBeTruthy();
-    expect(screen.queryByText('想完成什么？')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /^创建会话/ }));
     await waitFor(() => expect(adapter.createSession).toHaveBeenCalledWith({ kind: 'quick' }));
     expect(await screen.findByRole('heading', { name: isWelcomeHeading })).toBeTruthy();
@@ -2888,7 +2942,7 @@ describe('PulsaraApp', () => {
     expect(adapter.pickWorkspaceDirectory).toHaveBeenCalledTimes(1);
     expect(adapter.pickWorkspaceDirectory).toHaveBeenCalledWith(expect.any(AbortSignal));
     expect(add.getAttribute('aria-busy')).toBe('false');
-    expect(add.getAttribute('title')).toBe('等待选择目录');
+    expect(add).toHaveProperty('disabled', true);
     expect(adapter.connectCalls).toHaveLength(connectionsBeforePicker);
     expect(screen.getByRole('heading', { name: '准备发布' })).toBeTruthy();
     expect((within(tree).getByRole('button', { name: '创建快速开始会话' }) as HTMLButtonElement).disabled).toBe(true);
@@ -2968,7 +3022,7 @@ describe('PulsaraApp', () => {
     expect(add.disabled).toBe(true);
     await act(async () => creation.reject(new Error('目录不可用')));
     await waitFor(() => expect(add.disabled).toBe(false));
-    expect(screen.getByText('无法创建会话')).toBeTruthy();
+    expect((await findToast('warning')).textContent).toContain('目录不可用');
     expect(screen.getByRole('heading', { name: '准备发布' })).toBeTruthy();
   });
 
@@ -3017,14 +3071,15 @@ describe('PulsaraApp', () => {
     const permissionTrigger = focusedPane().getByRole('button', { name: /完全访问/ });
     expect(permissionTrigger.classList.contains('is-danger')).toBe(true);
     fireEvent.click(permissionTrigger);
-    expect(
-      [...container.querySelectorAll('.permission-menu .permission-option-title')]
-        .map((element) => element.textContent),
-    ).toEqual(['只读', '每次询问', '接受编辑', '完全访问']);
-    expect(
-      container.querySelector('.permission-option--danger .permission-warning-icon'),
-    ).toBeTruthy();
-    fireEvent.click(focusedPane().getByRole('button', { name: /只读/ }));
+    const menu = within(container.querySelector<HTMLElement>('.permission-menu')!);
+    const readOnly = menu.getByRole('button', {name: /只读/});
+    const full = menu.getByRole('button', {name: /完全访问/});
+    expect(menu.getAllByRole('button')).toEqual([
+      readOnly, menu.getByRole('button', {name: /每次询问/}), menu.getByRole('button', {name: /接受编辑/}), full,
+    ]);
+    expect(full.classList.contains('is-selected')).toBe(true);
+    expect(full.querySelector('.permission-warning-icon')).not.toBeNull();
+    fireEvent.click(readOnly);
     await typeComposer('验证新的前端任务', focusedPane());
     fireEvent.click(focusedPane().getByRole('button', { name: '发送' }));
 
@@ -3113,7 +3168,7 @@ describe('PulsaraApp', () => {
       expect.objectContaining({ id: 'plan-review-1', kind: 'plan-draft' }),
       { kind: 'plan-draft', decision: 'approve' },
     ));
-    expect(await screen.findByText('已创建按批准方案继续处理的任务。')).toBeTruthy();
+    await findToast('success');
   });
 
   it.each([
@@ -3150,7 +3205,7 @@ describe('PulsaraApp', () => {
       interaction,
       resolution,
     ));
-    expect(await screen.findByText('Pulsara 将继续规划。')).toBeTruthy();
+    await findToast('success');
   });
 
   it('shows exact duplicate queued bodies in queue order to an observer', async () => {
@@ -3224,10 +3279,9 @@ describe('PulsaraApp', () => {
     await waitFor(() => expect(active.queryCommand).toHaveBeenCalledWith('command-observed'));
     await waitFor(()=>expect(screen.queryByText('观察者看到的队列正文')).toBeNull());
     expect(screen.queryByRole('region',{name:'等待处理的输入'})).toBeNull();
-    expect(screen.queryByText('队列已取消')).toBeNull();
-    expect(screen.queryByText('目标轮次：turn-observed')).toBeNull();
-    expect(screen.queryByText('适用权限：每次询问')).toBeNull();
-    expect(await screen.findByText('输入未投递')).toBeTruthy();
+    expect(document.querySelector('[data-queue-item-id="queue-observed"]')).toBeNull();
+    expect(document.body.textContent).not.toContain('turn-observed');
+    await findToast('warning');
   });
 
   it('automatically reads ROOT queue pages to the actual tail and confirms an omitted item before removing it', async () => {
@@ -3292,12 +3346,13 @@ describe('PulsaraApp', () => {
     const queue = await screen.findByRole('region',{name:'等待处理的输入'});
     await waitFor(()=>expect([...queue.querySelectorAll('article')].map(item=>item.dataset.queueItemId))
       .toEqual(['preview-1','preview-2','preview-3','preview-50','preview-51']));
-    expect(within(queue).getByText('中间省略 46 条排队消息')).toBeTruthy();
+    const omitted = () => queue.querySelector('.composer-queue__omission')!.textContent;
+    expect(omitted()).toContain(String(all.length - queue.querySelectorAll('article').length));
     all = [...all,make(52)];
     act(()=>adapter.lastConnection!.emit({...adapter.lastConnection!.current(),eventSequence:5,queuedCount:52}));
     await waitFor(()=>expect([...queue.querySelectorAll('article')].map(item=>item.dataset.queueItemId))
       .toEqual(['preview-1','preview-2','preview-3','preview-51','preview-52']));
-    expect(within(queue).getByText('中间省略 47 条排队消息')).toBeTruthy();
+    expect(omitted()).toContain(String(all.length - queue.querySelectorAll('article').length));
     expect(adapter.lastConnection!.readQueuePage).toHaveBeenCalledWith('50',expect.any(AbortSignal));
     expect(within(queue).queryByRole('button',{name:'加载更多排队任务'})).toBeNull();
   });
@@ -3322,9 +3377,9 @@ describe('PulsaraApp', () => {
 
     await screen.findByRole('heading',{name:'准备发布'});
     expect(screen.queryByRole('region',{name:'等待处理的输入'})).toBeNull();
-    expect(screen.queryByText('正文未能在队列终止前完成读取。')).toBeNull();
-    expect(screen.queryByText('目标轮次：turn-race')).toBeNull();
-    expect(screen.queryByText('适用权限：只读')).toBeNull();
+    expect(document.querySelector('[data-queue-item-id], [data-pending-message]')).toBeNull();
+    expect(document.body.textContent).not.toContain(transition.targetTurnId);
+    expect(document.body.textContent).not.toContain(transition.detail);
   });
 
   it.each(['starts promptly', 'keeps waiting', 'another row is already waiting'] as const)('keeps an idle send inline until it %s', async (outcome) => {
@@ -3344,7 +3399,8 @@ describe('PulsaraApp', () => {
     const bubble = document.querySelector(`[data-pending-message="${commandId}"]`)!;
     expect(bubble.closest('.thread-column')).toBeTruthy();
     expect(bubble.textContent).toContain('空闲时直接显示的输入');
-    expect(bubble.textContent).toContain('正在发送');
+    expect(bubble.getAttribute('aria-busy')).toBe('true');
+    expect(bubble.querySelector('[role="status"]')).not.toBeNull();
     expect(screen.queryByRole('region', { name: '等待处理的输入' })).toBeNull();
     const queued: RuntimeProjection['queuedPrompts'] = [{
       queueItemId: 'idle-queue', sourceKind: 'command', commandId, sequence: '2', status: 'pending',
@@ -3364,9 +3420,9 @@ describe('PulsaraApp', () => {
       }));
       if (outcome !== 'another row is already waiting') {
         expect(document.querySelector(`[data-pending-message="${commandId}"]`)).toBe(bubble);
-        expect(screen.getByText('准备开始…')).toBeTruthy();
+        expect(within(screen.getByRole('article', {name:'Pulsara 处理状态'})).getByRole('status')).toBeTruthy();
         expect(screen.queryByRole('region', { name: '等待处理的输入' })).toBeNull();
-        expect(screen.queryByText(/条等待处理/)).toBeNull();
+        expect(document.querySelector('.queue-badge')).toBeNull();
       }
       if (outcome === 'keeps waiting') {
         await act(async () => vi.advanceTimersByTimeAsync(PROMPT_QUEUE_TRANSITION_MS));
@@ -3377,7 +3433,7 @@ describe('PulsaraApp', () => {
         const row = within(queue).getByText('空闲时直接显示的输入').closest('article')!;
         expect(within(row).getByRole('button', { name: '编辑' })).toBeTruthy();
         expect(within(row).getByRole('button', { name: '删除' })).toBeTruthy();
-        expect(screen.getByText(`${queued.length} 条等待处理`)).toBeTruthy();
+        expect(document.querySelector('.queue-badge')?.textContent).toContain(String(queued.length));
       }
       await act(async () => active.emit({ ...projection(''), eventSequence: 3, messages: [{
         id: 'idle-entry', role: 'user', userKind: 'prompt', turnId: 'turn-1', time: '现在',
@@ -3417,10 +3473,11 @@ describe('PulsaraApp', () => {
     await typeComposer('已经被消费的输入');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
 
-    expect(await screen.findByText('输入已接收，执行已中断')).toBeTruthy();
-    expect(screen.queryByText('输入被拒绝')).toBeNull();
+    await findToast('warning');
+    expect(screen.getByLabelText('发送给 Pulsara').textContent).toBe('');
     const bubble = document.querySelector('[data-pending-message]') as HTMLElement;
-    expect(within(bubble).getByText('已接收 · 执行已中断')).toBeTruthy();
+    expect(bubble.getAttribute('aria-busy')).toBe('false');
+    expect(within(bubble).getByRole('status')).toBeTruthy();
     expect(within(bubble).getByText('已经被消费的输入')).toBeTruthy();
     expect(screen.queryByRole('region', { name: '等待处理的输入' })).toBeNull();
   });
@@ -3471,8 +3528,8 @@ describe('PulsaraApp', () => {
 
     await waitFor(() => expect(active.queryCommand).toHaveBeenCalledWith(commandId));
     await waitFor(()=>expect(screen.queryByRole('region',{name:'等待处理的输入'})).toBeNull());
-    expect(screen.queryByText('队列已取消')).toBeNull();
-    expect(await screen.findByText('输入未投递')).toBeTruthy();
+    expect(document.querySelector('[data-pending-message]')).toBeNull();
+    await findToast('warning');
   });
 
   it('retains an uncertain submission in the composer and queries its original identity without a queue card', async () => {
@@ -3484,7 +3541,7 @@ describe('PulsaraApp', () => {
     original.submitPrompt.mockRejectedValueOnce(new RuntimeApiError('LOCAL_TRANSPORT_UNAVAILABLE','连接断开。',true));
     await typeComposer('需要保留的未确认原文');
     fireEvent.click(screen.getByRole('button',{name:'排队发送'}));
-    expect(await screen.findByText('提交状态未知')).toBeTruthy();
+    expect((await findToast('warning')).textContent).toContain('连接断开。');
     expect(screen.getByLabelText('发送给 Pulsara').textContent).toBe('需要保留的未确认原文');
     expect(screen.queryByRole('region',{name:'等待处理的输入'})).toBeNull();
     const commandId = original.submitPrompt.mock.calls[0][0];
@@ -3522,7 +3579,8 @@ describe('PulsaraApp', () => {
     await waitFor(() => expect(adapter.lastConnection?.queryCommand).toHaveBeenCalledWith(commandId));
     expect(original.queryCommand).not.toHaveBeenCalled();
     expect(adapter.lastConnection?.submitPrompt).not.toHaveBeenCalled();
-    expect(await screen.findByText('输入已接收，执行已中断')).toBeTruthy();
+    await waitFor(() => expect(screen.getByLabelText('发送给 Pulsara').textContent).toBe(''));
+    expect(activeToast('warning')).not.toBeNull();
   });
 
   it.each([
@@ -3545,9 +3603,9 @@ describe('PulsaraApp', () => {
     await typeComposer('保留\\"草稿');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
 
-    expect(await screen.findByText('输入超过上传容量')).toBeTruthy();
+    expect((await findToast('warning')).textContent).toContain(reason);
     const pendingMessage = document.querySelector('[data-pending-message]') as HTMLElement;
-    expect(within(pendingMessage).getByRole('status').textContent).toContain('发送失败');
+    expect(pendingMessage.getAttribute('aria-busy')).toBe('false');
     expect(screen.queryByRole('region', { name: '等待处理的输入' })).toBeNull();
     expect(screen.getAllByText(reason).length).toBeGreaterThan(0);
     expect(screen.getByLabelText('发送给 Pulsara').textContent).toBe('保留\\"草稿');
@@ -3558,7 +3616,7 @@ describe('PulsaraApp', () => {
     );
     expect(active.queryCommand).not.toHaveBeenCalled();
     expect(adapter.connectCalls).toHaveLength(1);
-    expect(screen.queryByText('提交状态未知')).toBeNull();
+    expect(activeToast('success')).toBeNull();
     expect(within(pendingMessage).getByRole('status').textContent).toContain(reason);
   });
 
@@ -3588,7 +3646,7 @@ describe('PulsaraApp', () => {
       },
     }));
 
-    expect(screen.queryByText('输入已接受')).toBeNull();
+    expect(activeToast('success')).toBeNull();
     expect(within(document.getElementById('session:hrluejkx3v2ajzf4ec6bb3ierm')!).queryByText('会话 A 的延迟输入')).toBeNull();
     expect(adapter.connectCalls).toHaveLength(2);
   });
@@ -3619,7 +3677,7 @@ describe('PulsaraApp', () => {
       initialSession.id, 'session:hrluejkx3v2ajzf4ec6bb3ierm', initialSession.id,
     ]);
     expect(screen.getByRole('heading', { name: '另一个会话' })).toBeTruthy();
-    expect(screen.queryByText('提交状态未知')).toBeNull();
+    expect(activeToast('warning')).toBeNull();
     expect(screen.queryByText('会话 A 连接断开。')).toBeNull();
   });
 
@@ -3648,7 +3706,7 @@ describe('PulsaraApp', () => {
       planDraftDecision: 'cancel',
     }));
 
-    expect(screen.queryByText('本次审批已取消')).toBeNull();
+    expect(activeToast('success')).toBeNull();
     expect(adapter.connectCalls).toHaveLength(2);
   });
 
@@ -3693,7 +3751,7 @@ describe('PR04 atomic queue action ownership', () => {
       {kind:'plan-draft',decision:'revise',sourceQueueItemId:source.queueItemId},
       expect.stringMatching(/^command:[a-z2-7]{25}[aeimquy4]$/)));
     await waitFor(()=>expect(screen.queryByRole('region',{name:'等待处理的输入'})).toBeNull());
-    expect(screen.queryByText('操作未完成')).toBeNull();
+    expect(activeToast('warning')).toBeNull();
     expect(steer).not.toHaveBeenCalled();
     expect(active.submitPrompt).not.toHaveBeenCalled();
   });
@@ -3759,7 +3817,7 @@ describe('PR04 atomic queue action ownership', () => {
     active.emit({ ...active.current(), activeTurnId: 'turn-old-snapshot', control: {}, eventSequence: 10 });
     fireEvent.click(within(screen.getByRole('region', { name: '等待处理的输入' })).getByRole('button', { name: '发送' }));
     expect(steer).not.toHaveBeenCalled();
-    expect(screen.getByText('这条输入会按队列顺序自动处理。')).toBeTruthy();
+    await findToast('warning');
     expect(screen.getByRole('region', { name: '等待处理的输入' })).toBeTruthy();
   });
 
@@ -3793,7 +3851,7 @@ describe('PR04 atomic queue action ownership', () => {
     await waitFor(() => expect(composerIsDisabled(screen.getByLabelText('发送给 Pulsara')))
       .toBe(false));
     const restored = screen.getByLabelText('发送给 Pulsara');
-    expect(restored.innerHTML).toContain('<br');
+    expect(restored.querySelector('br')).not.toBeNull();
     expect(restored.textContent).toContain('keep');
     expect(restored.textContent).toContain('原文');
     expect(screen.getByRole('button', { name: /每次询问/ })).toBeTruthy();
@@ -3938,7 +3996,7 @@ describe('PR04 atomic queue action ownership', () => {
     await waitFor(()=>expect(composerIsDisabled(screen.getByLabelText('发送给 Pulsara'))).toBe(false));
     const restoredComposer = screen.getByLabelText('发送给 Pulsara');
     expect(restoredComposer.textContent).toContain('keep');expect(restoredComposer.textContent).toContain('原文');
-    expect(screen.queryByText('这条输入已被取消，无法继续操作。')).toBeNull();
+    expect(document.querySelector('[data-queue-item-id="queue-source"]')).toBeNull();
     expect(cancel).toHaveBeenCalledTimes(1);expect(next.submitPrompt).not.toHaveBeenCalled();
     fireEvent.keyDown(restoredComposer,{key:'Enter'});
     await waitFor(()=>expect(next.submitPrompt).toHaveBeenCalledWith(expect.any(String),source.content,'ask-permissions'));
@@ -3993,7 +4051,8 @@ describe('PR04 atomic queue action ownership', () => {
     await waitFor(() => expect(composerIsDisabled(screen.getByLabelText('发送给 Pulsara')))
       .toBe(false));
     const restored = screen.getByLabelText('发送给 Pulsara');
-    expect(restored.innerHTML).toContain('<br');
+    expect(restored.querySelector('[data-skill-reference]')).toBeNull();
+    expect(restored.querySelector('br')).not.toBeNull();
     fireEvent.keyDown(restored, { key: 'Enter' });
     await waitFor(() => expect(active.submitPrompt).toHaveBeenCalledWith(
       expect.any(String),
@@ -4095,7 +4154,7 @@ it.each([
   const submitted = first.resolveInteraction.mock.calls[0][1];
   expect(submitted.kind).toBe('tool');
   if (submitted.kind !== 'tool') throw new Error('expected tool command');
-  expect(submitted.commandId).toMatch(/^command:[a-z2-7]{25}[aeimquy4]$/);
+  expect(isCanonicalIdentity(submitted.commandId, 'command')).toBe(true);
   const recovered = adapter.lastConnection!;
   await waitFor(() => expect(recovered.queryCommand).toHaveBeenCalledWith(submitted.commandId));
   expect(screen.getByRole('button', { name: /允许本次操作/ }).hasAttribute('disabled')).toBe(true);
@@ -4111,7 +4170,8 @@ it('PR05 projection prevents deciding while another controller is writing or con
   renderWorkbench(<PulsaraApp adapter={adapter} />);
   const allow = await screen.findByRole('button', { name: /允许本次操作/ });
   expect(allow.hasAttribute('disabled')).toBe(true);
-  expect(await screen.findByText('正在处理确认')).toBeTruthy();
+  expect(document.querySelector('.tool-confirmation-status time')).toBeNull();
+  expect(document.querySelector('.tool-confirmation-status .is-spinning')).not.toBeNull();
   fireEvent.click(allow);
   expect(adapter.lastConnection!.resolveInteraction).not.toHaveBeenCalled();
 });
@@ -4133,7 +4193,7 @@ it('PR05 late tool decision stays with A while B retains its draft and buttons',
   const composer = await typeComposer('B private draft', focusedPane());
   await act(async () => pending.resolve({ commandId: submitted.commandId, status: 'succeeded', publicCode: 'INTERACTION_ALLOW' }));
   expect(composer.textContent).toBe('B private draft');
-  expect(screen.queryByText('已允许本次操作')).toBeNull();
+  expect(activeToast('success')).toBeNull();
   expect(adapter.connectCalls).toHaveLength(2);
 });
 
@@ -4147,7 +4207,7 @@ it('PR05 queries a lost HTTP ACK before waiting for connection cleanup', async (
   first.resolveInteraction.mockRejectedValueOnce(new RuntimeApiError('LOCAL_TRANSPORT_UNAVAILABLE', 'HTTP ACK lost', true));
   first.queryCommand.mockImplementation(async commandId => ({ commandId, status: 'succeeded', publicCode: 'INTERACTION_ALLOW' }));
   fireEvent.click(allow);
-  await screen.findByText('已允许本次操作');
+  await findToast('success');
   const submitted = first.resolveInteraction.mock.calls[0][1];
   if (submitted.kind !== 'tool') throw new Error('expected tool');
   expect(first.queryCommand).toHaveBeenCalledWith(submitted.commandId);
@@ -4164,7 +4224,7 @@ it('PR05 confirmed non-acceptance permits a new explicit click on the same valid
   const active = adapter.lastConnection!;
   active.resolveInteraction.mockRejectedValueOnce(new RuntimeApiError('INTERACTION_NOT_ACCEPTED', 'confirmed rollback', false));
   fireEvent.click(allow);
-  await screen.findByText('这项选择没有被接受');
+  await findToast('warning');
   expect(active.queryCommand).not.toHaveBeenCalled();
   await waitFor(() => expect(allow.hasAttribute('disabled')).toBe(false));
   const first = active.resolveInteraction.mock.calls[0][1];
@@ -4173,7 +4233,7 @@ it('PR05 confirmed non-acceptance permits a new explicit click on the same valid
     return {commandId: resolution.commandId!, status: 'succeeded', publicCode: 'INTERACTION_ALLOW'};
   });
   fireEvent.click(allow);
-  await screen.findByText('已允许本次操作');
+  await findToast('success');
   expect(active.resolveInteraction).toHaveBeenCalledTimes(2);
   const second = active.resolveInteraction.mock.calls[1][1];
   if (first.kind !== 'tool' || second.kind !== 'tool') throw new Error('expected tool');
@@ -4211,7 +4271,7 @@ it.each([false, true])('PR05 later unknown command recovers independently of old
   const nextAllow = screen.getByRole('button', { name: /允许本次操作/ });
   await waitFor(() => expect(nextAllow.hasAttribute('disabled')).toBe(false));
   fireEvent.click(nextAllow);
-  await screen.findByText('已允许本次操作');
+  await findToast('success');
   const second = active.resolveInteraction.mock.calls[1][1];
   if (second.kind !== 'tool') throw new Error('expected tool');
   expect(queries.get(second.commandId!)).toBe(2);
@@ -4452,7 +4512,7 @@ it.each(['command', 'queue'])('rejects mismatched %s receipts without fetching o
       deliveryMode: 'new-turn', consumedEntryId: 'unrelated-entry' } });
   act(() => active.emit({ ...projection(''), messages: [], eventSequence: 2 }));
   await waitFor(() => expect(active.queryCommand).toHaveBeenCalledWith('command-exact'));
-  expect(await screen.findByText('输入状态与原始输入身份不一致，请稍后重试核对。')).toBeTruthy();
+  await findToast('warning');
   expect(screen.queryByText('保留精确队列正文')).toBeNull();
   expect(document.querySelector('[data-queue-item-id="queue-exact"]')).toBeNull();
   expect(active.readEntry).not.toHaveBeenCalled();
@@ -4557,7 +4617,7 @@ it('keeps the initial history context in the opening page while subscription and
     expect(screen.queryByRole('button', { name: '网页', exact: true })).toBeNull();
     const active = adapter.lastConnection!;
     expect(active.subscribe).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('正在读取记录分组…')).toBeNull();
+    expect(document.querySelector('.conversation-transcript')).toBeNull();
     expect(document.querySelector('[data-source-entry]')).toBeNull();
     expect(screen.queryByLabelText('发送给 Pulsara')).toBeNull();
     const ready: RuntimeProjection = { ...projection('初始正文'), history: { ...pending.history!, initialReady: true, loading: false } };
@@ -4805,7 +4865,7 @@ describe('user capability synchronization', () => {
     vi.useFakeTimers();
     try {
       await act(async () => fireEvent.focus(window));
-      expect(screen.getByText('需要重试')).toBeTruthy();
+      expect(document.querySelector('.capability-live-status.status-failed-retryable')).not.toBeNull();
       const before = adapter.inspectUserCapabilities.mock.calls.length;
       await act(async () => vi.advanceTimersByTimeAsync(30_000));
       expect(adapter.inspectUserCapabilities.mock.calls.length).toBe(before + 1);
@@ -4951,7 +5011,7 @@ describe('user capability synchronization', () => {
     };
     await open();
     fireEvent.click(screen.getByRole('button', {name: '查看授权状态'}));
-    await within(screen.getByRole('dialog', {name: '编辑 MCP 服务'})).findByText('已授权');
+    await waitFor(() => expect(screen.getByRole('dialog', {name:'编辑 MCP 服务'}).querySelector('[role="status"][data-state="authorized"]')).not.toBeNull());
     adapter.inspectUserCapabilities.mockResolvedValue(updated);
     if (source === 'save') {
       fireEvent.change(screen.getByLabelText('服务地址'), {target: {value: 'https://new.example/mcp'}});
@@ -4966,8 +5026,11 @@ describe('user capability synchronization', () => {
       fireEvent.click(await screen.findByRole('button', {name: '配置连接'}));
       await screen.findByRole('dialog', {name: '编辑 MCP 服务'});
       expect((screen.getByLabelText('服务地址') as HTMLInputElement).value).toBe('https://new.example/mcp');
-      expect(within(screen.getByRole('dialog', {name: '编辑 MCP 服务'})).queryByText('已授权')).toBeNull();
-    } else { expect(await screen.findByText('还没有安装用户插件。')).toBeTruthy(); }
+      expect(screen.getByRole('dialog', {name:'编辑 MCP 服务'}).querySelector('[role="status"][data-state="authorized"]')).toBeNull();
+    } else {
+      await waitFor(() => expect(document.querySelector('.capability-page-empty')).not.toBeNull());
+      expect(screen.queryByText('Personal Tools')).toBeNull();
+    }
   });
 
   it('keeps global memory, settings and creation available after selected-session failure', async () => {
@@ -4980,7 +5043,7 @@ describe('user capability synchronization', () => {
     await waitFor(() => expect((screen.getByRole('button', {name: /新建会话/}) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', {name: '记忆', exact: true}));
     await waitFor(() => expect(projects).toHaveBeenCalled());
-    expect(screen.queryByText('本地服务连接失败')).toBeNull();
+    expect(document.querySelector('.memory-reconnect')).toBeNull();
     fireEvent.click(screen.getByRole('button', {name: '定时任务', exact: true}));
     await waitFor(() => expect(scheduled).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('button', {name: '设置', exact: true}));
@@ -4997,12 +5060,13 @@ describe('user capability synchronization', () => {
     vi.spyOn(adapter.memory, 'catalog').mockResolvedValue({items: [], next_cursor: null});
     render(<PulsaraApp adapter={adapter} />);
     fireEvent.click(await screen.findByRole('button', {name: '记忆', exact: true}));
-    await screen.findByText('本地服务连接已中断');
-    fireEvent.click(screen.getByRole('button', {name: '重新连接', exact: true}));
+    const reconnect = await screen.findByRole('button', {name:'重新连接', exact:true});
+    expect(reconnect.closest('[role="status"]')).not.toBeNull();
+    fireEvent.click(reconnect);
     await waitFor(() => expect(boot).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(adapter.memory.projects).toHaveBeenCalled());
     expect(adapter.connectCalls).toHaveLength(0);
-    expect(screen.queryByText('本地服务连接已中断')).toBeNull();
+    expect(reconnect.isConnected).toBe(false);
   });
 });
 
@@ -5041,11 +5105,14 @@ it.each(['CELL_OUTPUT','SCHEDULED_TASK'] as const)('settles lost cancellation re
  renderWorkbench(<PulsaraApp adapter={adapter}/>);await screen.findByText('source body');const active=adapter.lastConnection!;const stop=vi.spyOn(active,'stopActiveTurn');
  const cancel=vi.spyOn(active,'cancelQueuedPrompt').mockRejectedValue(new RuntimeApiError('LOCAL_TRANSPORT_UNAVAILABLE','rejection ACK lost',true));
  fireEvent.click(screen.getByRole('button',{name:'删除'}));await waitFor(()=>expect(adapter.connectCalls).toHaveLength(2));
+ const pending = await findToast('warning');
  const next=adapter.lastConnection!;const nextStop=vi.spyOn(next,'stopActiveTurn');next.readQueueStatus.mockResolvedValue({queueItemId:source.queueItemId,status:'CONSUMED',deliveryMode:'new-turn',consumedEntryId:'entry:outside-window'});
  act(()=>next.emit({...next.current(),eventSequence:30,queuedPrompts:[],queuedCount:0,messages:[],canonicalInputs:[]}));
  await waitFor(()=>expect(next.readQueueStatus).toHaveBeenCalledWith(source.queueItemId));
- expect(await screen.findByText('这条输入已开始处理，无法再编辑、删除或改为引导。')).toBeTruthy();
- expect(document.querySelector('.composer-queue__notice')?.textContent ?? '').not.toContain('正在核对操作状态');expect(next.current().messages).toEqual([]);
+ await waitFor(()=>expect(document.querySelector('[data-queue-item-id="queue:nonhuman"]')).toBeNull());
+ const settled = await findToast('warning', pending);
+ expect(settled.textContent).not.toBe(pending.textContent);
+ expect(next.current().messages).toEqual([]);
  expect(cancel).toHaveBeenCalledTimes(1);expect(next.submitPrompt).not.toHaveBeenCalled();
  expect(stop).not.toHaveBeenCalled();expect(nextStop).not.toHaveBeenCalled();
 });

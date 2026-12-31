@@ -30,6 +30,7 @@ from pulsara_agent.hooks.contracts import (
 from pulsara_agent.hooks.matcher import event_matcher_subject
 from pulsara_agent.llm.model_target import FrozenModelResolutionSnapshot
 from pulsara_agent.model_input.contracts import (
+    CanonicalInputOriginKind,
     ModelInputCompileFailureKind,
     StructuredModelInputCompileError,
 )
@@ -329,6 +330,19 @@ class _HostSessionLifecycleOperations:
 
         if self.root_session_id is None:
             self._ephemeral.admitted(accepted.turn_id)
+            # Direct admission always writes HUMAN_MESSAGE. The queue also
+            # starts turns for scheduled tasks and background Cell output.
+            if (
+                self._active_turn_id == accepted.turn_id
+                and not self._closing
+                and self._active_cancellation_intent.cause is None
+                and (
+                    prepared.admission_kind == "DIRECT"
+                    or accepted.started_input_group.ordered_items[0].input_origin
+                    is CanonicalInputOriginKind.HUMAN_MESSAGE
+                )
+            ):
+                self._computer.human_turn_started()
 
     def _finalize_root_work_activation_locked(
         self,

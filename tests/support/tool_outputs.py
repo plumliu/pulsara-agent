@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import json
 from time import monotonic
 from pulsara_agent.identity import random_id
 from pulsara_agent.llm.input import FrozenPromptContent
@@ -17,6 +18,19 @@ from tests.support.model_config import acquire_bound_test_writer, start_test_roo
 
 def _name(kind):
     return random_id(kind)
+
+
+def reassemble_split_object(pages):
+    """Rebuild one large JSON object from pages with a short fields block.
+
+    The first page carries the fields. Each partial object has a label line.
+    Read at page boundaries so the same words in a value survive untouched.
+    """
+    first = pages[0].body
+    _, fields_end = json.JSONDecoder().raw_decode(first)
+    header = first[:fields_end + 1]
+    fragments = [first[len(header):], *(page.body for page in pages[1:])]
+    return header + "".join(fragment.split("\n", 1)[1] for fragment in fragments)
 
 
 @dataclass

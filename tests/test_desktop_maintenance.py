@@ -101,7 +101,7 @@ def test_postgres_fast_then_immediate_and_stopped_verification(
 
     monkeypatch.setattr(subprocess, "run", run)
     if stops == (1, 1):
-        with pytest.raises(RuntimeError, match="尚未确认停止"):
+        with pytest.raises(RuntimeError):
             with module.Maintenance(home, resources, resources):
                 pytest.fail("live database admitted")
         assert data.exists()
@@ -112,6 +112,8 @@ def test_postgres_fast_then_immediate_and_stopped_verification(
     assert [args[-1] for args in calls if args[1] == "stop"] == (
         ["fast"] if stops == (0,) else ["fast", "immediate"]
     )
+    assert [args[1] for args in calls] == ["status"] + ["stop", "status"] * len(stops)
+    assert stopped == (stops[-1] == 0)
 
 
 def test_uninstall_only_terminates_verified_kernel_and_escalates(layout, monkeypatch):

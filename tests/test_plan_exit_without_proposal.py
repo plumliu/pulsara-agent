@@ -220,7 +220,9 @@ def test_no_proposal_exit_restores_saved_permission_and_automatically_runs_tools
                 assert exit_result["turn_id"] != successor["turn_id"]
                 from pulsara_agent.conversation_kernel.tool_outputs import read_accepted_tool_business_value
                 payload = read_accepted_tool_business_value(conn, exit_result)
-                assert payload == {"meta":{"status":"SUCCESS"}, "content":[{"type":"text","value":f"已退出计划模式，恢复 {mode.value} 权限并继续。"}]}
+                assert set(payload) == {"meta", "content"} and payload["meta"] == {"status": "SUCCESS"}
+                notice, = payload["content"]
+                assert notice["type"] == "text" and mode.value in notice["value"]
                 origin = next(
                     e for e in entries if e["id"] == exit_result["result_entry_id"]
                 )
@@ -243,13 +245,8 @@ def test_no_proposal_exit_restores_saved_permission_and_automatically_runs_tools
                 )
                 assert queue_entry["source_plan_workflow_id"] is None
             resumed = model.requests[1 + int(model.agent_enter)].compiled_input
-            rendered = "\n".join(
-                part
-                for message in resumed.messages
-                for part in text_part_values(message.content)
-            )
-            assert f"已退出计划模式，恢复 {mode.value} 权限并继续。" in rendered
-            assert mode.value in rendered
+            exit_message, = (message for message in resumed.messages if message.tool_call_id == "call:exit")
+            assert notice["value"] in "\n".join(text_part_values(exit_message.content))
             for before, after in zip(model.requests, model.requests[1:]):
                 assert (
                     before.compiled_input.system_prompt
@@ -309,10 +306,11 @@ def test_exit_final_event_failure_rolls_back_all_exit_changes(
         )
 
         append_events = session.repository._append_events
+        failure = OSError("injected final event publication failure")
         def fail_after_writes(*args, **kwargs):
             accepted = append_events(*args, **kwargs)
             if any(draft.event_type.value == "PlanWorkflowExited" for draft in kwargs["drafts"]):
-                raise OSError("injected final event publication failure")
+                raise failure
             return accepted
         monkeypatch.setattr(session.repository, "_append_events", fail_after_writes)
         try:
@@ -321,10 +319,11 @@ def test_exit_final_event_failure_rolls_back_all_exit_changes(
 
                 resume_permission_mode=PermissionMode.ACCEPT_EDITS,
             )
-            with pytest.raises(OSError, match="injected final event"):
+            with pytest.raises(OSError) as raised:
                 await session.run_turn(
                     PromptContent.text("exit"), command_id=random_id("command")
                 )
+            assert raised.value is failure
             with session.repository.connection_provider.connection(
                 lane=PostgresConnectionLane.INSPECTOR,
                 row_factory=dict_row,

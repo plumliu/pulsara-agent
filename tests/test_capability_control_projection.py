@@ -155,10 +155,12 @@ def test_transport_switch_requires_new_branch_fields_and_does_not_keep_process_s
             "target": mcp_target(service, "docs"),
             "action": "UPDATE_MCP_CONNECTION",
         }
-        with pytest.raises(ValueError, match="endpoint"):
+        before = service.mcp.inspect(target)
+        with pytest.raises(ValueError):
             await service.prepare(
                 {**arguments, "config": {"transport": {"type": "streamable_http"}}}
             )
+        assert service.mcp.inspect(target) == before
         result = await execute(
             service,
             {
@@ -240,10 +242,7 @@ def test_plugin_patch_and_restore_use_the_same_native_overlay_owner(tmp_path):
             service,
             {"target": target, "action": "UPDATE_MCP_CONNECTION", "config": None},
         )
-        assert (
-            result.state == "SUCCESS"
-            and "默认配置" in result.business_value.content[0].value
-        )
+        assert result.state == "SUCCESS" and result.changed
         plugin = await service._plugin(None, "example")
         assert plugin.mcp_connection_overlays == ()
         assert (
@@ -365,9 +364,8 @@ def test_cleanup_failure_keeps_the_actual_change_and_still_adopts_the_runtime(
         assert service.mcp.inspect(target).auth.kind == "none"
         adoption.assert_awaited_once_with(workspace_root=None)
         text = "\n".join(part.value for part in result.content.content)
-        assert "已更新" in text and "cleanup failed" in text and secret not in text
-        if adoption_failed:
-            assert "actual adoption error" in text and "后续能力刷新未完成" in text
+        assert "cleanup failed" in text and secret not in text
+        assert ("actual adoption error" in text) == adoption_failed
         await service.mcp.aclose()
 
     asyncio.run(run())

@@ -4,9 +4,13 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from pulsara_agent.identity import derive_id, require_id
 from pulsara_agent.primitives.context import FrozenJsonObjectFact
+
+if TYPE_CHECKING:
+    from pulsara_agent.code_mode.contracts import CodeModeInvocation
 
 
 class ToolInvocationSourceKind(StrEnum):
@@ -59,4 +63,7 @@ class ToolInvocationSource:
 # copies this context into canonical IO, so concurrent calls cannot share it.
 current_tool_invocation: ContextVar[ToolInvocationSource | None] = ContextVar(
     "current_tool_invocation", default=None
+)
+current_code_invocation: ContextVar[CodeModeInvocation | None] = ContextVar(
+    "code_mode_current_invocation", default=None
 )

@@ -155,7 +155,9 @@ async def test_sdk_custom_client_body_limit():
     async with httpx2.AsyncClient(transport=policy, trust_env=False) as client:
         reply = await exchange(client)
         assert isinstance(reply.message, types.JSONRPCError)
-        assert "probe response byte limit" in reply.message.error.message
+        assert reply.message.id == call().message.id
+        assert reply.message.error.code == types.PARSE_ERROR
+        assert stream.started.is_set()
         assert len(sent) == 1
         assert sent[0].url.host == "public.example"
         assert sent[0].headers["host"] == "public.example"
@@ -236,12 +238,18 @@ async def test_gap_byte_limit_alone_does_not_preserve_preparse_node_limit():
     ) as client:
         reply = await exchange(client)
         assert reply.message.result == document["result"]
-        with pytest.raises(McpWireBoundExceeded, match="node"):
+        with pytest.raises(McpWireBoundExceeded):
             validate_json_shape(
                 reply.message.result,
                 maximum_nodes=bounds.maximum_wire_json_nodes,
                 maximum_depth=bounds.maximum_wire_json_depth,
             )
+        count = validate_json_shape(
+            reply.message.result,
+            maximum_nodes=len(payload),
+            maximum_depth=bounds.maximum_wire_json_depth,
+        )
+        assert count > bounds.maximum_wire_json_nodes
 
 
 @pytest.mark.anyio
@@ -444,7 +452,8 @@ async def test_gap_post_sse_ignores_custom_client_sse_limit():
             assert len([event async for event in events]) == 1
         reply = await exchange(client)
         assert isinstance(reply.message, types.JSONRPCError)
-        assert reply.message.error.message == "SSE stream ended without a response"
+        assert reply.message.id == call().message.id
+        assert reply.message.error.code == types.CONNECTION_CLOSED
 
 
 @pytest.mark.anyio
@@ -507,7 +516,8 @@ async def test_production_client_bounds_decoded_body_before_sdk():
         credential_boundary=ProcessCredentialBoundary(),
         transport=httpx2.MockTransport(respond),
     ) as client:
-        with pytest.raises(McpWireBoundExceeded, match="body"):
+        assert len(payload) < 256 < len(gzip.decompress(payload))
+        with pytest.raises(McpWireBoundExceeded):
             await client.get("https://public.example/mcp")
     assert stream.closed
 
@@ -527,13 +537,16 @@ async def test_production_client_every_request_crosses_credential_gate(method):
         credential_boundary=ProcessCredentialBoundary("protected-fixture-key"),
         transport=httpx2.MockTransport(respond),
     ) as client:
-        with pytest.raises(ValueError, match="protected credential"):
+        with pytest.raises(ValueError) as rejected:
             await client.request(
                 method,
                 "https://public.example/mcp",
                 headers={"x-test": "protected-fixture-key"},
             )
-    assert sent == []
+        assert "protected-fixture-key" not in str(rejected.value)
+        assert sent == []
+        await client.request(method, "https://public.example/mcp", headers={"x-test": "ordinary"})
+    assert [(request.method, request.headers["x-test"]) for request in sent] == [(method, "ordinary")]
 
 
 @pytest.mark.anyio

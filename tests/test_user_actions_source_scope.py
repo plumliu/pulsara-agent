@@ -35,7 +35,7 @@ def test_preparation_scope_controls_user_action_take(
 
 def test_reduced_wire_candidate_preserves_installed_actions_prefix():
     from dataclasses import dataclass, replace
-    from pulsara_agent.llm.input import LLMTextPart, join_text_content
+    from pulsara_agent.llm.input import LLMMessage, LLMTextPart
     from pulsara_agent.model_input.compiler import StructuredModelInputCompiler
     from pulsara_agent.model_input.contracts import (
         ContextSourceKind, FrozenProviderInputItem, FrozenProviderInputItemKind,
@@ -49,11 +49,11 @@ def test_reduced_wire_candidate_preserves_installed_actions_prefix():
     compiler = StructuredModelInputCompiler()
     owner = new_test_provider_input_continuity_owner()
     first = _user("first", sequence=1)
-    old_body = '{"actions":[{"kind":"old"}]}'
+    old_notice = _candidate(ContextSourceKind.USER_ACTIONS, '{"actions":[{"kind":"old"}]}')
     _, view = _compile_and_install_append(
         compiler=compiler, owner=owner,
         request=_prepared_request(
-            _snapshot(first), _sources(_candidate(ContextSourceKind.USER_ACTIONS, old_body))
+            _snapshot(first), _sources(old_notice)
         ),
     )
     assistant = FrozenProviderInputItem(
@@ -62,11 +62,11 @@ def test_reduced_wire_candidate_preserves_installed_actions_prefix():
         "turn:klmmazz67vfgsfsvg6ceqgdsfu", (LLMTextPart("done"),),
     )
     second = _user("next", sequence=3)
-    new_body = '{"actions":[{"kind":"new"}]}'
+    new_notice = _candidate(ContextSourceKind.USER_ACTIONS, '{"actions":[{"kind":"new"}]}')
     request = replace(
         _prepared_request(
             _snapshot(first, assistant, second),
-            _sources(_candidate(ContextSourceKind.USER_ACTIONS, new_body)),
+            _sources(new_notice),
         ),
         context_id="context:6igz6lmmsfk2xstdjjz6lfuzfy", model_call_index=2,
     )
@@ -100,6 +100,8 @@ def test_reduced_wire_candidate_preserves_installed_actions_prefix():
         coordinator, object(), deadline=10**12,
     ))
     assert reduced.semantic_input.messages[:len(view.messages)] == view.messages
-    text = " ".join(join_text_content(message.content) for message in reduced.semantic_input.messages)
-    assert 'old' in text
-    assert 'new' not in text
+    assert LLMMessage.user(old_notice.text) in view.messages
+    notice = LLMMessage.user(new_notice.text)
+    original = candidate.semantic_input.messages
+    assert original.count(notice) == 1
+    assert reduced.semantic_input.messages == tuple(item for item in original if item != notice)

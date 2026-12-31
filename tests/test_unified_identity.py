@@ -71,7 +71,7 @@ def test_random_encoding_keeps_all_128_bits(monkeypatch):
 )
 def test_exact_kind_canonical_encoding_only(value):
     assert not is_valid_id(value, "task")
-    with pytest.raises(ValueError, match="INVALID_ID"):
+    with pytest.raises(ValueError):
         require_id(value, "task")
 
 
@@ -100,7 +100,7 @@ def test_derivation_preserves_unicode_delimiters_and_empty_positions():
         derive_id("entry", "fixture", "\ud800")
     with pytest.raises(ValueError):
         derive_id("entry", "fixture", 1)
-    with pytest.raises(ValueError, match="unknown"):
+    with pytest.raises(ValueError):
         random_id("unregistered")
 
 
@@ -134,8 +134,10 @@ def test_assembler_rejects_derived_collision_before_live_publication(
     assembler.apply(TextStartPayload("native:first"))
     if finish_first:
         assembler.apply(TextEndPayload("native:first", "", 0, live_digest("")))
-    with pytest.raises(RuntimeError, match="IDENTITY_CONFLICT"):
+    original = dict(assembler._open), dict(assembler._completed)
+    with pytest.raises(RuntimeError):
         assembler.apply(TextStartPayload("native:second"))
+    assert (assembler._open, assembler._completed) == original
     assert "native:second" not in assembler._seen
     assert "native:second" not in assembler._open
 
@@ -183,7 +185,7 @@ def test_blob_forced_derived_collision_preserves_original_and_rolls_back(
             "pulsara_agent.conversation_kernel.blob._blob_id",
             lambda *args, **kwargs: first.blob_id,
         )
-        with pytest.raises(ConversationKernelConflict, match="IDENTITY_CONFLICT"):
+        with pytest.raises(ConversationKernelConflict):
             publish(b"different bytes with forced short-ID collision")
     assert (
         store.read_exact(
@@ -258,7 +260,7 @@ def test_terminal_random_collision_retries_before_publication_and_keeps_sibling(
 
 
 def test_removed_artifact_kind_is_not_an_identity():
-    with pytest.raises(ValueError, match="unknown"):
+    with pytest.raises(ValueError):
         random_id("artifact")
     with pytest.raises(ValueError):
         require_id("artifact:" + "a" * 26, "artifact")

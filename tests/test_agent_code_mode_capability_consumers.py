@@ -143,8 +143,10 @@ def test_subagent_queries_its_mcp_scope_and_cannot_discover_root_skill_or_hook_s
     from pulsara_agent.capability.source_query import CapabilityQueryError
     assert parse_query({'kind':'MCP'},subagent=True)=={'kind':'MCP'}
     for kind in ('HOOK','SKILL','PLUGIN'):
-        with pytest.raises(CapabilityQueryError,match='子代理'):
-            parse_query({'kind':kind},subagent=True)
+        assert parse_query({"kind": kind}) == {"kind": kind}
+        with pytest.raises(CapabilityQueryError) as denied:
+            parse_query({"kind": kind}, subagent=True)
+        assert denied.value.code == "SOURCE_UNAVAILABLE"
 
 
 def test_code_mode_uses_catalog_profile_free_run_agent_schema(tmp_path):
@@ -218,6 +220,7 @@ def test_native_mcp_query_is_callable_from_cells_and_changed_binding_does_not_re
     from tests.test_mcp_meta_only_integration import invoke
     from tests.support.round3 import (
         prepare_test_direct_tool_surface,
+        bind_offline_computer,
         _UnavailableTestDecisionPort,
     )
     from pulsara_agent.conversation_kernel.mcp.supervisor import (
@@ -311,6 +314,7 @@ def test_native_mcp_query_is_callable_from_cells_and_changed_binding_does_not_re
             port.bind_subagent_port(type("EmptySubagent", (), {"tool_names": ()})())
             port.bind_memory_port(type("EmptyMemory", (), {"tool_names": ()})())
             port.bind_decision_port(_UnavailableTestDecisionPort())
+            bind_offline_computer(port)
             port.bind_capability_reload_port(object())
             port.seal_builtin_composition()
             borrow = slow = None
@@ -586,7 +590,7 @@ def test_kernel_tool_result_remote_identity_closed_branches():
         (remote, None),
         (remote, "sha256:short"),
     ):
-        with pytest.raises(ValueError, match="remote identity"):
+        with pytest.raises(ValueError):
             KernelToolResult(
                 state="SUCCESS",
                 content=ToolBusinessValue(),

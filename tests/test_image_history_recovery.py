@@ -40,7 +40,7 @@ def test_complete_image_history_search_and_cross_session_never_read_image_payloa
     from pulsara_agent.conversation_kernel.blob import PostgresCanonicalBlobStore
     original_read=PostgresCanonicalBlobStore.read_exact_in_connection
     def metadata_only(connection,**kwargs):
-        assert not kwargs.get("expected_media_type","").startswith("image/")
+        assert kwargs["blob_id"] != image.image_ref
         return original_read(connection,**kwargs)
     monkeypatch.setattr(PostgresCanonicalBlobStore,"read_exact_in_connection",metadata_only)
     expected=f"needle-left\n{HISTORICAL_IMAGE_MARKER}\n右侧\n{HISTORICAL_IMAGE_MARKER}"
@@ -48,8 +48,9 @@ def test_complete_image_history_search_and_cross_session_never_read_image_payloa
     assert len(result)==1 and result[0]["text"]==expected
     assert records(invoke("read_session_content",{"target":{"kind":"SESSION_ENTRY","entry_id":entries[1]},"limit":1}))[0]["text"] == f"{HISTORICAL_IMAGE_MARKER}\n{HISTORICAL_IMAGE_MARKER}"
     assert records(invoke("read_session_content",{"target":{"kind":"SESSION","session_id":session["id"]},"limit":-1},SessionContentRange(0)))==[]
-    with pytest.raises(SessionQueryError,match="not readable"):
+    with pytest.raises(SessionQueryError) as failure:
         invoke("read_session_content",{"target":{"kind":"SESSION_ENTRY","entry_id":entries[0]},"limit":1},SessionContentRange(0))
+    assert failure.value.code == "ENTRY_NOT_READABLE"
     with repo.connection_provider.connection(lane=PostgresConnectionLane.MEMORY_QUERY,row_factory=dict_row,deadline_monotonic=monotonic()+30) as connection:
         row=connection.execute("SELECT * FROM pulsara_v3.transcript_entries WHERE id=%s",(entries[0],)).fetchone()
         projected=canonical_history_message(connection,row)
@@ -60,9 +61,9 @@ def test_complete_image_history_search_and_cross_session_never_read_image_payloa
     maintain_history(repo)
     target={"kind":"SESSION","session_id":session["id"]}
     hits=records(invoke("search_session_content",{"target":target,"query":"needle-left"}))
-    assert hits and HISTORICAL_IMAGE_MARKER in str(hits)
+    assert any(HISTORICAL_IMAGE_MARKER in hit["text"] for hit in hits)
     assert image.content_digest not in str(hits)
-    for term in (image.content_digest,"历史图片"):
+    for term in (image.content_digest,HISTORICAL_IMAGE_MARKER):
         assert records(invoke("search_session_content",{"target":target,"query":term}))==[]
     other,_,_=_bound_session(repo)
     cross=SessionContentQuery(repo,session_id=other.guard.session_id,memory_domain_id=session["memory_domain_id"])
@@ -91,7 +92,8 @@ def test_annotation_near_body_quota_remains_searchable_with_image(stage2_migrate
 
 
 def test_excerpt_image_markers_are_whole_and_bounded():
-    chunk = HISTORICAL_IMAGE_MARKER + "\npayload "
+    marker = "🟦" * len(HISTORICAL_IMAGE_MARKER)
+    chunk = marker + "\npayload "
     text = "needle " + chunk * 100
     start = len("needle ")
     message = {
@@ -103,7 +105,7 @@ def test_excerpt_image_markers_are_whole_and_bounded():
         "body_ranges": [[0, start]]
         + [
             [
-                start + i * len(chunk) + len(HISTORICAL_IMAGE_MARKER) + 1,
+                start + i * len(chunk) + len(marker) + 1,
                 start + (i + 1) * len(chunk),
             ]
             for i in range(100)
@@ -111,7 +113,7 @@ def test_excerpt_image_markers_are_whole_and_bounded():
         "atomic_ranges": [
             [
                 start + i * len(chunk),
-                start + i * len(chunk) + len(HISTORICAL_IMAGE_MARKER),
+                start + i * len(chunk) + len(marker),
             ]
             for i in range(100)
         ],
@@ -125,4 +127,5 @@ def test_excerpt_image_markers_are_whole_and_bounded():
     assert result
     shown = result[0]["text"]
     assert len(shown) < len(text)
-    assert "历史图片" not in shown.replace(HISTORICAL_IMAGE_MARKER, "")
+    assert marker in shown
+    assert "🟦" not in shown.replace(marker, "")

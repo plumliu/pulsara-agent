@@ -2028,6 +2028,10 @@ def test_round9_2_post_adoption_status_revalidation_is_bounded_and_control_linea
 
     async def invoke(status_or_error):
         order = []
+
+        async def release_desktop_inputs():
+            order.append("release")
+
         coordinator = object.__new__(CompactionCoordinator)
         owner = _Owner()
         continuity = _Continuity()
@@ -2035,8 +2039,10 @@ def test_round9_2_post_adoption_status_revalidation_is_bounded_and_control_linea
         coordinator._continuity = continuity
         coordinator._safe_point = _SafePoint()
         coordinator._repository = SimpleNamespace(read_turn_status=object())
+        coordinator._presentation_notice_sink = None
         coordinator._tools = SimpleNamespace(
-            assert_no_tool_surface_borrows=lambda **_kwargs: None
+            assert_no_tool_surface_borrows=lambda **_kwargs: None,
+            computer_compacted=release_desktop_inputs,
         )
         coordinator._model = SimpleNamespace(
             model_runtime=SimpleNamespace(
@@ -2130,7 +2136,7 @@ def test_round9_2_post_adoption_status_revalidation_is_bounded_and_control_linea
 
     async def exercise() -> None:
         historical, order, dry, owner, continuity = await invoke(TurnStatus.COMPLETED)
-        assert order == ["adoption", "post", "status"]
+        assert order == ["adoption", "release", "post", "status"]
         assert historical.outcome.public_code == "HISTORICAL_COMPACTION_WINNER"
         assert historical.active_continuation_blocked_reason is None
         assert dry.closed and owner.reset and continuity.discarded

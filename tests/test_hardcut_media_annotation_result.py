@@ -106,8 +106,10 @@ def test_actual_annotation_producer_acceptance_and_frozen_file_readback(reposito
     if valid_range:
         assert result.state == "SUCCESS"
         assert stored["result_facts"] == {"canonical_path": str(path), "file_mtime_ns": original_mtime}
-        assert public == {"target": {"kind": "PATH", "path": "sound.wav"},
-            "meta": {"status": "SUCCESS"}, "content": ({"type": "text", "value": "已添加时间标注。"},)}
+        acknowledgement, = result.content.content
+        assert acknowledgement.type == "text" and acknowledgement.value.strip()
+        assert public == {"target": arguments["target"], "meta": {"status": "SUCCESS"},
+            "content": ({"type": "text", "value": acknowledgement.value},)}
         assert stored["public_fields"] == {"target": {"kind": "PATH", "path": "sound.wav"}}
         assert notes == {"items": [{"resultId": target.result_entry_id, "from": 0.01, "to": 0.05, "text": text}], "next": None}
     else:

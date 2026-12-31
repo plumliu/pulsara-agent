@@ -35,20 +35,24 @@ def test_cell_retiring_during_graph_read_closes_the_live_view():
         controller._sidebar_root = AsyncMock()
         controller._sidebar_root_host = AsyncMock(return_value=host)
         result = await controller.sidebar_cell_graph(random_id('session'), random_id('host'), random_id('cell'), {})
-        assert result == {'status': 'CLOSED', 'message': '实时工作流视图已关闭'}
+        assert result['status'] == 'CLOSED'
+        assert 'items' not in result and not tools.live
     asyncio.run(scenario())
 
 
 def test_cell_sidecar_failure_is_not_confused_with_retirement():
+    unavailable = CodeModeError('unavailable', 'sidecar is unavailable')
+
     class Tools:
         def capture_code_cell(self, _cell_id):
             raise CodeModeError('unavailable', 'sidecar is unavailable')
 
         def query_code_cells(self, **_kwargs):
-            raise CodeModeError('unavailable', 'sidecar is unavailable')
+            raise unavailable
 
-    with pytest.raises(CodeModeError, match='sidecar'):
+    with pytest.raises(CodeModeError) as caught:
         LocalSessionController._sidebar_cell_capture(SimpleNamespace(_tools=Tools()), random_id('cell'))
+    assert caught.value is unavailable
 
 
 def test_canonical_source_read_does_not_borrow_a_live_host_or_cell():
@@ -88,11 +92,13 @@ def test_missing_or_other_root_source_attempt_is_not_readable():
 def test_source_read_rechecks_root_access_before_returning_content():
     async def scenario():
         controller = object.__new__(LocalSessionController)
-        controller._sidebar_root = AsyncMock(side_effect=[None, KeyError('deleted ROOT')])
+        deleted = KeyError('deleted ROOT')
+        controller._sidebar_root = AsyncMock(side_effect=[None, deleted])
         controller.core = SimpleNamespace(_ensure_resources=AsyncMock(return_value=SimpleNamespace(read_code_mode_source=lambda **_: 'frozen')),
                                          _canonical_deadline=lambda: 100, _sessions={})
-        with pytest.raises(KeyError, match='deleted ROOT'):
+        with pytest.raises(KeyError) as caught:
             await controller.cell_source(random_id('session'), random_id('attempt'), {})
+        assert caught.value is deleted
     asyncio.run(scenario())
 
 
@@ -116,9 +122,11 @@ def test_graph_sidecar_failure_keeps_a_refresh_failure():
     async def scenario():
         controller = object.__new__(LocalSessionController)
         controller._sidebar_root = AsyncMock()
-        controller._sidebar_root_host = AsyncMock(side_effect=CodeModeError('unavailable', 'sidecar refresh failed'))
-        with pytest.raises(CodeModeError, match='refresh failed'):
+        failure = CodeModeError('unavailable', 'sidecar refresh failed')
+        controller._sidebar_root_host = AsyncMock(side_effect=failure)
+        with pytest.raises(CodeModeError) as caught:
             await controller.sidebar_cell_graph(random_id('session'), random_id('host'), random_id('cell'), {})
+        assert caught.value is failure
     asyncio.run(scenario())
 
 

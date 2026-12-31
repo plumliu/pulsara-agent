@@ -327,6 +327,7 @@ class _AgentWorkHookModel(CallbackScriptedKernelModel):
                     "call:round9-2-work",
                     {"instruction": "Exercise child Work lifecycle Hooks exactly once.", "work_title": "Exercise lifecycle Hooks"},
                 )
+                self.submitted_code = json.loads(items[-1].arguments_json)["code"]
             else:
                 items = _text_stream("ROOT_DELEGATION_COMPLETE", "text:root-final")
         else:
@@ -1358,12 +1359,7 @@ def test_round9_2_agent_work_prompt_and_stop_share_real_owner_and_one_shot_conti
                 attempt_id=invocation[0]["source_exec_attempt_id"],
                 deadline_monotonic=monotonic() + 5,
             )
-            assert frozen_source == (
-                'const r=await tools.run_agent('
-                '[{"instruction": "Exercise child Work lifecycle Hooks exactly once.", '
-                '"work_title": "Exercise lifecycle Hooks"}]); '
-                'console.log({delegation:"call:round9-2-work",admitted:r.content.map(p=>p.value)});'
-            )
+            assert frozen_source == model.submitted_code
             first_context = _hook_observations(child_requests[0])
             assert any(
                 "USER_PROMPT_CONTEXT:USER:Exercise child Work lifecycle Hooks exactly once." in _hook_text(item) for item in first_context
@@ -1748,8 +1744,10 @@ def test_joint_hook_review_full_production_host_includes_agent_owner(tmp_path, m
         try:
             prepared = await session._tools._capability_management.prepare({'action': 'TRUST_HOOK_SOURCE', 'target': {'kind': 'HOOK_SOURCE', 'config_path': str(workspace / '.pulsara/hooks.json')}})
             hook = thaw_json(prepared.public_prefill)['hook_source']
-            assert hook['definitions'][0]['matched_operations'] == ['派发工作']
-            assert hook['definitions'][0]['matching_aliases'] == [{'tool_name': 'run_agent', 'aliases': ['Agent']}]
+            definition, = hook['definitions']
+            assert definition['is_tool_event'] and not definition['matches_all']
+            assert len(definition['matched_operations']) == 1
+            assert definition['matching_aliases'] == [{'tool_name': 'run_agent', 'aliases': ['Agent']}]
             assert hook['workspace_path'] == str(workspace)
             assert hook['tool_inventory_complete'] is True
             assert hook['trust_disposition'] == 'UNTRUSTED'

@@ -1199,7 +1199,8 @@ async def _exercise_bare_loopback_origin(tmp_path: Path) -> None:
                 f"{server.origin}/", allow_redirects=False
             ) as response:
                 assert response.status == 200
-                assert "local workbench" in await response.text()
+                assert response.content_type == "text/html"
+                assert await response.read() == (tmp_path / "index.html").read_bytes()
                 assert response.headers.get("Location") is None
                 assert "Set-Cookie" not in response.headers
 
@@ -1902,7 +1903,10 @@ def test_memory_settings_http_errors_are_specific_and_confirmation_is_atomic(tmp
                     base + "/ranking-mode", json={"mode": "decision"}
                 ) as response:
                     assert response.status == 400
-                    assert "API key" in (await response.json())["error"]["message"]
+                    error = (await response.json())["error"]
+                    assert error["code"] == "INVALID_MEMORY_MODEL"
+                    assert error["retryable"] is False
+                assert store.read().memory_retrieval == before
                 payload = input_for("embedding", "fixture-secret")
                 payload["connection"]["endpoint"] = "https://provider.example"
                 async with client.post(
@@ -1910,8 +1914,10 @@ def test_memory_settings_http_errors_are_specific_and_confirmation_is_atomic(tmp
                 ) as response:
                     assert response.status == 400
                     error = (await response.json())["error"]
-                    assert "API 路径" in error["message"]
+                    assert error["code"] == "INVALID_MEMORY_MODEL"
+                    assert error["retryable"] is False
                     assert "fixture-secret" not in str(error)
+                assert store.read().memory_retrieval == before
                 payload = input_for("embedding", "fixture-secret", activate=True)
                 payload.pop("confirm_reembed")
                 async with client.put(base + "/embedding", json=payload) as response:
@@ -2005,7 +2011,7 @@ def test_scheduled_http_filters_active_session_and_returns_activation_conflicts(
                     assert response.status == 409
                     value = await response.json()
                     assert value["error"]["code"] == "ACTIVE_TASK_CONFLICT"
-                    assert "先暂停或取消" in value["error"]["message"]
+                    assert value["error"]["retryable"] is False
                 tasks.create.assert_awaited_once_with(session_id='session:qlp745d22i4ns5hrvdxtssrowu', values=values, status="ACTIVE")
                 tasks.create.side_effect = None
                 tasks.create.return_value = {"status": "PAUSED", "next_run_at": None}

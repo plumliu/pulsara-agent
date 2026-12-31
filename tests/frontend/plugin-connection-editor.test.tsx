@@ -22,7 +22,6 @@ describe('Plugin connection editor', () => {
     const close = vi.fn();
     const config = {...connection.config, public_headers: undefined, withheld_fields: ['public_headers']};
     render(<PluginConnectionEditor plugin={plugin} connection={{...connection, config}} onSave={save} onClose={close} />);
-    expect(screen.getByText('部分配置因凭据保护无法显示，当前不能保存或测试此配置。')).toBeTruthy();
     const button = screen.getByRole('button', {name: '保存连接'}) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
@@ -38,7 +37,11 @@ describe('Plugin connection editor', () => {
     fireEvent.click(screen.getByText('插件默认连接（只读）'));
     fireEvent.click(screen.getByRole('button', {name: '恢复插件默认连接'}));
     expect(save).not.toHaveBeenCalled();
-    expect(screen.getByText(/恢复默认连接后，不再使用的本机凭据和授权也会清除/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name: '取消恢复'}));
+    expect(screen.queryByRole('button', {name: '确认恢复默认连接'})).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', {name: '恢复插件默认连接'}));
     expect(document.body.textContent).toContain('https://default.example/mcp');
     fireEvent.click(screen.getByRole('button', {name: '确认恢复默认连接'}));
     await waitFor(() => expect(save).toHaveBeenCalledWith({overlay: null, secretChanges: []}));

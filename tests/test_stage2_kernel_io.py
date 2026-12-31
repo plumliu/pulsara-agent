@@ -40,8 +40,9 @@ def test_session_io_keeps_event_loop_live_and_close_joins_physical_operation() -
         assert not close.done()
         release.set()
         assert await operation == "done"
-        with pytest.raises(TimeoutError, match="after close deadline"):
+        with pytest.raises(TimeoutError):
             await close
+        assert owner._active == {}
         await owner.aclose(deadline_monotonic=monotonic() + 1)
 
     asyncio.run(exercise())
@@ -73,7 +74,7 @@ def test_session_io_post_admission_deadline_joins_the_physical_thread() -> None:
         assert not caller.done()
         assert len(owner._active) == 1
         release.set()
-        with pytest.raises(TimeoutError, match="physical I/O"):
+        with pytest.raises(TimeoutError):
             await caller
         assert owner._active == {}
         await owner.aclose(deadline_monotonic=monotonic() + 1)

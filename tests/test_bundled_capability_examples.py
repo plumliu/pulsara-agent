@@ -2,8 +2,8 @@
 
 import json
 from pathlib import Path
-import re
 
+from markdown_it import MarkdownIt
 import pytest
 
 from pulsara_agent.capability.management_intent import (
@@ -25,9 +25,10 @@ from pulsara_agent.hooks.config_parser import parse_hook_declarations
 )
 def test_bundled_capability_examples_use_the_actual_native_parsers(relative_path):
     root = Path(__file__).parents[1] / "src/pulsara_agent/bundled_skills"
-    blocks = re.findall(r"```json\n(.*?)\n```", (root / relative_path).read_text(), re.S)
-    assert blocks
-    for source in blocks:
+    for token in MarkdownIt().parse((root / relative_path).read_text(encoding="utf-8")):
+        if token.type != "fence" or token.info != "json":
+            continue
+        source = token.content
         value = json.loads(source)
         if "hooks" in value:
             declarations = parse_hook_declarations(source.encode())

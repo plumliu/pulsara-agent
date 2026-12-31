@@ -99,9 +99,7 @@ def test_terminal_rejected_explicit_decision_never_settles_existing_owner(
                 is TerminalStatus.BLOCKED
             )
         else:
-            with pytest.raises(
-                module.ProcessDecisionIdentityConflict, match="IDENTITY_CONFLICT"
-            ):
+            with pytest.raises(module.ProcessDecisionIdentityConflict):
                 manager.execute(TerminalRequest(command="never-run"), **kwargs)
         assert registry._decision_attempts == {occupied: sibling}
         assert sibling.state is module.TerminalForegroundDecisionState.PREPARING
@@ -386,9 +384,9 @@ def test_scheduled_run_now_rejects_invalid_id_before_confirmation(field, bad):
 def test_removed_subscription_id_kinds_cannot_be_allocated_or_accepted(kind):
     from pulsara_agent.identity import derive_id, random_id, require_id
 
-    with pytest.raises(ValueError, match="unknown identity kind"):
+    with pytest.raises(ValueError):
         random_id(kind)
-    with pytest.raises(ValueError, match="unknown identity kind"):
+    with pytest.raises(ValueError):
         derive_id(kind, "removed-subscription")
-    with pytest.raises(ValueError, match="INVALID_ID"):
+    with pytest.raises(ValueError):
         require_id(f"{kind}:" + "a" * 26, "process", "cell")

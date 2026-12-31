@@ -67,9 +67,9 @@ async def exercise(root: Path) -> None:
     async def never_called(_):
         raise AssertionError("Offline VM smoke must not dispatch tools")
     try:
-        cell_id = await code_mode.start(source="console.log('offline QuickJS');return 42;",
+        cell_id = (await code_mode.start(source="console.log('offline QuickJS');return 42;",
             source_exec_attempt_id="installed-smoke-attempt", turn_id="installed-smoke-turn",
-            snapshot=None, tool_catalog={"decide": {}}, invoke=never_called, decision_available=False)
+            snapshot=None, tool_catalog={"decide": {}}, invoke=never_called, decision_available=False)).cell_id
         owned = code_mode._cells[cell_id]
         records = []
         async with asyncio.timeout(10):

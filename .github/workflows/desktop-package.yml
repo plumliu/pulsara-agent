@@ -168,7 +168,7 @@ jobs:
         with:
           pattern: pulsara-desktop-*
           path: release-input
-      - name: Assemble and upload a prerelease draft
+      - name: Assemble and upload a release draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

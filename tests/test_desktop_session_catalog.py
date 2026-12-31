@@ -39,7 +39,11 @@ def watch_inspector(monkeypatch, repository, *, capture=lambda: True):
 
             def execute(statement, parameters=None, **options):
                 cursor = physical.execute(statement, parameters, **options)
-                statements.append((statement, parameters, cursor.rowcount))
+                columns = [column.name for column in cursor.description]
+                index = columns.index("id")
+                result = cursor.pgresult
+                ids = [result.get_value(row, index).decode() for row in range(result.ntuples)]
+                statements.append((columns, parameters, ids))
                 return cursor
 
             yield SimpleNamespace(execute=execute)
@@ -91,10 +95,9 @@ def test_http_create_reads_one_exact_summary_for_concurrent_quick_and_project_se
                 assert len(transactions) == 2
                 exact_ids = set()
                 for statements in transactions:
-                    [(sql, parameters, row_count)] = statements
-                    assert "AND s.id = %s" in sql
-                    assert row_count == 1
-                    exact_ids.add(parameters[-1])
+                    [(_, parameters, [selected])] = statements
+                    assert selected in parameters
+                    exact_ids.add(selected)
                 assert exact_ids == {quick["id"], opened["id"]}
                 assert quick["model_call_binding"] == binding
                 assert quick["workspace"]["kind"] == "quick"
@@ -109,9 +112,9 @@ def test_http_create_reads_one_exact_summary_for_concurrent_quick_and_project_se
                 assert set(found) == {existing.session_id, *exact_ids}
                 assert found[quick["id"]] == quick
                 assert found[opened["id"]] == opened
-                [[(sql, _, row_count)]] = transactions
-                assert "AS archive_idle" in sql
-                assert row_count == 3
+                [[(columns, _, selected)]] = transactions
+                assert "archive_idle" in columns
+                assert sorted(selected) == sorted(found)
 
             query = host_management._list_resumable_session_rows_across_workspaces
             missing_reads = []
@@ -166,10 +169,11 @@ def test_http_archived_catalog_queries_only_its_roots_and_preserves_tie_order(
                     async with client.get(origin + "/api/sessions/archived") as response:
                         assert response.status == 200
                         result = (await response.json())["sessions"]
-                    [[(sql, parameters, row_count)]] = transactions
-                    assert "AS archive_idle" not in sql
+                    [[(columns, parameters, selected)]] = transactions
+                    assert "archive_idle" not in columns
                     assert parameters == ("u_local", "ARCHIVED")
-                    assert row_count == expected_rows
+                    assert len(selected) == expected_rows
+                    assert selected == [row["id"] for row in result]
                     return result
 
             def create_archived_root(domain):

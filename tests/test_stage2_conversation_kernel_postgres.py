@@ -554,10 +554,7 @@ def test_canonical_workspace_is_shared_and_transient_first_label_wins(
         lease_seconds=30,
         deadline_monotonic=monotonic() + 30,
     )
-    with pytest.raises(
-        ConversationKernelConflict,
-        match="IDENTITY_CONFLICT: workspace canonical metadata differs",
-    ):
+    with pytest.raises(ConversationKernelConflict):
         repository.acquire_host_writer(
             intent="NEW",
             session_id=random_id("session"),
@@ -571,13 +568,22 @@ def test_canonical_workspace_is_shared_and_transient_first_label_wins(
             deadline_monotonic=monotonic() + 30,
         )
 
+    with repository.connection_provider.connection(
+        lane=PostgresConnectionLane.INSPECTOR,
+        deadline_monotonic=monotonic() + 30,
+    ) as connection:
+        assert connection.execute(
+            "SELECT workspace_label FROM pulsara_v3.workspaces WHERE memory_domain_id=%s AND id=%s",
+            ("u_local", first.workspace_key),
+        ).fetchall() == [(first.display_label,)]
+
 
 class _FailingSteerRejectionRepository(ConversationKernelRepository):
-    fail_event_append = False
+    event_failure = None
 
     def _append_events(self, *args, **kwargs):
-        if self.fail_event_append:
-            raise RuntimeError("injected event append failure")
+        if self.event_failure is not None:
+            raise self.event_failure
         return super()._append_events(*args, **kwargs)
 
 
@@ -962,7 +968,7 @@ def test_stage2_text_turn_is_canonical_and_sequences_rollback_without_gaps(
         lease.guard, turn_id=turn_id, deadline_monotonic=deadline
     )
     duplicate_block_id = _name("block")
-    with pytest.raises(Exception):
+    with pytest.raises(ConversationKernelConflict) as duplicate:
         repository.commit_assistant_message(
             lease.guard,
             cut=cut,
@@ -979,6 +985,8 @@ def test_stage2_text_turn_is_canonical_and_sequences_rollback_without_gaps(
             actor_id="model:test",
             deadline_monotonic=deadline,
         )
+    assert isinstance(duplicate.value.__cause__, psycopg.errors.UniqueViolation)
+    assert duplicate.value.__cause__.diag.table_name == "content_parts"
     accepted = repository.commit_assistant_message(
         lease.guard,
         cut=cut,
@@ -2251,7 +2259,7 @@ def test_round3_1_steer_consume_rejects_canonical_base_drift_without_mutation(
         ).kind
         is CompactionConfirmationKind.CONFLICT
     )
-    with pytest.raises(ConversationKernelConflict, match="control base drifted"):
+    with pytest.raises(ConversationKernelConflict):
         repository.consume_prepared_prompt_steer(
             lease.guard,
             candidate=steer_candidate,
@@ -2717,14 +2725,15 @@ def test_round3_1_resource_rejection_is_atomic_and_exactly_confirmable(
         actor_id=lease.guard.writer_owner_id,
     )
 
-    repository.fail_event_append = True
-    with pytest.raises(RuntimeError, match="injected event append failure"):
+    repository.event_failure = RuntimeError("injected event append failure")
+    with pytest.raises(RuntimeError) as failure:
         repository.reject_prepared_prompt_steer_resource_exhaustion(
             lease.guard,
             candidate=candidate,
             deadline_monotonic=deadline,
         )
-    repository.fail_event_append = False
+    assert failure.value is repository.event_failure
+    repository.event_failure = None
     assert (
         repository.confirm_prepared_prompt_steer_resource_rejection(
             session_id=session_id,

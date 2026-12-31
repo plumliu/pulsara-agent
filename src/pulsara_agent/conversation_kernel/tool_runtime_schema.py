@@ -29,8 +29,25 @@ def _tool_argument_error_message(error: ValidationError) -> str:
 
 
 def _validate_builtin_call_schema(
-    tool_name: str, schema: dict[str, object], arguments: Mapping[str, object]
+    tool_name: str, schema: Mapping[str, object], arguments: Mapping[str, object]
 ) -> None:
+    if tool_name == "computer":
+        # The positional API validates the descriptor and its cross-field rules together.
+        from pulsara_agent.computer_use.schema import validate_call
+
+        try:
+            validate_call(dict(arguments))
+        except ValueError as error:
+            raise ValidationError(str(error)) from error
+        return
+    # JSON Schema also admits integral floats. Match the Host before starting a Cell.
+    if (
+        tool_name in {"exec_cell", "manage_cell"}
+        and "yield_time_ms" in arguments
+        and type(arguments["yield_time_ms"]) is not int
+    ):
+        raise ValidationError("yield_time_ms must be an integer")
+    schema = _json_schema_value(schema)
     validator = validators.validator_for(schema)
     validator.check_schema(schema)
     for error in validator(schema).iter_errors(dict(arguments)):

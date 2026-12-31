@@ -126,8 +126,11 @@ def test_input_allowance_preserves_provider_output_and_hands_over_frozen_budget(
 
 @pytest.mark.parametrize("tokens", (True, 255_999, 256_000.5, "256000"))
 def test_input_allowance_rejects_invalid_local_values(tokens):
-    with pytest.raises(ValueError, match="allowance"):
-        set_allowance(test_model_runtime(), tokens)
+    runtime = test_model_runtime()
+    previous = runtime.settings.read()
+    with pytest.raises(ValueError):
+        set_allowance(runtime, tokens)
+    assert runtime.settings.read() == previous
 
 
 def test_frozen_explicit_allowance_survives_a_smaller_saved_allowance():
@@ -159,21 +162,28 @@ def test_frozen_explicit_allowance_survives_a_smaller_saved_allowance():
     assert restored.fact == original.target.fact
     assert restored.fact.context_window_tokens == 512_000
     assert restored.context_budget.input_budget_tokens == 503_807
-    assert port.prepare_target(request).effective_input_budget_tokens == 247_807
+    current = port.prepare_target(request)
+    assert current.effective_input_budget_tokens == 247_807
     assert restored.context_budget.effective_output_tokens == 384_000
 
     # Frozen allowance and its derived budget must agree exactly.
     inconsistent = restored.fact.model_dump()
     inconsistent["context_window_tokens"] = 256_000
-    with pytest.raises(ValueError, match="pre-margin input budget is inconsistent"):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
         type(restored.fact).model_validate(inconsistent)
+    inconsistent["context_budget"] = current.target.fact.context_budget
+    assert type(restored.fact).model_validate(inconsistent) == current.target.fact
 
 
 def test_input_allowance_above_catalog_or_after_catalog_shrink_is_unavailable():
     runtime = test_model_runtime()
     set_allowance(runtime, 256_001)
-    with pytest.raises(ModelTargetNotExecutable, match="exceeds catalog"):
+    with pytest.raises(ModelTargetNotExecutable):
         runtime.freeze_resolution_snapshot().validate(test_model_binding(runtime))
+    set_allowance(runtime, 256_000)
+    runtime.freeze_resolution_snapshot().validate(test_model_binding(runtime))
 
     larger = test_model_runtime(
         limits=test_model_limits(
@@ -183,7 +193,7 @@ def test_input_allowance_above_catalog_or_after_catalog_shrink_is_unavailable():
     set_allowance(larger, 512_000)
     larger.freeze_resolution_snapshot().validate(test_model_binding(larger))
     larger.catalog._snapshot = test_model_runtime().catalog._snapshot
-    with pytest.raises(ModelTargetNotExecutable, match="exceeds catalog"):
+    with pytest.raises(ModelTargetNotExecutable):
         larger.freeze_resolution_snapshot().validate(test_model_binding(larger))
 
 
@@ -225,10 +235,10 @@ def test_frozen_allowance_reborrow_checks_the_returned_connection_once(monkeypat
             authentication_mode=ModelConnectionAuthentication.NONE,
         ),
     )
-    with pytest.raises(ModelRuntimeUnavailable, match="installed epoch contract"):
+    with pytest.raises(ModelRuntimeUnavailable):
         runtime.resolve_frozen_target_bundle(
             wrong_auth,
             binding=request.binding,
             timeout_policy=port.transport_timeout_policy,
         )
-    assert len(reads) == 1
+    assert reads == [restored.connection]

@@ -162,8 +162,9 @@ def test_custom_connection_uses_only_its_configured_output_mode(wire, streaming)
             )
             probe = probe_model_connection(resolved=resolved, catalog=None, route_wires=routes, api_key=None)
             if streaming:
-                with pytest.raises(ModelConnectionProbeFailure, match="streaming unsupported"):
+                with pytest.raises(ModelConnectionProbeFailure) as error:
                     await probe
+                assert error.value.code == "invalid_request"
             else:
                 await probe
             assert [request["stream"] for request in requests] == [streaming]

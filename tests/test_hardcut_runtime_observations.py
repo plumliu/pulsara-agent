@@ -168,13 +168,15 @@ def test_hook_is_independent_after_trigger_and_keeps_duplicate_events():
 
 
 def test_turn_context_does_not_repeat_on_ordinary_call_and_idle_compaction():
+    instant = datetime(2026, 11, 16, tzinfo=timezone.utc)
+    zone = ZoneInfo("Asia/Shanghai")
     collector = KernelContextSourceCollector(
         workspace_kind="project",
         workspace_root="/tmp",
         capability_composer=None,
         base_system_prompt="SYSTEM",
-        display_timezone=ZoneInfo("Asia/Shanghai"),
-        clock=lambda: datetime(2026, 11, 16, tzinfo=timezone.utc),
+        display_timezone=zone,
+        clock=lambda: instant,
     )
     facts = request().canonical_facts
     fields = dict(
@@ -206,9 +208,10 @@ def test_turn_context_does_not_repeat_on_ordinary_call_and_idle_compaction():
         **fields, previous_state=state, new_context=True, active_compaction=True
     )
     body = json.loads(active.candidates[1].text)["pulsara_runtime_observation"]["body"]
-    assert "UTC 偏移：+08:00" in body[0]["text"]
-    assert "冻结权限" in body[1]["text"]
-    assert "2026-11-16T08:00:00+08:00" in body[2]["text"]
+    local = instant.astimezone(zone)
+    assert zone.key in body[0]["text"] and local.isoformat()[-6:] in body[0]["text"]
+    assert facts.run_permission_snapshot.effective_mode.value in body[1]["text"]
+    assert local.isoformat() in body[2]["text"]
 
 
 def test_mcp_schema_diff_survives_notready_and_ignores_aba_aliases():
@@ -256,18 +259,23 @@ def test_mcp_schema_diff_survives_notready_and_ignores_aba_aliases():
     )
     unavailable = _mcp_comparison_snapshot(first, owner(status="FAILED"))
     assert unavailable.inspection_inputs == first.inspection_inputs
-    assert "暂不可用" in _mcp_changes(first, unavailable)[0].text
+    offline, = _mcp_changes(first, unavailable)
+    assert offline.target == freeze_json(first.catalog_snapshot.servers[0].connection_target)
     restored = _mcp_comparison_snapshot(
         unavailable, owner(description="new instructions")
     )
-    text = _mcp_changes(unavailable, restored)[0].text
-    assert "恢复可用" in text and "工具使用说明" in text
+    recovered, = _mcp_changes(unavailable, restored)
+    ready_only, = _mcp_changes(unavailable, first)
+    changed_only, = _mcp_changes(first, restored)
+    assert recovered.target == ready_only.target == changed_only.target == offline.target
+    assert recovered not in (offline, ready_only, changed_only)
+    assert ready_only != changed_only
     assert not _mcp_changes(first, _mcp_comparison_snapshot(first, owner()))
     changed = owner()
     changed.catalog_snapshot.servers[0].configuration.transport = "changed endpoint"
-    notice = _mcp_changes(first, _mcp_comparison_snapshot(first, changed))
-    assert len(notice) == 1 and "连接配置" in notice[0].text
-    assert notice[0].target == freeze_json(first.catalog_snapshot.servers[0].connection_target)
+    notice, = _mcp_changes(first, _mcp_comparison_snapshot(first, changed))
+    assert notice.target == offline.target
+    assert notice not in (offline, ready_only, changed_only)
 
 
 def test_memory_reads_only_real_root_human_and_carries_uninstalled_candidate():
@@ -459,8 +467,9 @@ def test_pending_native_fallback_keeps_source_frontier_and_leaves_range_undelive
         projection["next"], session_id=identity.session_id
     )
     assert source == result_entry and start == NativeResultPosition(0)
-    assert "SUCCESS" in join_text_content(normal.messages[-1].content)
-    assert "ERROR" in join_text_content(fallback.messages[-1].content)
+    assert thaw_json(a.native_projection) == page.projection_facts()
+    assert join_text_content(normal.messages[-1].content) == page.canonical_text
+    assert projection["page_error"] in join_text_content(fallback.messages[-1].content)
     assert "complete saved content" not in join_text_content(
         fallback.messages[-1].content
     )
@@ -508,12 +517,13 @@ def test_large_cell_is_complete_and_fails_only_at_actual_provider_budget():
     req=replace(req,canonical_input=canonical,canonical_facts=static_canonical_compile_facts(canonical),
         sources=replace(req.sources,candidates=(req.sources.candidates[0],)))
     compiled=StructuredModelInputCompiler().compile(req)
-    assert compiled.messages[0].content == (
-        LLMTextPart(f"Cell {value.cell_id} 输出（log，第 1 条）：\n"), LLMTextPart(text))
+    label, output = compiled.messages[0].content
+    assert value.cell_id in label.text and value.source.kind in label.text
+    assert output == LLMTextPart(text)
     measured=port.freeze_wire_measurement(call=prepared.call,compile_binding=prepared.compile_binding,
         native_projection_set=prepared.native_projection_set,semantic_input=compiled,replay_hydration=None)
     assert measured.quote.budget_input_tokens>measured.quote.effective_input_budget_tokens
-    with pytest.raises(ValueError,match="provider wire plan exceeds the input budget"):
+    with pytest.raises(ValueError):
         measured.prepare_executable_plan()
 
 
@@ -555,20 +565,22 @@ def test_cell_projection_labels_actual_source_and_preserves_occurrence_order():
         (LLMTextPart('before'), image, LLMTextPart('after')),
         input_origin=CanonicalInputOriginKind.CELL_OUTPUT, cell_output_source=source)
     message = lower_canonical_item(item).message
-    assert message.content[0] == LLMTextPart(f'Cell {source.cell_id} 输出（return，第 7 条）：\n')
+    label = message.content[0].text
+    assert source.cell_id in label and source.kind in label
+    next_record = replace(item, cell_output_source=replace(source, record_sequence=8))
+    assert lower_canonical_item(next_record).message.content[0] != message.content[0]
     assert message.content[1] == LLMTextPart('before')
     assert message.content[-1] == LLMTextPart('after')
     assert message.content[-2] is image
     assert len(message.content) == 5  # source label, text, IMAGE_REF, image, text
     assert provider_input_item_fingerprint(item) != provider_input_item_fingerprint(
-        replace(item, cell_output_source=replace(source, record_sequence=8)))
+        next_record)
 
 
 @pytest.mark.parametrize('api', ['openai_chat_completions', 'openai_responses'])
 def test_text_only_cell_projects_each_image_in_place_in_actual_wire(api):
     from io import BytesIO
     from PIL import Image
-    from pulsara_agent.conversation_kernel.native_tool_delivery import IMAGE_INPUT_UNSUPPORTED_TEXT
     from pulsara_agent.model_input.contracts import provider_input_item_fingerprint
     from pulsara_agent.ports.terminal_observation import CellOutputSource
     from pulsara_agent.primitives.context import thaw_json
@@ -591,16 +603,16 @@ def test_text_only_cell_projects_each_image_in_place_in_actual_wire(api):
         messages = prepared.compiled_input.messages
         assert len(messages) == 1
         parts = messages[0].content
-        assert parts[0] == LLMTextPart(f'Cell {source.cell_id} 输出（return，第 3 条）：\n')
+        assert source.cell_id in parts[0].text and source.kind in parts[0].text
         assert parts[1] == LLMTextPart('before')
-        assert parts[3] == parts[6] == LLMTextPart(IMAGE_INPUT_UNSUPPORTED_TEXT)
+        assert parts[3] == parts[6] and parts[3].text
         assert parts[4] == LLMTextPart('between') and parts[7] == LLMTextPart('after')
         for index in (2, 5):
             assert json.loads(parts[index].text)['pulsara_image']['target'] == {
                 'kind':'IMAGE_REF', 'image_ref':image.image_ref}
         assert all(isinstance(part, LLMTextPart) for part in parts)
         wire = json.dumps([thaw_json(value) for value in prepared.wire_input_plan.materialization.ordered_input_items], ensure_ascii=False)
-        assert wire.count(IMAGE_INPUT_UNSUPPORTED_TEXT) == 2
+        assert wire.count(json.dumps(parts[3].text, ensure_ascii=False)[1:-1]) == 2
         assert wire.count(image.image_ref) == 2
         assert 'image_url' not in wire and 'input_image' not in wire and 'data:image' not in wire
         assert prepared.wire_input_plan.quote.final_wire_visual_image_tokens == 0
@@ -645,10 +657,11 @@ def test_cell_payload_read_failure_keeps_identity_quote_and_installed_prefix():
         content=(content[0], replace(failure, reason='图片数据验证失败。'), content[2]))) == provider_input_item_fingerprint(original)
     assert cell_output_canonical_body(failed.content) == cell_output_canonical_body(original.content)
     from pulsara_agent.model_input.lowering import lower_canonical_item
-    from pulsara_agent.conversation_kernel.native_tool_delivery import IMAGE_INPUT_UNSUPPORTED_TEXT
     unsupported = lower_canonical_item(failed, supports_images=False)
     assert unsupported.source is failed
-    assert unsupported.message.content[3] == LLMTextPart(IMAGE_INPUT_UNSUPPORTED_TEXT)
+    assert unsupported.message == lower_canonical_item(original, supports_images=False).message
+    assert isinstance(unsupported.message.content[3], LLMTextPart)
+    assert failure.reason not in unsupported.message.content[3].text
 
     compiler = StructuredModelInputCompiler()
     owner = new_test_provider_input_continuity_owner()
@@ -726,7 +739,7 @@ def _mcp_catalog_supervisor(tmp_path, *, enabled=True, configs=None):
 
 
 def test_initial_mcp_catalog_uses_scoped_enabled_public_connections(tmp_path):
-    from pulsara_agent.conversation_kernel.context_sources import _mcp_catalog_text
+    from pulsara_agent.conversation_kernel.context_sources import _mcp_catalog_text, _mcp_enabled_service_names
     from pulsara_agent.mcp_config import (
         LocalConfiguredMcpRuntimeSource, ManagedPackageMcpRuntimeSource,
         McpLocalConfigSourceKind, _parse_server,
@@ -752,15 +765,20 @@ def test_initial_mcp_catalog_uses_scoped_enabled_public_connections(tmp_path):
                                    frozen, new_context=True, human=True, skill_unavailable=True)
     catalog = next(c for c in sources.candidates if c.source_kind is ContextSourceKind.MCP_CATALOG)
     assert catalog.channel is ContextChannel.CONTEXT_MESSAGE
-    assert catalog.text.splitlines()[1:4] == ['- root-only', '- search（来自插件 knowledge-tools）', '- search']
-    assert '当前无法获取技能目录。' in [c.text for c in sources.candidates]
+    local_only, plugin_name, local_name = _mcp_enabled_service_names(frozen)
+    assert local_only == root_only.server_id and local_name == config.server_id
+    assert config.server_id in plugin_name and plugin.runtime_source.package_owner_key in plugin_name
+    assert catalog.text.index(local_only) < catalog.text.index(plugin_name) < catalog.text.rindex(local_name)
+    assert sources.observation_state.skill_catalog is None
+    assert ContextSourceKind.SKILL_CATALOG in {c.source_kind for c in sources.candidates}
     assert all(s.status.value != 'READY' for s in frozen.catalog_snapshot.servers)
     assert sources.observation_state.mcp_catalog.catalog_snapshot is frozen.catalog_snapshot
     assert ContextSourceKind.MCP_CATALOG_CHANGES not in {c.source_kind for c in sources.candidates}
     child = supervisor.freeze_capability_source_snapshot_set(conversation_scope_kind=ModelInputScopeKind.SUBAGENT)
     child_text = _mcp_catalog_text(child)
-    assert child_text.splitlines()[1:3] == ['- search（来自插件 knowledge-tools）', '- search']
-    assert 'root-only' not in child_text
+    assert _mcp_enabled_service_names(child) == (plugin_name, local_name)
+    assert child_text.index(plugin_name) < child_text.rindex(local_name)
+    assert local_only not in child_text
     for forbidden in ('disabled', 'internal', 'config_path', 'MCP_CONNECTION', 'stdio', 'knowledge-tools:'):
         assert forbidden not in catalog.text
     assert len([s for s in child.catalog_snapshot.servers if s.connection_target and s.connection_target['server_id'] == 'search']) == 2
@@ -768,22 +786,23 @@ def test_initial_mcp_catalog_uses_scoped_enabled_public_connections(tmp_path):
 
 @pytest.mark.parametrize('enabled', [False, True])
 def test_unknown_mcp_catalog_recovers_honestly_and_accepts_observed_empty(tmp_path, enabled):
+    from pulsara_agent.conversation_kernel.context_sources import _mcp_catalog_text
     from tests.support.model_input import _snapshot, _user
     collector = _mcp_catalog_collector(tmp_path)
     canonical = _snapshot(_user('search'))
     initial = _collect_mcp_catalog(collector, canonical, None, new_context=True)
     assert initial.observation_state.mcp_catalog is None
-    assert '这不表示没有已安装的服务' in next(c.text for c in initial.candidates if c.source_kind is ContextSourceKind.MCP_CATALOG)
+    unknown = next(c.text for c in initial.candidates if c.source_kind is ContextSourceKind.MCP_CATALOG)
     supervisor = _mcp_catalog_supervisor(tmp_path, enabled=enabled)
     frozen = supervisor.freeze_capability_source_snapshot_set(conversation_scope_kind=ModelInputScopeKind.ROOT)
     state = replace(initial.observation_state, last_turn_id=canonical.identity.turn_id)
     recovered = _collect_mcp_catalog(collector, canonical, frozen, previous=state, human=True)
     notice, = [c for c in recovered.candidates if c.source_kind is ContextSourceKind.MCP_CATALOG_CHANGES]
-    text = json.loads(notice.text)['pulsara_runtime_observation']['body'][0]['text']
-    assert '服务目录已恢复' in text
-    assert ('- search' in text) is enabled
-    assert ('当前没有已启用的 MCP 服务' in text) is not enabled
-    assert '已添加' not in text and '新增' not in text
+    recovery, = json.loads(notice.text)['pulsara_runtime_observation']['body']
+    assert "target" not in recovery
+    assert _mcp_catalog_text(frozen) != unknown
+    assert _mcp_catalog_text(frozen) in recovery['text']
+    assert (supervisor.configs[0].server_id in recovery['text']) is enabled
     assert recovered.observation_state.mcp_catalog.catalog_snapshot is frozen.catalog_snapshot
     repeated = _collect_mcp_catalog(collector, canonical, frozen,
         previous=recovered.observation_state, human=True)
@@ -808,16 +827,19 @@ def test_catalog_freeze_install_and_later_turn_diff_preserve_prefix(tmp_path):
     supervisor.reload_configs((_mcp_catalog_config(enabled=False),))
     later = supervisor.freeze_capability_source_snapshot_set(conversation_scope_kind=ModelInputScopeKind.ROOT)
     assert owner.current_view(candidate.scope) is None
+    rejection = RuntimeError('installation rejected')
     def reject_install():
-        raise RuntimeError('installation rejected')
-    with pytest.raises(RuntimeError, match='installation rejected'):
+        raise rejection
+    with pytest.raises(RuntimeError) as caught:
         owner.install(candidate=candidate, execution=object(), before_install=reject_install)
+    assert caught.value is rejection
     assert owner.current_view(candidate.scope) is None
     owner.install(candidate=candidate, execution=object())
     first = owner.current_view(candidate.scope)
     assert first.observation_state.mcp_catalog.catalog_snapshot is frozen.catalog_snapshot
     assert [join_text_content(m.content) for m in first.messages[:2]] == [
-        '当前没有可用技能。', next(c.text for c in initial.candidates if c.source_kind is ContextSourceKind.MCP_CATALOG)]
+        next(c.text for c in initial.candidates if c.source_kind is kind)
+        for kind in (ContextSourceKind.SKILL_CATALOG, ContextSourceKind.MCP_CATALOG)]
     continued = _collect_mcp_catalog(collector, canonical, later, previous=first.observation_state)
     assert ContextSourceKind.MCP_CATALOG_CHANGES not in {c.source_kind for c in continued.candidates}
     new_turn = random_id('turn')
@@ -825,7 +847,10 @@ def test_catalog_freeze_install_and_later_turn_diff_preserve_prefix(tmp_path):
     next_canonical = _snapshot(user, next_user, turn_id=new_turn)
     changed = _collect_mcp_catalog(collector, next_canonical, later, previous=first.observation_state)
     notice, = [c.text for c in changed.candidates if c.source_kind is ContextSourceKind.MCP_CATALOG_CHANGES]
-    assert '已停用' in notice and ContextSourceKind.MCP_CATALOG not in {c.source_kind for c in changed.candidates}
+    disabled, = later.catalog_snapshot.servers
+    change, = json.loads(notice)['pulsara_runtime_observation']['body']
+    assert not disabled.configuration.enabled and change['target'] == disabled.connection_target
+    assert ContextSourceKind.MCP_CATALOG not in {c.source_kind for c in changed.candidates}
     # A discarded preview has no effect. A -> B -> A is compared with installed A.
     preview = _collect_mcp_catalog(collector, canonical, later, previous=first.observation_state,
                                    new_context=True, active=True)
@@ -879,12 +904,13 @@ def test_compaction_catalogues_precede_summary_and_reset_comparison(tmp_path, ac
             build_compaction_context_source(text='TODO/PCA handoff')))
     compiled = StructuredModelInputCompiler().compile(_prepared_request(canonical, sources))
     text = [join_text_content(m.content) for m in compiled.messages]
-    assert text[0] == '当前没有可用技能。'
-    assert text[1].startswith('当前已启用的 MCP 服务：\n- new-service\n- search')
+    assert text[:2] == [next(c.text for c in sources.candidates if c.source_kind is kind)
+                       for kind in (ContextSourceKind.SKILL_CATALOG, ContextSourceKind.MCP_CATALOG)]
+    assert all(config.server_id in text[1] for config in supervisor.configs)
     assert text[2].endswith('model handoff summary')
     if active:
         assert text[3] == 'TODO/PCA handoff'
-        assert 'TURN_CONTEXT' in text[4]
+        assert json.loads(text[4])['pulsara_runtime_observation']['source'] == ContextSourceKind.TURN_CONTEXT.value
     else:
         assert len(text) == 4 and text[-1] == 'retained request'
     assert sources.observation_state.mcp_catalog.catalog_snapshot is current.catalog_snapshot

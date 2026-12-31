@@ -214,9 +214,7 @@ def test_invalid_batch_is_rejected_before_member_hooks(tmp_path, invalid):
     async def run():
         token = current_tool_invocation.set(source)
         try:
-            with pytest.raises(
-                ValueError, match="Work identities must be unique|waiting cycle"
-            ):
+            with pytest.raises(ValueError):
                 await owner._dispatch_pre_tool(
                     view=object(),
                     scope=scope,

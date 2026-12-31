@@ -137,8 +137,7 @@ class _ToolOperations:
                    JOIN pulsara_v3.content_parts p ON p.session_id=i.session_id
                      AND p.entry_id=i.assistant_entry_id AND p.tool_call_id=i.tool_call_id
                    WHERE r.session_id=%s AND r.result_record_kind='EXECUTED' AND r.result_state='SUCCESS'
-                     AND r.public_fields->'target'->>'kind'='CELL'
-                     AND r.public_fields->'target'->>'cell_id'=%s
+                     AND pulsara_v3.cell_target_id(r.public_fields)=%s
                      AND i.source_kind='MODEL_TOOL_CALL' AND p.tool_name='exec_cell'""",
                 (session_id, cell_id),
             ).fetchone()

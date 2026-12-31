@@ -60,10 +60,10 @@ def test_invalid_material_metadata_is_rejected(change):
 
 
 def test_content_cannot_be_assigned_to_two_materials():
-    with pytest.raises(ValueError, match="overlapping"):
-        validate_work_inputs(
-            [instruction(), work("material", ready=True, start=0, count=1)]
-        )
+    material = work("material", ready=True, start=1, count=1)
+    assert validate_work_inputs([instruction(), material]) == (instruction(), material)
+    with pytest.raises(ValueError):
+        validate_work_inputs([instruction(), dict(material, content_start=0)])
 
 
 def test_cell_provider_projection_preserves_original_stored_code_units():

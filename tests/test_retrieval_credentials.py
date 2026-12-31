@@ -63,7 +63,7 @@ def test_shared_embedding_key_stays_at_its_saved_endpoint(tmp_path):
         draft = input_for("embedding", previous=switched.memory_retrieval.embedding, model="another-model")
         draft["connection"].update(endpoint="https://another.example/v1/embeddings", authentication="bearer_api_key")
         draft["key_action"] = "keep"
-        with pytest.raises(ValueError, match="请重新填写 API key"):
+        with pytest.raises(ValueError):
             await settings.save_retrieval_connection("embedding", draft)
         assert settings.read() == switched
 

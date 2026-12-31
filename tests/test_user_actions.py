@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from pulsara_agent.conversation_kernel.user_control import ProcessControlResult
 from pulsara_agent.primitives.context import thaw_json
 from types import SimpleNamespace
 
@@ -43,6 +44,7 @@ def test_user_action_batch_merges_and_take_leaves_later_results():
                 admission_deadline_ms=host.control_admission_deadline_ms(),
             )
             await host._user_control_attempts[outcome.command_id].task
+        assert host._pending_process_controls[first].result.disposition == 'TERMINATION_COMPLETED'
         results[first] = SimpleNamespace(
             disposition=SimpleNamespace(value='PHYSICAL_SETTLEMENT_INCOMPLETE'),
             result=SimpleNamespace(status=SimpleNamespace(value='unknown'), exit_code=None),
@@ -54,14 +56,21 @@ def test_user_action_batch_merges_and_take_leaves_later_results():
             admission_deadline_ms=host.control_admission_deadline_ms(),
         )
         await host._user_control_attempts[repeated.command_id].task
+        pending = host._pending_process_controls
+        assert pending[first].origin == 'ROOT' and pending[second].origin == ('AGENT', agent)
+        incomplete = ProcessControlResult(
+            'PHYSICAL_SETTLEMENT_INCOMPLETE', 'unknown', None, 'unknown', None
+        )
+        assert pending[first].result == pending[second].result == incomplete
+        assert host._pending_workspace_recreated == datetime(2026, 1, 2, tzinfo=timezone.utc)
         batch = await host.take_user_actions()
         assert len(batch) == 3
-        assert batch[0].target is None and '原文件未恢复' in batch[0].text
+        assert batch[0].target is None
+        assert not host._pending_process_controls and host._pending_workspace_recreated is None
         assert [thaw_json(x.target)['process_id'] for x in batch[1:]] == sorted((first, second))
-        assert all('尚不能确认已停止' in x.text for x in batch[1:])
-        agent_item = next(x for x in batch[1:] if thaw_json(x.target)['process_id'] == second)
-        assert agent in agent_item.text and '进程来自子代理' in agent_item.text
-        assert 'PHYSICAL_SETTLEMENT_INCOMPLETE' in agent_item.text
+        for item in batch[1:]:
+            assert incomplete.disposition in item.text and incomplete.physical_state in item.text
+            assert (agent in item.text) is (thaw_json(item.target)['process_id'] == second)
         assert await host.take_user_actions() is None
         await host.record_workspace_recreated(datetime(2026, 1, 3, tzinfo=timezone.utc))
         assert (await host.take_user_actions())[0].text == batch[0].text
@@ -72,9 +81,10 @@ def test_termination_failure_reports_unknown_and_closed_host_drops_notice():
     async def run():
         host = _host(_Clock())
         process_id = 'process:34npgaljkboupr4n456vrmou6a'
+        detail = 'operation unavailable'
         class Tools:
             def list_background_terminal_processes(self): return [_process(process_id)]
-            def terminate_background_terminal_process(self, _): raise OSError('operation unavailable')
+            def terminate_background_terminal_process(self, _): raise OSError(detail)
         host._tools = Tools()
         result = await host.request_terminate_background_process(
             command_id=_command(host, 'failed'), process_id=process_id,
@@ -84,10 +94,14 @@ def test_termination_failure_reports_unknown_and_closed_host_drops_notice():
         attempt = host._user_control_attempts[result.command_id]
         await attempt.task
         assert attempt.outcome.status == 'FAILED'
-        action = (await host.take_user_actions())[0]
+        assert attempt.outcome.public_code == 'CONTROL_PARTIAL_FAILURE'
+        assert attempt.outcome.user_control.process == ProcessControlResult(
+            'OWNER_UNAVAILABLE', 'unknown', None, 'unknown', None
+        )
+        assert attempt.outcome.public_message == detail
+        action, = await host.take_user_actions()
         assert thaw_json(action.target) == {'kind':'PROCESS', 'process_id':process_id}
-        assert '停止失败' in action.text
-        assert action.text.endswith('详情：operation unavailable')
+        assert detail in action.text
         await host._execute_terminate_process_attempt(attempt)
         assert host._pending_process_controls
         host._closing = True
@@ -105,6 +119,8 @@ def test_action_dynamic_text_uses_saved_and_process_credential_boundaries():
     async def run():
         saved_secret = 'fixture-saved-api-secret'
         process_secret = 'fixture-runtime-secret'
+        prefix, suffix = 'failure before ', '; retry manually'
+        detail = f'{prefix}{saved_secret} and {process_secret}{suffix}'
         host = _host(_Clock())
         host._model_runtime = test_model_runtime(api_key=saved_secret)
         host._credential_boundary = ProcessCredentialBoundary(process_secret)
@@ -116,7 +132,7 @@ def test_action_dynamic_text_uses_saved_and_process_credential_boundaries():
         class Tools:
             def list_background_terminal_processes(self): return [_process(process_id)]
             def terminate_background_terminal_process(self, _):
-                raise OSError(f'failure before {saved_secret} and {process_secret}; retry manually')
+                raise OSError(detail)
 
         host._tools = Tools()
         await host.record_workspace_recreated(datetime(2026, 1, 2, tzinfo=timezone.utc))
@@ -128,17 +144,16 @@ def test_action_dynamic_text_uses_saved_and_process_credential_boundaries():
         attempt = host._user_control_attempts[pending.command_id]
         await attempt.task
         assert attempt.outcome.status == 'FAILED'
-        assert saved_secret in attempt.outcome.public_message
+        assert attempt.outcome.public_message == detail
+        assert attempt.outcome.user_control.process.disposition == 'OWNER_UNAVAILABLE'
         body = await host.take_user_actions()
         assert body is not None
         assert all(saved_secret not in item.text and process_secret not in item.text for item in body)
         workspace, process = body
-        assert workspace.target is None and '原文件未恢复' in workspace.text
+        assert workspace.target is None
         assert host.workspace.workspace_root not in workspace.text
-        assert '详情：failure before ' in process.text
-        assert process.text.endswith('; retry manually')
+        assert process.text.index(prefix) < process.text.index(suffix)
         assert thaw_json(process.target) == {'kind':'PROCESS', 'process_id':process_id}
-        assert '停止失败' in process.text
     asyncio.run(run())
 
 
@@ -201,6 +216,6 @@ def test_cancelled_projection_leaves_newer_actions_untouched():
         assert host._pending_workspace_recreated == datetime(2026, 1, 3, tzinfo=timezone.utc)
         second = await host.take_user_actions()
         assert len(second) == 1 and second[0].target is None
-        assert '原文件未恢复' in second[0].text
+        assert host._pending_workspace_recreated is None
         assert await host.take_user_actions() is None
     asyncio.run(run())

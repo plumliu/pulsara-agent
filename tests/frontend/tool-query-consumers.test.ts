@@ -27,9 +27,11 @@ describe('query and cell tool consumers', () => {
 
   it('does not confuse completed cell observations with completed scripts', () => {
     const target = { kind: 'CELL', cell_id: 'cell:aaaaaaaaaaaaaaaaaaaaaaaaaa' };
-    expect(builtinToolSummary(trace('exec_cell', { code: 'console.log("started");' }, {
-      target,meta:{status:'SUCCESS'},content:[{type:'text',value:'已接纳脚本执行。'}],
-    }))?.subtitle).toBe('脚本已接纳');
+    for (const cell_status of ['queued', 'running', 'completed', 'failed', 'terminated']) {
+      const observed = {target,meta:{status:'SUCCESS' as const,cell_status,pending_calls:0},content:[]};
+      expect(builtinToolSummary(trace('exec_cell', {code:'return 1'}, observed))?.subtitle)
+        .toBe(builtinToolSummary(trace('manage_cell', {action:'wait',target}, observed))?.subtitle);
+    }
     const stopped = builtinToolSummary(trace('manage_cell', { action: 'stop', target }, {
       target,meta:{status:'SUCCESS',cell_status:'terminated',pending_calls:1},content:[{type:'text',value:'已停止脚本执行。'}],
     }));

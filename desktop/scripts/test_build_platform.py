@@ -30,8 +30,10 @@ def test_non_ubuntu_build_still_requires_an_explicit_dependency_path(monkeypatch
     monkeypatch.setattr(resources.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(resources.platform, "freedesktop_os_release", lambda: {"ID": "debian"})
 
-    with pytest.raises(RuntimeError, match="must be built on Ubuntu"):
+    with pytest.raises(RuntimeError):
         resources.target_platform()
+    monkeypatch.setattr(resources.platform, "freedesktop_os_release", lambda: {"ID": "ubuntu"})
+    assert resources.target_platform() == ("linux", "x86_64")
 
 
 @pytest.mark.parametrize("platform,architecture", [("linux", "riscv64"), ("win32", "AMD64")])
@@ -39,7 +41,8 @@ def test_unsupported_native_targets_remain_rejected(monkeypatch, platform, archi
     monkeypatch.setattr(resources.sys, "platform", platform)
     monkeypatch.setattr(resources.platform, "machine", lambda: architecture)
 
-    with pytest.raises(RuntimeError, match="Build natively"):
+    monkeypatch.setattr(resources.platform, "freedesktop_os_release", lambda: {"ID": "ubuntu"})
+    with pytest.raises(RuntimeError):
         resources.target_platform()
 
 
@@ -52,5 +55,5 @@ def test_macos_pg_search_minimum_remains_enforced(monkeypatch, version, accepted
     if accepted:
         assert resources.target_platform() == ("darwin", "arm64")
     else:
-        with pytest.raises(RuntimeError, match="requires macOS 15 or newer"):
+        with pytest.raises(RuntimeError):
             resources.target_platform()

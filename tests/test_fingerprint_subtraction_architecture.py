@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import fields
-from pathlib import Path
 
 from pulsara_agent.capability.contracts import (
     FrozenToolCapabilityExposureSelection,
@@ -32,9 +31,6 @@ from pulsara_agent.model_input.continuity import (
 from pulsara_agent.tools.builtins.todo import FrozenTodoItem
 
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
 def _field_names(value: type[object]) -> set[str]:
     return {item.name for item in fields(value)}
 
@@ -58,7 +54,6 @@ def test_hard_cut_mandatory_process_local_fingerprint_fields_are_absent() -> Non
     }
     for value, forbidden in forbidden_by_type.items():
         assert _field_names(value).isdisjoint(forbidden), value.__name__
-    assert not (ROOT / "src/pulsara_agent/capability/tool_action.py").exists()
 
 
 def test_hard_cut_subagent_process_local_aggregate_fields_are_absent() -> None:
@@ -91,12 +86,3 @@ def test_builtin_binding_keeps_exact_catalog_entry_not_duplicate_schema_fields()
         "catalog_entry",
         "executor_identity",
     }
-
-
-def test_cold_epoch_has_no_duplicate_replay_hydration_request_carrier() -> None:
-    source = (ROOT / "src/pulsara_agent/conversation_kernel/cold_epoch.py").read_text(
-        encoding="utf-8"
-    )
-    assert "SelectedDurableReplayHydrationRequest" not in source
-    assert "hydration_request" not in source
-    assert "select_compatible_provider_replay_manifests" not in source

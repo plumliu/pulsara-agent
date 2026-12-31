@@ -6,13 +6,14 @@ from io import BytesIO
 from pathlib import Path
 from time import monotonic
 from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
 
 import html5lib
 from PIL import Image
 from playwright.sync_api import sync_playwright
 import pytest
 
-from pulsara_agent.conversation_kernel.html_resources import freeze_html_resources
+from pulsara_agent.conversation_kernel.html_resources import HtmlResourceError, freeze_html_resources
 from pulsara_agent.conversation_kernel.image_validation import HostPromptImageValidator
 from pulsara_agent.conversation_kernel.io import KernelSessionIO
 from pulsara_agent.conversation_kernel.visualization import materialize_visualizations
@@ -153,32 +154,39 @@ def test_declaring_file_bases_symlink_aliases_and_decoding(tmp_path):
 @pytest.mark.parametrize(
     "content,code",
     [
-        ('<img src="missing.png">', "RESOURCE_READ_FAILED"),
+        ('<img src="missing.png">', FileNotFoundError),
         ('<link rel="stylesheet" href="missing.css">', "CSS_NOT_FOUND"),
         ('<script src="missing.js"></script>', "JS_NOT_FOUND"),
-        ('<script src=""></script>', "ADDRESS_UNSUPPORTED"),
-        ('<link rel="stylesheet">', "ADDRESS_UNSUPPORTED"),
-        ('<img src="//host/image.png">', "ADDRESS_UNSUPPORTED"),
-        ('<img src="file:/image.png">', "ADDRESS_UNSUPPORTED"),
-        ('<img src="https://host/image.png">', "ADDRESS_UNSUPPORTED"),
-        ('<img src="image.png?x=1">', "ADDRESS_UNSUPPORTED"),
-        ('<img src="image.png#x">', "ADDRESS_UNSUPPORTED"),
-        ('<img src="bad%zz.png">', "ADDRESS_UNSUPPORTED"),
-        ('<img src="bad%ff.png">', "ADDRESS_INVALID"),
-        ('<img src="bad%00.png">', "ADDRESS_INVALID"),
-        ('<script type="module" src="file.js"></script>', "MODULE_UNSUPPORTED"),
-        ('<style>@import "file.css";</style>', "IMPORT_UNSUPPORTED"),
-        ("<style>@media screen{@import url(file.css);}</style>", "IMPORT_UNSUPPORTED"),
+        ('<script src=""></script>', "HTML_RESOURCE_ADDRESS_UNSUPPORTED"),
+        ('<link rel="stylesheet">', "HTML_RESOURCE_ADDRESS_UNSUPPORTED"),
+        ('<img src="//host/image.png">', "HTML_RESOURCE_ADDRESS_UNSUPPORTED"),
+        ('<img src="file:/image.png">', "HTML_RESOURCE_ADDRESS_UNSUPPORTED"),
+        ('<img src="https://host/image.png">', "HTML_RESOURCE_ADDRESS_UNSUPPORTED"),
+        ('<img src="image.png?x=1">', "HTML_RESOURCE_ADDRESS_UNSUPPORTED"),
+        ('<img src="image.png#x">', "HTML_RESOURCE_ADDRESS_UNSUPPORTED"),
+        ('<img src="bad%zz.png">', "HTML_RESOURCE_ADDRESS_UNSUPPORTED"),
+        ('<img src="bad%ff.png">', "HTML_RESOURCE_ADDRESS_INVALID"),
+        ('<img src="bad%00.png">', "HTML_RESOURCE_ADDRESS_INVALID"),
+        ('<script type="module" src="file.js"></script>', "HTML_MODULE_UNSUPPORTED"),
+        ('<style>@import "file.css";</style>', "CSS_IMPORT_UNSUPPORTED"),
+        ("<style>@media screen{@import url(file.css);}</style>", "CSS_IMPORT_UNSUPPORTED"),
         (
             "<style>@font-face{font-family:Test;src:url(font.woff2)}</style>",
-            "FONT_UNSUPPORTED",
+            "CSS_FONT_UNSUPPORTED",
         ),
-        ('<script integrity="abc" src="app.js"></script>', "INTEGRITY_UNSUPPORTED"),
+        ('<script integrity="abc" src="app.js"></script>', "HTML_RESOURCE_INTEGRITY_UNSUPPORTED"),
     ],
 )
 def test_supported_slots_fail_explicitly(tmp_path, content, code):
-    with pytest.raises(ValueError, match=code):
+    with pytest.raises(HtmlResourceError) as failure:
         asyncio.run(prepare(tmp_path / "index.html", content.encode()))
+    cause = failure.value.__cause__
+    if code is FileNotFoundError:
+        assert isinstance(cause, FileNotFoundError)
+    elif isinstance(cause, HtmlResourceError):
+        assert cause.args == (code,)
+    else:
+        assert failure.value.args == (code,)
 
 
 def test_data_unhandled_syntax_and_text_do_not_trigger_file_reads(tmp_path):
@@ -232,8 +240,10 @@ def test_empty_css_js_allowed_bad_utf8_and_images_fail(tmp_path):
     frozen = asyncio.run(prepare(tmp_path / "index.html", body))
     assert decode(elements(frozen, "script")[0].getAttribute("src")) == b""
     (tmp_path / "app.js").write_bytes(b"\xff")
-    with pytest.raises(ValueError, match="JS_NOT_UTF8"):
+    with pytest.raises(HtmlResourceError) as failure:
         asyncio.run(prepare(tmp_path / "index.html", body))
+    assert isinstance(failure.value.__cause__, ValueError)
+    assert isinstance(failure.value.__cause__.__cause__, UnicodeDecodeError)
     (tmp_path / "broken.png").write_bytes(b"not an image")
     with pytest.raises(ValueError):
         asyncio.run(prepare(tmp_path / "index.html", b'<img src="broken.png">'))
@@ -307,8 +317,9 @@ def test_preparation_timeout_and_cancel_are_not_item_failures(tmp_path):
         validator = AsyncMock()
         (tmp_path / "image.png").write_bytes(png())
         try:
-            validator.freeze_local_image.side_effect = TimeoutError("watchdog")
-            with pytest.raises(TimeoutError, match="watchdog"):
+            timeout = TimeoutError("watchdog")
+            validator.freeze_local_image.side_effect = timeout
+            with pytest.raises(TimeoutError) as failure:
                 await freeze_html_resources(
                     b'<img src="image.png">',
                     tmp_path / "index.html",
@@ -316,6 +327,7 @@ def test_preparation_timeout_and_cancel_are_not_item_failures(tmp_path):
                     validator=validator,
                     deadline_monotonic=monotonic() + 20,
                 )
+            assert failure.value is timeout
             entered = asyncio.Event()
 
             async def wait(*args, **kwargs):
@@ -415,7 +427,8 @@ Promise.allSettled([fetch('https://example.invalid/network'),fetch('file:///etc/
             # arbitrary author navigation preserves the current DOM.
             with page.expect_event("framenavigated", predicate=lambda f: f == frame):
                 frame.evaluate("location.href='https://example.invalid/self'")
-            assert frame.url == "chrome-error://chromewebdata/"
+            assert urlsplit(frame.url).scheme not in {"http", "https"}
+            assert page.url == "about:blank" and len(context.pages) == 1
             assert requests == []
         finally:
             browser.close()
@@ -473,12 +486,14 @@ def test_cancelled_resource_read_drains_admitted_io(tmp_path, monkeypatch):
 )
 def test_external_css_bom_does_not_hide_unsupported_declarations(tmp_path, rule, code):
     (tmp_path / "style.css").write_bytes(b"\xef\xbb\xbf" + rule.encode())
-    with pytest.raises(ValueError, match=code):
+    with pytest.raises(HtmlResourceError) as failure:
         asyncio.run(
             prepare(
                 tmp_path / "index.html", b'<link rel="stylesheet" href="style.css">'
             )
         )
+    assert isinstance(failure.value.__cause__, HtmlResourceError)
+    assert failure.value.__cause__.args == (code,)
 
 
 def test_external_css_bom_background_is_frozen(tmp_path):
@@ -526,12 +541,12 @@ def test_svg_renderer_rejects_invalid_or_over_pixel_budget_instead_of_cropping(s
     async def exercise():
         owner = VisualizationScreenshotOwner()
         try:
-            with pytest.raises(
-                VisualizationScreenshotError, match="PREVIEW_RENDER_FAILED"
-            ):
+            with pytest.raises(VisualizationScreenshotError) as failure:
                 await owner.render(
                     source, svg=True, deadline_monotonic=monotonic() + 15
                 )
+            assert failure.value.__cause__ is None
+            assert not owner._processes
         finally:
             await owner.aclose()
         assert not owner._processes

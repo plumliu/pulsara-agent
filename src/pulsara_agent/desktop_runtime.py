@@ -7,7 +7,7 @@ stdin/stdout are a dedicated JSON-lines channel; all ordinary output is stderr.
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress, redirect_stdout
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -174,12 +174,13 @@ async def inspect_quit(application) -> dict:
 
 
 async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_factory=None,
-                            database_preparer=prepare_database) -> int:
+                            database_preparer=prepare_database, writer: asyncio.StreamWriter | None = None) -> int:
     """Serve the finite host control surface and close through the original owner."""
     from pulsara_agent.primitives.permission import DEFAULT_PERMISSION_MODE
     from pulsara_agent.tool_permission import preset_to_policy
     from pulsara_agent.desktop_app.application import DesktopApplication, DatabaseDataPlaneState
     from pulsara_agent.settings import LocalPostgresConfig, LocalSettingsStore
+    from pulsara_agent.computer_use.transport import CONTROL_LINE_BYTES, DesktopComputerHost
 
     application = None
     server = None
@@ -195,11 +196,12 @@ async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_f
             return
         try:
             host_emit(value)
-        except BrokenPipeError:
+        except ConnectionError:
             # A dead Electron parent closes both pipes. Losing the status pipe
             # must never bypass the original application close/settlement owner.
             channel_closed = True
-            stop.set()
+            request_stop()
+    computer_host = DesktopComputerHost(emit, drain=writer.drain if writer is not None else None)
     settings = None
     failed = False
     ready_announced = False
@@ -210,6 +212,7 @@ async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_f
     loop = asyncio.get_running_loop()
     installed = []
     oauth_pending: dict[str, asyncio.Future] = {}
+    inspections: set[asyncio.Task] = set()
 
     def close_oauth_requests():
         for future in tuple(oauth_pending.values()):
@@ -236,6 +239,12 @@ async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_f
     def request_stop():
         close_oauth_requests()
         stop.set()
+        computer_host.close()
+
+    output_closed = None
+    if writer is not None:
+        output_closed = asyncio.create_task(writer.wait_closed(), name="desktop-output-closed")
+        output_closed.add_done_callback(lambda _task: request_stop())
 
     for signum in (signal.SIGTERM, signal.SIGINT):
         try:
@@ -251,17 +260,26 @@ async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_f
                 return settings.read().credential_scrub_set().scrub_text(text)
         return text
 
+    async def inspect(request_id):
+        try:
+            reply = await inspect_quit(application)
+        except Exception as exc:
+            reply = {"error": error_text(exc)}
+        if not stop.is_set():
+            emit({"type": "quit-state", "requestId": request_id, **reply})
+
     async def commands():
         nonlocal workbench_exit_requested
         while not stop.is_set():
             line = await reader.readline()
             if not line:
-                close_oauth_requests()
-                stop.set()
+                request_stop()
                 return
-            if not line.endswith(b"\n"):
+            if not line.endswith(b"\n") or len(line) > CONTROL_LINE_BYTES:
                 raise ValueError("incomplete desktop host command")
-            request = json.loads(line)
+            request = json.loads(line.decode("utf-8"))
+            if not isinstance(request, dict):
+                raise ValueError("invalid desktop host command")
             if request == {"type": "shutdown"}:
                 request_stop()
             elif request == {"type": "shutdown-workbench"}:
@@ -269,13 +287,15 @@ async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_f
                 # to discard this runtime; database reset uses full shutdown.
                 workbench_exit_requested = True
                 request_stop()
+            elif request.get("type") in ("computer-result", "computer-stop", "computer-chunk"):
+                await computer_host.accept(request)
             elif (set(request) == {"type", "requestId"}
                   and request["type"] == "inspect-quit" and is_valid_id(request["requestId"], "request")):
-                try:
-                    reply = await inspect_quit(application)
-                    emit({"type": "quit-state", "requestId": request["requestId"], **reply})
-                except Exception as exc:
-                    emit({"type": "quit-state", "requestId": request["requestId"], "error": error_text(exc)})
+                # A database-backed UI query cannot block a desktop revocation,
+                # cancellation settlement, OAuth response or EOF on the pipe.
+                pending_inspection = asyncio.create_task(inspect(request["requestId"]), name="desktop-inspect-quit")
+                inspections.add(pending_inspection)
+                pending_inspection.add_done_callback(inspections.discard)
             elif (isinstance(request, dict) and set(request) == {"type", "requestId", "opened"}
                   and request["type"] == "open-oauth-browser-result"
                   and is_valid_id(request["requestId"], "request") and type(request["opened"]) is bool):
@@ -345,7 +365,8 @@ async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_f
             from pulsara_agent.desktop_app.tls_identity import create_desktop_tls_identity
             tls_identity = create_desktop_tls_identity(require_pulsara_home() / "desktop")
             options = {"open_browser": open_oauth_browser, "host": host, "tls_identity": tls_identity}
-        application = factory(settings=settings, permission_policy=preset_to_policy(DEFAULT_PERMISSION_MODE), **options)
+        application = factory(settings=settings, permission_policy=preset_to_policy(DEFAULT_PERMISSION_MODE),
+                              computer_host=computer_host, **options)
         application_start_task = asyncio.create_task(
             application.start(), name="desktop-application-start"
         )
@@ -401,6 +422,7 @@ async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_f
               "phase": "runtime" if ready_announced else "startup",
               **({"resetRequired": reset_required} if not ready_announced else {})})
     finally:
+        computer_host.close()
         emit({"type": "stopping"})
         if server is not None:
             server.close()
@@ -417,6 +439,9 @@ async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_f
                 failed = True
                 emit({"type": "failed", "error": error_text(exc), "phase": "shutdown"})
         close_oauth_requests()
+        for inspection in inspections:
+            inspection.cancel()
+        await asyncio.gather(*inspections, return_exceptions=True)
         if application is not None:
             try:
                 if workbench_exit_requested:
@@ -476,6 +501,10 @@ async def run_desktop_child(reader: asyncio.StreamReader, emit, *, application_f
         if kernel_lock is not None:
             os.close(kernel_lock)
         emit({"type": "stopped", "clean": shutdown_clean})
+        if writer is not None and output_closed is not None:
+            writer.close()
+            with suppress(OSError):
+                await output_closed
     return 1 if failed else 0
 
 
@@ -485,23 +514,35 @@ def main() -> None:
         return
     if sys.argv[1:]:
         raise SystemExit("unsupported desktop child arguments")
-    protocol_output = sys.stdout
-
-    def emit(value):
-        protocol_output.write(json.dumps(value, ensure_ascii=False) + "\n")
-        protocol_output.flush()
+    # Keep both control descriptors private, including across subprocesses
+    # inheriting stdio. Python's redirect_stdout alone cannot cover fd 1 writes
+    # from native code or a child process. os.dup is non-inheritable.
+    protocol_input = os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0)
+    protocol_output = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
+    with open(os.devnull, "rb") as null:
+        os.dup2(null.fileno(), sys.stdin.fileno())
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
 
     async def run():
-        reader = asyncio.StreamReader()
+        from pulsara_agent.computer_use.transport import CONTROL_LINE_BYTES, encode_frame
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader(limit=CONTROL_LINE_BYTES)
         protocol = asyncio.StreamReaderProtocol(reader)
-        transport, _ = await asyncio.get_running_loop().connect_read_pipe(lambda: protocol, sys.stdin)
+        transport, _ = await loop.connect_read_pipe(lambda: protocol, protocol_input)
         try:
-            return await run_desktop_child(reader, emit)
+            output, flow = await loop.connect_write_pipe(lambda: asyncio.StreamReaderProtocol(None), protocol_output)
+            writer = asyncio.StreamWriter(output, flow, None, loop)
+
+            def emit(value):
+                if writer.is_closing():
+                    raise BrokenPipeError
+                writer.write(encode_frame(value))
+
+            return await run_desktop_child(reader, emit, writer=writer)
         finally:
             transport.close()
 
-    with redirect_stdout(sys.stderr):
-        raise SystemExit(asyncio.run(run()))
+    raise SystemExit(asyncio.run(run()))
 
 
 if __name__ == "__main__":

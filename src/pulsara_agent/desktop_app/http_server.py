@@ -415,7 +415,7 @@ class LocalHttpServer:
             raise FileNotFoundError(
                 f"Pulsara local frontend is not built: {self.static_root / 'index.html'}"
             )
-        runner = web.AppRunner(self._app, access_log=None)
+        runner = web.AppRunner(self._app, access_log=None, shutdown_timeout=0.0)
         await runner.setup()
         self._runner = runner
         try:
@@ -423,7 +423,6 @@ class LocalHttpServer:
                 runner,
                 host=LOOPBACK_HOST,
                 port=self.requested_port,
-                shutdown_timeout=0.0,
                 ssl_context=self._ssl_context,
             )
             await site.start()

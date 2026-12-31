@@ -47,7 +47,8 @@ def test_todo_ten_long_lines_keep_types_counts_and_commit_only_after_saved_resul
         public = assemble_tool_business_value(public_fields=result.content.public_fields,
             content_parts=result.content.content, result_state=result.state)
         assert public == {"meta": {"status": "SUCCESS", "counts": {"pending": 9, "in_progress": 1, "completed": 0, "total": 10}},
-                          "content": [{"type": "text", "value": "已更新进度清单。"}]}
+                          "content": [{"type": "text", "value": result.content.content[0].value}]}
+        assert all(item["text"] not in public["content"][0]["value"] for item in items)
         assert owner.snapshot(scope_kind=ModelInputScopeKind.ROOT).ordered_items == ()
         installed = owner.commit(result.process_local_settlement.prepared).installed_snapshot
         assert [item.text for item in installed.ordered_items] == [item["text"] for item in items]
@@ -71,7 +72,7 @@ def test_open_partial_failure_keeps_actual_targets_private_and_processes_all_ite
             content_parts=result.business_value.content, result_state="APPLICATION_ERROR")
         assert set(public) == {"meta", "content"} and public["meta"] == {"status": "ERROR"}
         text = public["content"][0]["value"]
-        assert "targets[0]、targets[2]" in text and "targets[1]" in text and "targets[3]" in text
+        assert all(f"targets[{index}]" in text for index in range(4))
         assert "actual-secret" not in text and "name:" not in text
         actual = result.result_facts["presentation_targets"]
         assert actual[0]["target"] == {"kind": "PATH", "path": str(tmp_path / "missing.md")}

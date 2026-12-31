@@ -48,7 +48,9 @@ it('moves an edited rule to another event without dropping sibling or ignored de
 });
 
 it('does not append a rule over malformed original JSON', () => {
-  expect(() => applyHookRule('{broken', hookRuleDraft())).toThrow('JSON');
+  const draft = hookRuleDraft();
+  expect(JSON.parse(applyHookRule('{"hooks":{}}', draft))).toEqual(JSON.parse(draft));
+  expect(() => applyHookRule('{broken', draft)).toThrow(Error);
 });
 
 it('removes the final command in a multi-command rule without leaving a broken JSON fragment', () => {

@@ -48,7 +48,7 @@ def test_descriptor_version_and_independent_container_positions(tmp_path):
         original = path.with_suffix(".old")
         path.rename(original)
         wav(path, amplitude=20)
-        with pytest.raises(MediaError, match="modified or replaced") as exc:
+        with pytest.raises(MediaError) as exc:
             source.assert_unchanged()
         assert exc.value.code == "MEDIA_SOURCE_CHANGED"
 

@@ -53,9 +53,10 @@ def test_measure_dispatch_adopts_selected_candidate_before_returning(admitted):
 def test_failed_measurement_does_not_select_a_partial_candidate():
     selections = []
     dispatch = SimpleNamespace(select_wire_candidate=selections.append)
+    expired = TimeoutError()
 
     async def measure(*_args, **_kwargs):
-        raise TimeoutError("planning expired")
+        raise expired
 
     coordinator = object.__new__(CompactionCoordinator)
     coordinator._provider_dispatch = SimpleNamespace(
@@ -63,7 +64,8 @@ def test_failed_measurement_does_not_select_a_partial_candidate():
         measure_prepared_wire_candidate=measure,
     )
 
-    with pytest.raises(TimeoutError, match="planning expired"):
+    with pytest.raises(TimeoutError) as failure:
         asyncio.run(coordinator.measure_dispatch_wire(dispatch, deadline=123.0))
 
+    assert failure.value is expired
     assert not selections

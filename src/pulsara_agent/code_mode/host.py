@@ -13,15 +13,17 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import json
 import logging
-import math
 from pathlib import Path
 from typing import Awaitable, Callable, Mapping
 from types import MappingProxyType
 
+from pulsara_agent.computer_use.schema import COMPUTER_METHODS
 from pulsara_agent.identity import random_id, require_id
 from pulsara_agent.primitives.name_suggestion import suggest_name
 
 from .contracts import (
+    CELL_MAX_YIELD_MS,
+    MANAGE_CELL_DEFAULT_YIELD_MS,
     CellParticipationReference,
     CellState,
     CodeModeError,
@@ -32,47 +34,21 @@ from .contracts import (
     CodeModePrepareBatch,
     CodeModeToolResult,
     CodeModeCellSnapshot,
+    ComputerOutput,
+    ComputerOwner,
 )
+from .json_values import check_json
+from .output import project_output_record
 from .targets import cell_target
 
 _TERMINAL = frozenset({"completed", "failed", "terminated"})
-_SAFE_INTEGER = 9_007_199_254_740_991
 
 
 def _json(value: object) -> str:
     """Typed JSON bridge, never guess JSON from a TEXT business value."""
 
-    def check(item: object) -> None:
-        if item is None or type(item) in (str, bool):
-            return
-        if type(item) is int:
-            if abs(item) > _SAFE_INTEGER:
-                raise CodeModeError(
-                    "unsafe_integer",
-                    "Bridge JSON integer exceeds JavaScript's safe range",
-                )
-            return
-        if type(item) is float:
-            if not math.isfinite(item) or (
-                item.is_integer() and abs(item) > _SAFE_INTEGER
-            ):
-                raise CodeModeError(
-                    "unsafe_number",
-                    "Bridge requires finite, safely representable JSON numbers",
-                )
-            return
-        if type(item) is list:
-            for child in item:
-                check(child)
-            return
-        if type(item) is dict and all(type(key) is str for key in item):
-            for child in item.values():
-                check(child)
-            return
-        raise CodeModeError("invalid_json", "Bridge value is not a strict JSON value")
-
     try:
-        check(value)
+        check_json(value)
         encoded = json.dumps(
             value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
         )
@@ -103,6 +79,7 @@ class _Output:
     sequence: int | None = None
     tool_name: str | None = None
     record_sequence: int = 0
+    computer_output: ComputerOutput | None = None
 
 
 @dataclass(slots=True)
@@ -114,6 +91,7 @@ class _Pending:
     task: asyncio.Task[None] | None = None
     delivered: bool = False
     handshake: asyncio.Future[None] | None = None
+    invocation: CodeModeInvocation | None = None
 
 
 @dataclass(slots=True)
@@ -153,6 +131,10 @@ class _Cell:
     participation_task: asyncio.Task[None] | None = None
     participation_incomplete: bool = False
     collecting: bool = False
+    computer: ComputerOwner | None = None
+    computer_finish: asyncio.Task[None] | None = None
+    computer_success: bool | None = None
+    shown_reminder: str | None = None
 
     @property
     def pending_calls(self) -> int:
@@ -182,6 +164,7 @@ class CodeModeHost:
         self._output_ready: Callable[[], None] | None = None
         self._output_preparer = None
         self._output_quoter = None
+        self._computer: ComputerOwner | None = None
         self._save_outcome: Callable[[str, CellState, str | None], Awaitable[None]] | None = None
 
     def set_outcome_saver(
@@ -192,6 +175,21 @@ class CodeModeHost:
     def set_output_preparer(self, prepare, *, quote=None) -> None:
         self._output_preparer = prepare
         self._output_quoter = quote
+
+    def set_computer_owner(self, owner: ComputerOwner) -> None:
+        self._computer = owner
+
+    def owns_invocation(self, invocation: CodeModeInvocation) -> bool:
+        cell = self._cells.get(invocation.cell_id)
+        return (
+            cell is not None
+            and cell.snapshot is invocation.snapshot
+            and cell.cancelled is invocation.cancelled
+            and cell.source_exec_attempt_id == invocation.source_exec_attempt_id
+            and any(
+                pending.invocation is invocation for pending in cell.pending.values()
+            )
+        )
 
     def set_output_ready_callback(self, callback: Callable[[], None]) -> None:
         self._output_ready = callback
@@ -208,6 +206,30 @@ class CodeModeHost:
         cell.output.append(output)
         cell.changed.set()
         self._wake_output()
+
+    def _guest_output(
+        self, cell: _Cell, record: Mapping[str, object], charge: int
+    ) -> _Output:
+        output = _Output(record, charge)
+        if cell.computer is not None:
+            try:
+                output.computer_output = cell.computer.capture_output(
+                    cell.cell_id, record
+                )
+                reminder = cell.computer.hold_reminder(cell.cell_id)
+                if reminder and any(
+                    part["type"] == "text" and reminder in part["value"]
+                    for part in project_output_record(record)[1]
+                ):
+                    cell.shown_reminder = reminder
+            except Exception:
+                # Malformed user output cannot confer a selection or interrupt
+                # the shared reader. Its normal delivery owner still settles it.
+                output.computer_output = None
+                logging.getLogger(__name__).exception(
+                    "Could not match desktop output in Cell %s", cell.cell_id
+                )
+        return output
 
     def _record_error(self, cell: _Cell, error: Mapping[str, object] | None) -> None:
         if error is None:
@@ -373,6 +395,24 @@ class CodeModeHost:
                     continue
                 kind = message["type"]
                 if kind == "admitted":
+                    if self._computer is not None and "computer" in cell.tool_catalog:
+                        cell.computer = self._computer
+                        try:
+                            cell.computer.cell_started(
+                                cell.cell_id, cell.snapshot, cell.cancelled
+                            )
+                        except Exception as error:
+                            cell.cancelled.set()
+                            await self._safe_send(
+                                {
+                                    "type": "fail",
+                                    "cell_id": cell.cell_id,
+                                    "error": {
+                                        "name": "ComputerError",
+                                        "message": str(error),
+                                    },
+                                }
+                            )
                     cell.admitted.set_result(None)
                 elif kind == "rejected":
                     cell.admitted.set_exception(
@@ -392,7 +432,10 @@ class CodeModeHost:
                         )
                     else:
                         self._append_output(
-                            cell, _Output(message["record"], message["charge"])
+                            cell,
+                            self._guest_output(
+                                cell, message["record"], message["charge"]
+                            ),
                         )
                 elif kind in ("call", "prepare", "name_hint"):
                     self._accept_request(cell, message)
@@ -489,7 +532,7 @@ class CodeModeHost:
         invoke: CodeModeInvoke,
         decision_available: bool,
         prepare_batch: CodeModePrepareBatch | None = None,
-    ) -> str:
+    ) -> CodeModeCellSnapshot:
         if type(decision_available) is not bool:
             raise CodeModeError(
                 "invalid_availability",
@@ -547,7 +590,10 @@ class CodeModeHost:
             "source": source,
             "decision_available": decision_available,
             "run_agent_fields": run_agent_fields,
-            "tool_names": list(catalog),
+            "tool_names": [name for name in catalog if name != "computer"],
+            "computer_methods": list(COMPUTER_METHODS)
+            if "computer" in catalog
+            else None,
             "catalog_bytes": len(catalog_json.encode("utf-8")) + 256,
         }
         if _bytes(command) > self.limits.cell_bytes + self.limits.control_bytes:
@@ -565,7 +611,32 @@ class CodeModeHost:
             else:
                 await self.stop(cell_id)
             raise
-        return cell_id
+        # A silent, very short program can already be retired by the reader.
+        # Capture its state here, before dropping the launching owner's reference.
+        return self._snapshot(cell)
+
+    async def wait_for_launch(
+        self, admitted: CodeModeCellSnapshot, yield_time_ms: int
+    ) -> CodeModeCellSnapshot:
+        """Share one exec_cell yield budget between the VM and output ingress."""
+        cell = self._cells.get(admitted.cell_id)
+        if cell is None or not yield_time_ms:
+            return admitted
+        # The queue owner keeps the head in cell.output until it confirms
+        # ingress. Never consume it here or wait for the next provider request.
+        # Late child effects settle independently, as for manage_cell(wait).
+        try:
+            async with asyncio.timeout(yield_time_ms / 1000):
+                while (
+                    cell.state not in _TERMINAL
+                    or cell.output
+                    or cell.computer_finish is not None
+                ):
+                    cell.changed.clear()
+                    await cell.changed.wait()
+        except TimeoutError:
+            pass
+        return self._snapshot(cell)
 
     def _accept_request(self, cell: _Cell, message: dict[str, object]) -> None:
         # No await between the live-cell decision and recording accepted submission.
@@ -617,18 +688,28 @@ class CodeModeHost:
                 if (
                     set(arguments) != {"kind", "name"}
                     or type(arguments["name"]) is not str
-                    or arguments["kind"] not in ("tool", "assignment")
+                    or arguments["kind"] not in ("tool", "assignment", "computer")
                 ):
                     raise CodeModeError(
                         "invalid_arguments", "Invalid name hint request"
                     )
-                candidates = (
-                    cell.tool_catalog
-                    if arguments["kind"] == "tool"
-                    else cell.tool_catalog["run_agent"]["parameters"]["properties"][
-                        "members"
-                    ]["items"]["properties"]["parameters"]["properties"]
-                )
+                if arguments["kind"] == "tool":
+                    candidates = cell.tool_catalog.keys() - {"computer"}
+                elif (
+                    arguments["kind"] == "computer" and "computer" in cell.tool_catalog
+                ):
+                    candidates = COMPUTER_METHODS
+                elif (
+                    arguments["kind"] == "assignment"
+                    and "run_agent" in cell.tool_catalog
+                ):
+                    candidates = cell.tool_catalog["run_agent"]["parameters"][
+                        "properties"
+                    ]["members"]["items"]["properties"]["parameters"]["properties"]
+                else:
+                    raise CodeModeError(
+                        "invalid_arguments", "Unavailable name directory"
+                    )
                 result = CodeModeToolResult(
                     value=suggest_name(arguments["name"], candidates)
                 )
@@ -651,6 +732,12 @@ class CodeModeHost:
                     raise CodeModeError(
                         "tool_unavailable", "Tool is not in this cell's frozen catalog"
                     )
+                if (
+                    name == "computer"
+                    and cell.computer
+                    and message.get("rejected_selection")
+                ):
+                    cell.computer.select_failed(cell.cell_id)
                 if name == "run_agent":
                     from pulsara_agent.conversation_kernel.subagents.collaboration_contracts import (
                         validate_batch_identities,
@@ -685,7 +772,11 @@ class CodeModeHost:
                     cell.agent_message_cursors,
                     cell.cancelled,
                 )
-                result = await cell.invoke(invocation)
+                pending.invocation = invocation
+                try:
+                    result = await cell.invoke(invocation)
+                finally:
+                    pending.invocation = None
             async with cell.delivery_lock:
                 if cell.state not in _TERMINAL:
                     try:
@@ -796,6 +887,25 @@ class CodeModeHost:
         reservation = cell.reservations.pop(key, None)
         if reservation is not None and not reservation.done():
             reservation.set_result(message["accepted"])
+
+    async def retain_data(self, cell_id: str, size: int) -> bool:
+        """Share existing VM working-data admission with native desktop transfers."""
+        cell = self._cells.get(cell_id)
+        if cell is None:
+            return False
+        reservation = asyncio.create_task(self._retain_data(cell, size))
+        try:
+            return await asyncio.shield(reservation)
+        except asyncio.CancelledError:
+            if await reservation:
+                await self.release_data(cell_id, size)
+            raise
+
+    async def release_data(self, cell_id: str, size: int) -> None:
+        if size > 0 and cell_id in self._cells:
+            await self._safe_send(
+                {"type": "release", "cell_id": cell_id, "bytes": size}
+            )
 
     async def _retain_data(self, cell: _Cell, size: int) -> bool:
         if size <= 0:
@@ -1139,6 +1249,7 @@ class CodeModeHost:
             MappingProxyType(frozen),
             cell.snapshot,
             datetime.now(timezone.utc),
+            computer_output=item.computer_output,
         )
         if self._output_preparer is not None:
             if self._output_quoter is not None:
@@ -1186,9 +1297,19 @@ class CodeModeHost:
                 "invalid_observation",
                 "A live output must remain pending until accepted",
             )
+        if accepted and lease.computer_output is not None and lease.content is not None:
+            try:
+                lease.computer_output.bind(lease.content)
+            except Exception:
+                # Queue acceptance already settled. A failed local association
+                # cannot invalidate it or ask for another delivery.
+                logging.getLogger(__name__).exception(
+                    "Could not match accepted desktop output in Cell %s", cell.cell_id
+                )
         item = cell.output.popleft()
         assert item.record_sequence == lease.record_sequence
         cell.output_lease = None
+        cell.changed.set()
         if item.charge:
             await self._safe_send(
                 {"type": "release", "cell_id": cell.cell_id, "bytes": item.charge}
@@ -1244,9 +1365,9 @@ class CodeModeHost:
         return failure
 
     async def wait_state(
-        self, cell_id: str, yield_time_ms: int = 1_000
+        self, cell_id: str, yield_time_ms: int = MANAGE_CELL_DEFAULT_YIELD_MS
     ) -> dict[str, object]:
-        if type(yield_time_ms) is not int or not 0 <= yield_time_ms <= 30_000:
+        if type(yield_time_ms) is not int or not 0 <= yield_time_ms <= CELL_MAX_YIELD_MS:
             raise CodeModeError(
                 "invalid_arguments", "yield_time_ms must be between 0 and 30000"
             )
@@ -1265,7 +1386,66 @@ class CodeModeHost:
             value["error"] = dict(cell.error)
         return value
 
+    async def _finish_computer(self, cell: _Cell, success: bool) -> None:
+        assert cell.computer is not None
+        try:
+            reminder = await cell.computer.cell_finished(cell.cell_id, success=success)
+            if (
+                success
+                and reminder
+                and reminder != cell.shown_reminder
+                and not cell.explicitly_stopped
+                and cell.state == "completed"
+            ):
+                record = {
+                    "kind": "log",
+                    "values": [{"type": "text", "value": reminder}],
+                }
+                charge = _bytes(record) + 256
+                if not await self._retain_data(cell, charge):
+                    raise CodeModeError(
+                        "resource_exhausted",
+                        "Cannot deliver held-input warning. " + reminder,
+                    )
+                if cell.explicitly_stopped or cell.state != "completed":
+                    await self.release_data(cell.cell_id, charge)
+                else:
+                    self._append_output(cell, _Output(record, charge))
+        except Exception as error:
+            cell.state = "failed"
+            self._record_error(cell, {"name": "ComputerError", "message": str(error)})
+        finally:
+            try:
+                await self._collect(cell)
+            finally:
+                if cell.computer_finish is asyncio.current_task():
+                    cell.computer_finish = None
+                    cell.changed.set()
+                    # Stop can also win while the existing outcome saver awaits.
+                    if success and cell.explicitly_stopped:
+                        await self._collect(cell)
+
     async def _collect(self, cell: _Cell) -> None:
+        # The reader must keep servicing cancellation, other Cells and retain
+        # replies while native cleanup runs. Never wait here for unread output.
+        if cell.computer is not None and cell.state in _TERMINAL:
+            if (
+                cell.computer_finish is not None
+                and cell.computer_finish is not asyncio.current_task()
+            ):
+                return
+            success = cell.state == "completed" and not cell.explicitly_stopped
+            if cell.computer_success != success:
+                if any(item.tool_name == "computer" for item in cell.pending.values()):
+                    return
+                # Stop or definite output rejection may follow VM completion.
+                # In that case only this Cell's retained inputs are released.
+                cell.computer_success = success
+                cell.computer_finish = asyncio.create_task(
+                    self._finish_computer(cell, success),
+                    name=f"computer:{cell.cell_id}",
+                )
+                return
         if (
             self._cells.get(cell.cell_id) is cell
             and not cell.collecting
@@ -1304,6 +1484,7 @@ class CodeModeHost:
             item.charge for item in cell.output if item is not retained
         )
         cell.output = deque(() if retained is None else (retained,))
+        cell.changed.set()
 
     def mark_turn_stopped(self, turn_id: str) -> None:
         for cell in tuple(self._cells.values()):
@@ -1333,6 +1514,8 @@ class CodeModeHost:
         if cell.error is not None:
             value['error'] = dict(cell.error)
         await self._collect(cell)
+        while cell.computer_finish is not None:
+            await asyncio.shield(cell.computer_finish)
         if cell.output_lease is not None:
             self._wake_output()
         return value
@@ -1372,12 +1555,18 @@ class CodeModeHost:
                 "pending_calls": cell.pending_calls,
             }
             for cell in sorted(self._cells.values(), key=lambda item: item.cell_id)
-            if (cell.state not in _TERMINAL or cell.output or cell.pending)
+            if (
+                cell.state not in _TERMINAL
+                or cell.output
+                or cell.pending
+                or cell.computer_finish
+            )
         )
 
     def has_live_cells(self) -> bool:
         return any(
-            cell.state not in _TERMINAL or cell.pending for cell in self._cells.values()
+            cell.state not in _TERMINAL or cell.pending or cell.computer_finish
+            for cell in self._cells.values()
         )
 
     @property
@@ -1392,6 +1581,8 @@ class CodeModeHost:
     def physical_close_complete(self) -> bool:
         return (
             self.local_children_stopped
+            and self._computer is None
+            and all(cell.computer_finish is None for cell in self._cells.values())
             and all(
                 pending.task is None or pending.task.done()
                 for cell in self._cells.values()
@@ -1421,6 +1612,10 @@ class CodeModeHost:
         ]
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if self._computer is not None:
+            for cell in tuple(self._cells.values()):
+                while cell.computer_finish is not None:
+                    await asyncio.shield(cell.computer_finish)
         if self._process is not None:
             if self._process.stdin is not None:
                 self._process.stdin.close()
@@ -1440,3 +1635,6 @@ class CodeModeHost:
             for key, cell in self._cells.items()
             if cell.output_lease is not None
         }
+        if self._computer is not None:
+            await self._computer.aclose()
+            self._computer = None

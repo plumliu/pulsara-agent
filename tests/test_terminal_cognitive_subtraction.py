@@ -266,9 +266,8 @@ def test_stale_descriptor_is_refused_and_surface_handoff_keeps_live_owners(
                 plan,
                 selection=replace(plan.selection, direct_tool_surface=stale_surface),
             )
-            with pytest.raises(
-                RuntimeError, match="planned builtin descriptor drifted"
-            ):
+            assert stale_surface.surface_fingerprint != plan.direct_tool_surface.surface_fingerprint
+            with pytest.raises(RuntimeError):
                 prepare(plan=stale_plan, builtin=captured["builtin"])
             assert (
                 tuple(spec.canonical_bytes for spec in first.model_surface.tool_specs)
@@ -280,8 +279,7 @@ def test_stale_descriptor_is_refused_and_surface_handoff_keeps_live_owners(
                 work_turn_id="turn:gc7de6qlnst5d77yis7utsj2xu",
             )
             payload = json.loads(handoff.text.split("\n", 1)[0])
-            assert payload["terminal_processes"][0]["target"]["process_id"] == pid
-            assert "terminal_session_id" not in handoff.text
+            assert payload["terminal_processes"][0]["target"] == {"kind": "PROCESS", "process_id": pid}
             successor = prepare_test_direct_tool_surface(port)
             borrow = port.borrow_tool_surface(successor)
             try:

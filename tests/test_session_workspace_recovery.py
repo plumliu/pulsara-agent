@@ -5,10 +5,12 @@ from __future__ import annotations
 from pulsara_agent.identity import random_id
 
 import asyncio
+import json
 import shutil
 from time import monotonic
 
 import pytest
+import yaml
 
 from pulsara_agent.conversation_kernel.host import (
     KernelHostCore,
@@ -17,7 +19,7 @@ from pulsara_agent.conversation_kernel.host import (
 from pulsara_agent.conversation_kernel.repository import ConversationKernelRepository
 from pulsara_agent.conversation_kernel.repository_errors import SessionWriterConflict
 from pulsara_agent.conversation_kernel.workspace import WorkspaceExecutionGate
-from pulsara_agent.llm.input import PromptContent
+from pulsara_agent.llm.input import MessageRole, PromptContent, join_text_content
 from pulsara_agent.primitives.permission import PermissionMode
 from pulsara_agent.terminal_protocol.generated_v3 import terminal_kernel_v3_pb2 as wire
 from pulsara_agent.conversation_kernel.host import default_permission_policy
@@ -32,6 +34,24 @@ from pulsara_agent.workspace_identity import (
 from tests.support.model_config import test_model_runtime, test_model_binding
 from tests.support.postgres import verified_postgres_provider
 from tests.test_stage2_kernel_host_dogfood import _DogfoodModelPort, _SteerModelPort
+
+
+def _observations(messages):
+    for message in messages:
+        if message.role is not MessageRole.USER:
+            continue
+        try:
+            payload = json.loads(join_text_content(message.content))
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and "pulsara_runtime_observation" in payload:
+            yield payload["pulsara_runtime_observation"]
+
+
+def _assert_restoration(messages, root):
+    observations = list(_observations(messages))
+    assert [item["source"] for item in observations].count("USER_ACTIONS") == 1
+    assert any(str(root) in part["text"] for item in observations for part in item["body"])
 
 
 @pytest.mark.parametrize("kind", ["project", "transient"])
@@ -304,8 +324,7 @@ def test_running_response_settles_but_accepted_queue_waits_for_directory(
                 assert monotonic() < deadline
                 await asyncio.sleep(0.01)
             assert len(model.requests) == 2
-            assert "USER_ACTIONS" in str(model.requests[1].compiled_input.messages)
-            assert str(root) in str(model.requests[1].compiled_input.messages)
+            _assert_restoration(model.requests[1].compiled_input.messages, root)
             assert session._pending_workspace_recreated is None
         finally:
             await core.close_session(session.host_session_id)
@@ -323,7 +342,7 @@ def test_unlaunched_tool_rejected_and_workspace_feedback_waits_for_new_input(
     from pulsara_agent.conversation_kernel import host as host_module
     from pulsara_agent.terminal_protocol.canonical_v3 import CanonicalProtocolReader
     from tests.support.model_stream import _tool_call, _text
-    from pulsara_agent.llm.input import MessageRole, join_text_content
+    from pulsara_agent.conversation_kernel.tool_outputs import PostgresToolOutputReadPort
 
     monkeypatch.setenv("PULSARA_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(
@@ -412,17 +431,24 @@ def test_unlaunched_tool_rejected_and_workspace_feedback_waits_for_new_input(
                 for message in second.messages
                 if message.role is MessageRole.TOOL_RESULT
             )
-            body = join_text_content(tool_result.content)
-            assert "\nmeta:\n  status: ERROR\n" in body
-            assert "工作目录不可用，此工具未执行。" in body
-            assert "USER_ACTIONS" not in str(second.messages)
+            entry = tool_entries[0]
+            assert tool_result.tool_call_id == entry.tool_result.tool_call_id
+            payload = PostgresToolOutputReadPort(
+                session.repository.connection_provider,
+                session_id=session.session_id,
+                workspace_id=session.workspace.workspace_key,
+            ).read_result({"kind": "SESSION_ENTRY", "entry_id": entry.entry_id}).value
+            header, content = join_text_content(tool_result.content).split("\ncontent:\n", 1)
+            assert yaml.safe_load(header)["meta"]["status"] == payload["meta"]["status"] == "ERROR"
+            diagnostic, = payload["content"]
+            assert diagnostic["type"] == "text" and diagnostic["value"] in content
+            assert all(item["source"] != "USER_ACTIONS" for item in _observations(second.messages))
             assert session._pending_workspace_recreated is not None
             follow_up = await session.run_turn(PromptContent.text("Continue after restoring the workspace."))
             assert follow_up.final_text == "RESTORED_OK"
             third = model._delegate.requests[-1].compiled_input
             assert third.messages[: len(second.messages)] == second.messages
-            assert "USER_ACTIONS" in str(third.messages[len(second.messages):])
-            assert str(root) in str(third.messages[len(second.messages):])
+            _assert_restoration(third.messages[len(second.messages):], root)
             assert session._pending_workspace_recreated is None
         finally:
             await core.close_session(session.host_session_id)

@@ -13,7 +13,7 @@ async def _start(host):
     async def invoke(_):
         return CodeModeToolResult(value={})
 
-    return await host.start(
+    return (await host.start(
         source="console.log('available');",
         source_exec_attempt_id=random_id("attempt"),
         turn_id=random_id("turn"),
@@ -21,7 +21,7 @@ async def _start(host):
         tool_catalog={"decide": {}},
         invoke=invoke,
         decision_available=False,
-    )
+    )).cell_id
 
 
 async def _terminal(host, cell_id):
@@ -487,9 +487,12 @@ def test_cell_observer_missing_from_bound_subagent_is_not_silently_ignored(tmp_p
         )
         code = CodeModeHost()
         try:
-            port.bind_subagent_port(SimpleNamespace())
-            with pytest.raises(AttributeError, match="bind_cell_observer"):
+            subagent = SimpleNamespace()
+            port.bind_subagent_port(subagent)
+            with pytest.raises(AttributeError) as missing:
                 port.bind_code_mode_port(code)
+            assert missing.value.obj is subagent
+            assert missing.value.name == "bind_cell_observer"
         finally:
             await port.aclose()
             await code.aclose()

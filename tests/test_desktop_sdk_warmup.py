@@ -1,6 +1,7 @@
 """Dependency preparation does not own shell readiness or orphan import workers."""
 
 import asyncio
+import logging
 from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
@@ -73,9 +74,9 @@ def test_oauth_first_use_publishes_one_owner_and_close_prevents_recreation(tmp_p
         credential_boundary=service.credential_boundary, open_browser=browser)
     asyncio.run(service.aclose())
     assert closed == [owners[0]]
-    with pytest.raises(RuntimeError, match="service is closed"):
+    with pytest.raises(RuntimeError):
         _ = service.oauth
-    assert len(created) == 1
+    assert len(created) == 1 and closed == [owners[0]]
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -84,6 +85,7 @@ def test_sdk_warmup_keeps_http_available_and_close_joins_the_sequential_worker(t
     release = {name: Event() for name in entered}
     finished = []
     threads = []
+    failures = {name: ImportError(name) for name in entered}
 
     def load(name):
         if name in entered:
@@ -92,7 +94,7 @@ def test_sdk_warmup_keeps_http_available_and_close_joins_the_sequential_worker(t
             assert release[name].wait(5)
             finished.append(name)
             if failed:
-                raise ImportError(name + " unavailable")
+                raise failures[name]
 
     monkeypatch.setattr(application, "import_module", load)
 
@@ -134,7 +136,10 @@ def test_sdk_warmup_keeps_http_available_and_close_joins_the_sequential_worker(t
             await app.aclose()
 
     asyncio.run(exercise())
-    assert sum("SDK background import failed" in record.message for record in caplog.records) == (2 if failed else 0)
+    logged = [record.exc_info[1] for record in caplog.records
+              if record.name == application.__name__ and record.levelno == logging.WARNING
+              and record.exc_info and isinstance(record.exc_info[1], ImportError)]
+    assert logged == (list(failures.values()) if failed else [])
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
@@ -253,7 +258,7 @@ def test_oauth_close_between_worker_result_and_async_resume_rejects_the_closed_o
         return manager
 
     monkeypatch.setattr(mcp_management.asyncio, "to_thread", close_after_worker)
-    with pytest.raises(RuntimeError, match="service is closed"):
+    with pytest.raises(RuntimeError):
         asyncio.run(service.authorize(LocalMcpTarget("fixture")))
     assert begun == []
     assert closed == [service._oauth]

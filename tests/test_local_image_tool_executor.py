@@ -314,7 +314,10 @@ def test_view_image_physical_failure_is_independent_of_model_modality(
                 "kind": "PATH",
                 "path": "missing.png",
             }
-            assert "无法读取图片" in result.content.content[0].value
+            diagnostic, = result.content.content
+            assert diagnostic.type == "text"
+            assert result.content.public_fields["target"]["path"] in diagnostic.value
+            assert result.physical_observation is not None and not result.pending_images
         finally:
             borrow.close()
             await port.aclose(timeout_seconds=2)
@@ -566,7 +569,11 @@ def test_cancelling_concurrent_view_segment_drains_started_calls() -> None:
     ],
 )
 def test_html_view_image_uses_production_static_owner(tmp_path, monkeypatch, mode):
+    from base64 import b64decode, b64encode
     from io import BytesIO
+    from urllib.parse import urlsplit
+
+    import html5lib
     from PIL import Image
     from pulsara_agent.conversation_kernel.visualization_screenshot import (
         VisualizationScreenshotError,
@@ -613,11 +620,12 @@ def test_html_view_image_uses_production_static_owner(tmp_path, monkeypatch, mod
             assistant_entry_id=derive_id("entry", "html-test"),
         )
         rendered = []
+        deadline_error = VisualizationScreenshotError("PREVIEW_DEADLINE_EXPIRED")
 
         async def screenshot(html, *, deadline_monotonic):
             rendered.append(html)
             if mode == "deadline":
-                raise VisualizationScreenshotError("PREVIEW_DEADLINE_EXPIRED")
+                raise deadline_error
             return output.getvalue()
 
         port._visualization_screenshots.render = screenshot
@@ -643,21 +651,41 @@ def test_html_view_image_uses_production_static_owner(tmp_path, monkeypatch, mod
             )
             if mode in {"success", "dependencies", "text_only"}:
                 assert result.state == "SUCCESS"
+                html, = rendered
+                document = html5lib.parse(html, namespaceHTMLElements=False)
                 if mode == "dependencies":
-                    assert b"data:image/png;base64," in rendered[0]
-                    assert b"data:text/css;charset=utf-8;base64," in rendered[0]
-                    assert b"data:text/javascript;charset=utf-8;base64," in rendered[0]
+                    def embedded(tag, attr, mime):
+                        url = urlsplit(document.find(f".//{tag}").attrib[attr])
+                        assert url.scheme == "data"
+                        metadata, encoded = url.path.split(",", 1)
+                        assert metadata.split(";") == [*mime, "base64"]
+                        return b64decode(encoded, validate=True)
+
+                    image = embedded("img", "src", ["image/png"])
+                    assert image == output.getvalue()
+                    css = embedded("link", "href", ["text/css", "charset=utf-8"])
+                    assert b64encode(image) in css
+                    js = embedded("script", "src", ["text/javascript", "charset=utf-8"])
+                    assert js == (tmp_path / "app.js").read_bytes()
+                else:
+                    assert document.find(".//h1").text == "x" * 10000
                 assert [part.type for part in result.content.content] == [
                     "text",
                     "image",
                 ]
-                assert result.pending_images[0].immutable_bytes == output.getvalue()
-                assert "HTML静态截图" in result.content.content[0].value
+                screenshot_image, = result.pending_images
+                assert screenshot_image.immutable_bytes == output.getvalue()
+                assert result.content.content[1].value == {
+                    "kind": "IMAGE_REF", "image_ref": screenshot_image.image_ref
+                }
+                assert result.content.public_fields["target"] == {"kind": "PATH", "path": path.name}
             else:
                 assert result.state == "APPLICATION_ERROR"
-                assert all(part.type == "text" for part in result.content.content)
+                diagnostic, = result.content.content
+                assert diagnostic.type == "text" and not result.pending_images
                 if mode == "deadline":
-                    assert "PREVIEW_DEADLINE_EXPIRED" in result.content.content[0].value
+                    assert len(rendered) == 1
+                    assert str(deadline_error) in diagnostic.value
             if mode in {"missing", "dependency_missing", "preparation_deadline"}:
                 assert not rendered
         finally:

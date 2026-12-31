@@ -51,7 +51,7 @@ function fixture(options: {
   const failures: string[] = [];
   const handlers = new Map<string, (event: unknown, value?: unknown) => Promise<unknown>>();
   const dialogOptions: { defaultPath: string; properties: string[] }[] = [];
-  const confirmations: {message: string; detail: string}[] = [];
+  const confirmations: Electron.MessageBoxOptions[] = [];
   const composition: {
     titleBarStyle?: string;
     titleBarOverlay?: {height: number; color: string; symbolColor: string};
@@ -168,8 +168,9 @@ function fixture(options: {
     }
   }
   const electron = {
-    app, BrowserWindow: Window,
-    dialog: { showErrorBox(_title: string, message: string) { failures.push(message); }, async showMessageBox(_parent: Window, input: typeof confirmations[number]) {
+    app, BrowserWindow: Window, powerMonitor:new EventEmitter(),
+    dialog: { showErrorBox(_title: string, message: string) { failures.push(message); }, async showMessageBox(parent: Window, input: typeof confirmations[number]) {
+      assert.equal(parent, Window.current);
       confirmations.push(input);
       return {response:options.confirmRestart ? 1 : 0};
     }, async showOpenDialog(parent: Window, input: typeof dialogOptions[number]) {
@@ -498,13 +499,15 @@ for (const failed of [false, true]) {
 }
 
 test('quit retains PostgreSQL when runtime execution has not physically stopped', async () => {
-  const value = fixture({stopFailure:new Error('kernel still running'), stopStillRunning:true});
+  const stopFailure = new Error('kernel still running');
+  const value = fixture({stopFailure, stopStillRunning:true});
   value.previous.resolve(); value.database.resolve(); value.cover.resolve();
   await value.ready;
   await value.handlers.get('desktop:quit')!(value.trustedEvent());
   assert.equal(value.calls.includes('database-stopped'), false);
   assert.equal(value.calls.includes('exit:0'), false);
-  assert.deepEqual(value.failures, ['退出尚未完成：kernel still running']);
+  assert.equal(value.failures.length, 1);
+  assert.ok(value.failures[0].includes(stopFailure.message));
 });
 
 for (const confirmRestart of [false, true]) {
@@ -514,8 +517,11 @@ for (const confirmRestart of [false, true]) {
     await value.ready;
     await value.handlers.get('desktop:restart-workbench')!(value.trustedEvent());
     assert.equal(value.confirmations.length, 1);
-    assert.match(value.confirmations[0].detail, /会中断其他正在运行的任务/);
-    assert.match(value.confirmations[0].detail, /结果不明的操作不会自动重做/);
+    const prompt = value.confirmations[0];
+    assert.equal(prompt.type, 'warning');
+    assert.equal(prompt.buttons?.length, 2);
+    assert.equal(prompt.cancelId, 0);
+    assert.equal(prompt.defaultId, prompt.cancelId);
     assert.equal(value.calls.filter(call => call === 'child-spawned').length, confirmRestart ? 2 : 1);
     assert.equal(value.calls.includes('kernel-stopped'), confirmRestart);
     assert.equal(value.calls.includes('database-stopped'), false);
@@ -529,10 +535,10 @@ test('workbench restart rejects startup and foreign renderer requests', async ()
   const value = fixture({confirmRestart:true});
   value.previous.resolve(); value.database.resolve(); value.cover.resolve();
   await value.ready;
-  assert.throws(() => value.handlers.get('desktop:restart-workbench')!({}), /无效的桌面请求来源/);
+  assert.throws(() => value.handlers.get('desktop:restart-workbench')!({}), {name:'Error'});
   const event = value.trustedEvent();
   event.senderFrame.url = 'https://untrusted.example/';
-  assert.throws(() => value.handlers.get('desktop:restart-workbench')!(event), /此页面不能调用桌面接口/);
+  assert.throws(() => value.handlers.get('desktop:restart-workbench')!(event), {name:'Error'});
   assert.equal(value.confirmations.length, 0);
   assert.equal(value.calls.includes('kernel-stopped'), false);
 });
@@ -546,21 +552,23 @@ test('native text edits are limited to the trusted focused workbench', async () 
   await edit(event, 'cut');
   await edit(event, 'copy');
   await edit(event, 'paste');
-  assert.throws(() => edit(event, 'selectAll'), /无效的文本编辑操作/);
-  assert.throws(() => edit({ ...event, senderFrame: {url: event.senderFrame.url} }, 'paste'), /无效的桌面请求来源/);
+  assert.throws(() => edit(event, 'selectAll'), {name:'Error'});
+  assert.throws(() => edit({ ...event, senderFrame: {url: event.senderFrame.url} }, 'paste'), {name:'Error'});
   event.sender.focusedFrame = {url: 'https://untrusted.example/'};
-  assert.throws(() => edit(event, 'paste'), /工作台编辑区域已失去焦点/);
+  assert.throws(() => edit(event, 'paste'), {name:'Error'});
   assert.deepEqual(value.calls.filter(call => call.startsWith('edit-')), ['edit-cut', 'edit-copy', 'edit-paste']);
 });
 
 test('workbench restart cannot reopen while the previous runtime remains active', async () => {
-  const value = fixture({confirmRestart:true, stopStillRunning:true, stopFailure:new Error('kernel still running')});
+  const stopFailure = new Error('kernel still running');
+  const value = fixture({confirmRestart:true, stopStillRunning:true, stopFailure});
   value.previous.resolve(); value.database.resolve(); value.cover.resolve();
   await value.ready;
   await value.handlers.get('desktop:restart-workbench')!(value.trustedEvent());
   assert.equal(value.calls.filter(call => call === 'child-spawned').length, 1);
   assert.equal(value.calls.includes('database-stopped'), false);
-  assert.deepEqual(value.failures, ['工作台重启未完成：kernel still running']);
+  assert.equal(value.failures.length, 1);
+  assert.ok(value.failures[0].includes(stopFailure.message));
 });
 
 test('Windows restart stops the runtime but does not replace an unretired backend Session', async () => {
@@ -620,11 +628,12 @@ for (const eligible of [true, false]) test(`reset requires typed startup eligibi
   value.previous.resolve(); value.database.resolve(); value.cover.resolve();
   await value.ready;
   const reset = value.handlers.get('desktop:reset-local-data')!;
-  await assert.rejects(reset(value.trustedEvent(), false), /勾选/);
-  assert.equal(value.calls.includes('reset-home'), false);
+  const before = [...value.calls];
+  await assert.rejects(reset(value.trustedEvent(), false), {name:'Error'});
+  assert.deepEqual(value.calls, before);
   if (!eligible) {
-    await assert.rejects(reset(value.trustedEvent(), true), /不兼容/);
-    assert.equal(value.calls.includes('reset-home'), false);
+    await assert.rejects(reset(value.trustedEvent(), true), {name:'Error'});
+    assert.deepEqual(value.calls, before);
     return;
   }
   await reset(value.trustedEvent(), true);
@@ -636,11 +645,12 @@ for (const eligible of [true, false]) test(`reset requires typed startup eligibi
 });
 
 test('failed data deletion stays on error page and never restarts the kernel', async () => {
-  const value = fixture({startupFailure:Object.assign(new Error('old data'), {resetRequired:true}), resetFailure:new Error('cannot stop database')});
+  const resetFailure = new Error('cannot stop database');
+  const value = fixture({startupFailure:Object.assign(new Error('old data'), {resetRequired:true}), resetFailure});
   value.previous.resolve(); value.database.resolve(); value.cover.resolve();
   await value.ready;
   await value.handlers.get('desktop:reset-local-data')!(value.trustedEvent(), true);
   assert.equal(value.calls.filter(call => call === 'child-spawned').length, 1);
   assert.equal(value.calls.includes('clear-storage'), false);
-  assert.match(value.failures.at(-1)!, /重置未完成.*cannot stop database/);
+  assert.ok(value.failures.at(-1)?.includes(resetFailure.message));
 });

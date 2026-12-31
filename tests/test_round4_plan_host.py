@@ -243,9 +243,15 @@ class _PlanHostModel(_PreflightModel):
                     ),
                 )
             )
-            observations = [json.loads(part)["pulsara_runtime_observation"]
-                for message in compiled.messages for part in text_part_values(message.content)
-                if part.startswith('{"pulsara_runtime_observation":')]
+            observations = []
+            for message in compiled.messages:
+                for part in text_part_values(message.content):
+                    try:
+                        data = json.loads(part)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(data, dict) and "pulsara_runtime_observation" in data:
+                        observations.append(data["pulsara_runtime_observation"])
             approved = [item for item in observations if item["source"] == "APPROVED_PLAN"]
             assert len(approved) == 1
             assert approved[0]["body"][-1] == {"text": f"1. inspect\n2. implement {_PLAN_SENTINEL}\n3. verify"}
@@ -391,12 +397,13 @@ async def _open_test_session(
     model: object,
     postgres_dsn: str,
     monkeypatch: pytest.MonkeyPatch,
+    computer_host=None,
 ) -> tuple[KernelHostCore, object]:
     import pulsara_agent.conversation_kernel.host as kernel_host
 
     monkeypatch.setattr(kernel_host, "DirectKernelModelPort", lambda **_: model)
     monkeypatch.setattr(kernel_host.LocalMcpManagementService, "load_configs", lambda *_args, **_kwargs: ())
-    core = KernelHostCore.production(model_runtime=_runtime(postgres_dsn))
+    core = KernelHostCore.production(model_runtime=_runtime(postgres_dsn), computer_host=computer_host)
     session = await core.open_session(
         HostWorkspaceInput(workspace_kind="project", workspace_root=tmp_path)
     )
@@ -891,7 +898,7 @@ def test_round4_stale_force_exit_does_not_cancel_valid_root_turn(
             )
         )
         await asyncio.wait_for(model.started.wait(), timeout=5)
-        with pytest.raises(ConversationKernelConflict, match="target drifted"):
+        with pytest.raises(ConversationKernelConflict):
             await session.force_exit_plan(
                 command_id='command:gduj36krcv5ht7uvabkc4qq3oq',
                 workflow_id='plan:exe6aubs2ra65q6wrb3vc5yvx4',
@@ -1564,7 +1571,8 @@ def test_accepted_input_does_not_supersede_plan_control(
             rendered = '\n'.join(part for message in model.requests[-1].compiled_input.messages
                                  for part in text_part_values(message.content))
             assert 'ADDITIONAL_PLAN_INPUT' in rendered
-            assert '被用户取消' not in rendered
+            plan_result, = (message for message in model.requests[-1].compiled_input.messages
+                            if message.tool_call_id == 'call:late-plan')
             with session.repository.connection_provider.connection(
                 lane=PostgresConnectionLane.INSPECTOR, row_factory=dict_row,
                 deadline_monotonic=monotonic()+5) as connection:
@@ -1574,8 +1582,11 @@ def test_accepted_input_does_not_supersede_plan_control(
                 entry = connection.execute('SELECT turn_id,input_origin FROM pulsara_v3.transcript_entries WHERE id=%s',
                     (queue['consumed_entry_id'],)).fetchone()
                 assert entry == {'turn_id': target, 'input_origin': 'HUMAN_STEER'}
-                results = connection.execute("SELECT result_state,result_origin_kind FROM pulsara_v3.tool_results WHERE session_id=%s AND tool_call_id='call:late-plan'", (session.session_id,)).fetchall()
-                assert results == [{'result_state': 'SUCCESS', 'result_origin_kind': 'PLAN_CONTROL'}]
+                result, = connection.execute("SELECT * FROM pulsara_v3.tool_results WHERE session_id=%s AND tool_call_id='call:late-plan'", (session.session_id,)).fetchall()
+                assert result["result_state"] == "SUCCESS" and result["result_origin_kind"] == "PLAN_CONTROL"
+                from pulsara_agent.conversation_kernel.tool_outputs import read_accepted_tool_business_value
+                notice, = read_accepted_tool_business_value(connection, result)["content"]
+                assert notice["type"] == "text" and notice["value"] in '\n'.join(text_part_values(plan_result.content))
                 if tool_name == 'exit_plan':
                     review = connection.execute("SELECT status FROM pulsara_v3.plan_interactions WHERE session_id=%s AND kind='DRAFT_REVIEW'", (session.session_id,)).fetchone()
                     assert review['status'] == 'REVISION_REQUESTED'

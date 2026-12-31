@@ -5,6 +5,7 @@ import asyncio
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -13,6 +14,7 @@ from referencing.exceptions import Unresolvable
 
 from pulsara_agent.conversation_kernel.mcp.schema import (
     LOCAL_MCP_SCHEMA_REGISTRY,
+    McpOutputSchemaMismatch,
     McpSchemaEvaluationFailure,
     mcp_schema_validator,
     validate_mcp_arguments,
@@ -313,8 +315,9 @@ def test_real_sdk_distinguishes_explicit_null_from_unset(
                 turn_id="turn:fugd2z4wkqsu77svw4oie5ktvy", tool_call_id="call:null",
             )
             permit.mark_attempt_accepted()
-            result = await executor.invoke(permit, {})
-            body = json.loads(result.content) if result.kind == "TOOL" else result.content.decode("utf-8")
+            client = executor.lease._slot.client
+            with patch.object(client, "diagnostic_message", wraps=client.diagnostic_message) as diagnostic:
+                result = await executor.invoke(permit, {})
             success = output_schema is None or (
                 protocol == "2026-07-28"
                 and "structuredContent" in response
@@ -322,12 +325,16 @@ def test_real_sdk_distinguishes_explicit_null_from_unset(
             )
             assert result.state == ("SUCCESS" if success else "SYSTEM_ERROR")
             if success:
+                assert result.kind == "TOOL"
+                body = json.loads(result.content)
                 assert ("structuredContent" in body) == ("structuredContent" in response)
                 if "structuredContent" in body:
                     assert body["structuredContent"] is None
             else:
-                assert "MCP_OUTPUT_SCHEMA_MISMATCH" in body
-                assert "未自动重做" in body
+                assert result.kind == "TEXT" and result.content
+                assert isinstance(diagnostic.call_args.args[0], McpOutputSchemaMismatch)
+                assert permit.state.value == "RELEASED"
+                assert "fixture" not in supervisor._retry_tasks
             assert executor.lease._slot.dispatch_fence_state.value == "OPEN"
             assert len(json.loads(calls.read_text())) == 1
         finally:
@@ -339,8 +346,9 @@ def test_real_sdk_distinguishes_explicit_null_from_unset(
 
 
 def test_recursive_schema_evaluation_is_typed_without_rejecting_normal_recursion():
-    with pytest.raises(McpSchemaEvaluationFailure, match="MCP_SCHEMA_EVALUATION_FAILED"):
+    with pytest.raises(McpSchemaEvaluationFailure) as failure:
         validate_mcp_arguments({"type": "object", "allOf": [{"$ref": "#"}]}, {})
+    assert isinstance(failure.value.__cause__, RecursionError)
     schema = {
         "type": "object",
         "properties": {"next": {"$ref": "#"}, "value": {"type": "integer"}},
@@ -400,8 +408,12 @@ def test_recursive_evaluation_stays_local_in_public_prepare_and_authorize(tmp_pa
                 if recurse:
                     assert prepared.authorization.kind is fixture.KernelToolAuthorizationKind.TOOL_UNAVAILABLE
                     assert authorization.kind is fixture.KernelToolAuthorizationKind.TOOL_UNAVAILABLE
-                    assert "MCP_SCHEMA_EVALUATION_FAILED" in prepared.authorization.public_message
-                    assert "MCP_SCHEMA_EVALUATION_FAILED" in authorization.public_message
+                    assert prepared.authorization.reference == authorization.reference
+                    assert prepared.authorization.accepted_attempt_id is None
+                    assert authorization.accepted_attempt_id is None
+                    with pytest.raises(McpSchemaEvaluationFailure) as failure:
+                        validate_mcp_arguments(schema, arguments["arguments"])
+                    assert isinstance(failure.value.__cause__, RecursionError)
                 else:
                     assert prepared.canonical_tool_name == "mcp__fixture__schema_probe"
                     assert authorization.kind is fixture.KernelToolAuthorizationKind.ALLOW
@@ -445,15 +457,23 @@ def test_real_sdk_output_boundary_preserves_response_and_connection(tmp_path, re
                     turn_id="turn:fugd2z4wkqsu77svw4oie5ktvy", tool_call_id=f"call:schema:{index}",
                 )
                 permit.mark_attempt_accepted()
-                result = await executor.invoke(permit, {})
+                client = executor.lease._slot.client
+                with patch.object(client, "diagnostic_message", wraps=client.diagnostic_message) as diagnostic:
+                    result = await executor.invoke(permit, {})
                 assert result.state == (state if index == 0 else "SUCCESS")
-                body = json.loads(result.content) if result.kind == "TOOL" else result.content.decode("utf-8")
                 if index == 0 and state == "APPLICATION_ERROR":
+                    assert result.kind == "TOOL"
+                    body = json.loads(result.content)
                     assert body["isError"] is True
-                    assert body["content"][0]["text"] == "application denied"
+                    assert body["content"] == response["content"]
                 elif index == 0 and state == "SYSTEM_ERROR":
-                    assert "MCP_OUTPUT_SCHEMA_MISMATCH" in body
-                    assert "未自动重做" in body
+                    assert result.kind == "TEXT" and result.content
+                    assert isinstance(diagnostic.call_args.args[0], McpOutputSchemaMismatch)
+                    assert permit.state.value == "RELEASED"
+                    assert len(json.loads(calls.read_text())) == 1
+                else:
+                    expected = response if index == 0 else success
+                    assert json.loads(result.content)["structuredContent"] == expected["structuredContent"]
                 assert executor.lease._slot.dispatch_fence_state.value == "OPEN"
                 assert "fixture" not in supervisor._retry_tasks
             assert len(json.loads(calls.read_text())) == 2

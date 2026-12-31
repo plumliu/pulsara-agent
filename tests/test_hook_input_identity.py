@@ -33,9 +33,13 @@ def test_public_input_requires_explicit_facts_and_envelope_rejects_false_session
         SessionStartInput(session_id="child", cwd=str(tmp_path), model="model", source="startup", permission_mode="default")
     public = SessionStartInput(session_id="child", cwd=str(tmp_path), model="model", source="startup",
                               permission_mode="default", session_kind="ROOT", input_origin=None)
-    with pytest.raises(ValueError, match="actual session scope"):
-        HookDispatchEnvelope(_view(tmp_path, ()), HookDispatchScopeRef(object(), object(), HookScopeKind.SUBAGENT, "child"),
-                             public, SessionStartRef(object(), "startup"), monotonic()+5)
+    scope = HookDispatchScopeRef(object(), object(), HookScopeKind.SUBAGENT, "child")
+    envelope = HookDispatchEnvelope(_view(tmp_path, ()), scope, replace(public, session_kind="SUBAGENT"),
+                                    SessionStartRef(object(), "startup"), monotonic()+5)
+    with pytest.raises(ValueError):
+        replace(envelope, public_input=public)
+    with pytest.raises(ValueError):
+        replace(envelope, public_input=replace(envelope.public_input, session_id="other"))
 
 
 def test_child_session_start_and_compaction_owners_send_actual_identity(tmp_path):

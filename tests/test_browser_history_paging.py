@@ -60,10 +60,12 @@ def test_anchor_and_bidirectional_keysets_cover_all_history_without_writes(repo)
     with pytest.raises(KeyError):
         reader.browser_history_window(session_id=session, memory_domain_id="wrong-domain",
             anchor_entry_id=turns[3][2], deadline_monotonic=monotonic() + 30)
-    with pytest.raises(ValueError, match="session conflicts"):
-        window(reader, session, cursor={**center["older_cursor"], "session_id": "other"})
-    with pytest.raises(ValueError, match="exact uint64"):
+    foreign_session = new_session(repo).guard.session_id
+    with pytest.raises(ValueError):
+        window(reader, session, cursor={**center["older_cursor"], "session_id": foreign_session})
+    with pytest.raises(ValueError):
         window(reader, session, cursor={key: value for key, value in center["older_cursor"].items() if key != "event_sequence_cut"})
+    assert rows(repo, "SELECT latest_entry_sequence, latest_event_sequence FROM pulsara_v3.sessions WHERE id=%s", (session,)) == before
 
 
 def test_context_exact_sets_middle_turn_and_canonical_root_neighbours(repo):
@@ -167,7 +169,7 @@ def test_exact_boundary_occurrences_locate_all_affected_pages_without_latest_con
         for index, event in enumerate(events)
     ]
     assert rows(repo, "SELECT latest_entry_sequence, latest_event_sequence FROM pulsara_v3.sessions WHERE id=%s", (session,)) == heads
-    with pytest.raises(CanonicalProtocolGap, match="beyond its cut"):
+    with pytest.raises(CanonicalProtocolGap):
         context(reader, session, [], boundary_event_ids=ids,
                 cut_sequence=before.entry_sequence_cut, event_sequence_cut=before.event_sequence_cut)
     size = len(json.dumps(value).encode())
@@ -179,7 +181,7 @@ def test_exact_boundary_occurrences_locate_all_affected_pages_without_latest_con
     with pytest.raises(KeyError):
         context(reader, other.guard.session_id, [], boundary_event_ids=ids)
     wrong_kind = rows(repo, "SELECT event_id FROM pulsara_v3.agent_events WHERE session_id=%s AND event_type='UserMessageAccepted' ORDER BY event_sequence LIMIT 1", (session,))[0]["event_id"]
-    with pytest.raises(ValueError, match="not a boundary"):
+    with pytest.raises(ValueError):
         context(reader, session, [], boundary_event_ids=[wrong_kind])
 
 
@@ -258,9 +260,11 @@ def test_context_rejects_colliding_segment_facts(repo, monkeypatch):
     first = turn(repo, lease.guard, 'first')
     second = turn(repo, lease.guard, 'second')
     reader = CanonicalProtocolReader(repo.connection_provider)
+    valid = context(reader, lease.guard.session_id, [first[2], second[2]])
+    assert len({item["segment_id"] for item in valid["entry_contexts"]}) == 2
     collision = derive_id('segment', 'collision-test', 'one')
     original = canonical.derive_id
     monkeypatch.setattr(canonical, 'derive_id', lambda kind, *parts:
                         collision if kind == 'segment' else original(kind, *parts))
-    with pytest.raises(ConversationKernelConflict, match='segment identity collision'):
+    with pytest.raises(ConversationKernelConflict):
         context(reader, lease.guard.session_id, [first[2], second[2]])

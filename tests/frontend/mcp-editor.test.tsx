@@ -38,10 +38,20 @@ describe('MCP connection editor', () => {
 
   it('distinguishes an oversized tool definition from failed authorization', async () => {
     const notify = vi.fn();
-    render(<McpEditor server={server} onSave={vi.fn()} onClose={vi.fn()} onNotify={notify} onTest={vi.fn(async () => ({status: 'schema_bound_exceeded' as const, tools: 0, resources: 0, resource_templates: 0, prompts: 0}))} />);
-    fireEvent.click(screen.getByRole('button', {name: '测试连接'}));
-    await waitFor(() => expect(notify).toHaveBeenCalledWith('连接测试未完成', expect.stringMatching(/工具定义超出资源限制.*不是登录授权失败/), 'warning'));
-    expect(screen.queryByText(/工具定义超出资源限制/)).toBeNull();
+    const save = vi.fn();
+    const counts = {tools: 0, resources: 0, resource_templates: 0, prompts: 0};
+    const test = vi.fn().mockResolvedValueOnce({...counts, status: 'schema_bound_exceeded'})
+      .mockResolvedValueOnce({...counts, status: 'authorization_required'});
+    render(<McpEditor server={server} onSave={save} onClose={vi.fn()} onNotify={notify} onTest={test} />);
+    const check = screen.getByRole('button', {name: '测试连接'});
+    fireEvent.click(check);
+    await waitFor(() => expect(notify).toHaveBeenCalledOnce());
+    expect(screen.queryByText(notify.mock.calls[0][1])).toBeNull();
+    fireEvent.click(check);
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    expect(notify.mock.calls.map(([, , level]) => level)).toEqual(['warning', 'warning']);
+    expect(notify.mock.calls[0][1]).not.toBe(notify.mock.calls[1][1]);
+    expect(save).not.toHaveBeenCalled();
     expect((screen.getByRole('button', {name: '保存连接'}) as HTMLButtonElement).disabled).toBe(false);
   });
   it('selects an OAuth client secret environment reference without reading the environment', async () => {

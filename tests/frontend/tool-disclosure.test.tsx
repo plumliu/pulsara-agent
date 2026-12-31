@@ -81,7 +81,7 @@ describe('tool result disclosure preference', () => {
     let workspace: ReturnType<typeof useDesktopWorkspace>;
     function Probe() { workspace=useDesktopWorkspace(); return null; }
     const trace: ToolTrace={id:'cell',kind:'tool',toolName:'exec_cell',title:'运行脚本',subtitle:'已接纳',status:'completed',attemptId,
-      businessValue:{meta:{status:'SUCCESS'},content:[{type:'text',value:'已接纳脚本执行。'}]},
+      businessValue:{target:{kind:'CELL',cell_id:randomIdentity('cell')},meta:{status:'SUCCESS',cell_status:'completed',pending_calls:0},content:[]},
       programCalls:[{id:'child',kind:'read',toolName:'read_file',title:'读取文件',subtitle:'完成',status:'completed',businessValue:{meta:{status:'SUCCESS'},content:[{type:'text',value:'child evidence'}]}}]};
     const onShow=vi.fn();
     render(<DesktopWorkspaceProvider sessionId={sessionId} onShow={onShow}><Probe/>{view([trace],false)}</DesktopWorkspaceProvider>);

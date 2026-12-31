@@ -69,12 +69,12 @@ describe('Agent conversation reader', () => {
     fireEvent.click(await screen.findByRole('button',{name:'展开工具详情：view_image'}));
     await waitFor(() => expect(readImage).toHaveBeenCalledExactlyOnceWith(image));
     expect(wrongReader).not.toHaveBeenCalled();
-    expect(screen.getByText('正在读取图片…')).toBeTruthy();
+    expect(createUrl).not.toHaveBeenCalled();
     await act(async () => {resolve(new Uint8Array([137,80,78,71]));await bytes;});
     const preview = screen.getByRole('button',{name:'放大图片'});
     const url = preview.querySelector('img')?.getAttribute('src');
-    expect(url).toMatch(/^blob:/);
     expect(createUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({type:'image/png',size:4}));
+    expect(url).toBe(createUrl.mock.results[0].value);
     view.unmount();
     expect(revokeUrl).toHaveBeenCalledExactlyOnceWith(url);
     expect(close).toHaveBeenCalledOnce();
@@ -237,9 +237,10 @@ describe('Agent conversation reader', () => {
     const view = render(<AgentConversationPane rootSessionId="session:root" agentSessionId="session:agent" agentName="Researcher"
       adapter={{openAgentReader:async () => scoped, createAgentContentReader:() => reader}} readingState={{choices:new Map()}} onNotify={() => {}}
       workLocation={{workId:'queue:stopped',requestId:1}} />);
-    expect(await screen.findByText('任务已结束')).toBeTruthy();
-    expect(screen.getByText('取消的回归任务')).toBeTruthy();
-    expect(screen.queryByText('排队中')).toBeNull();
+    const card = (await screen.findByText('取消的回归任务')).closest('article')!;
+    expect(card.dataset.queueItemId).toBe('queue:stopped');
+    expect(card.textContent).toContain('cancelled');
+    expect(view.container.querySelector('.composer-queue__body')).toBeNull();
     view.unmount();
     delete (HTMLElement.prototype as unknown as {scrollIntoView?: unknown}).scrollIntoView;
   });
@@ -308,10 +309,10 @@ describe('Agent conversation reader', () => {
       readingState={{choices:new Map()}} onNotify={() => {}} />);
     expect(screen.getByText('ROOT')).toBeTruthy();
     expect(screen.getByRole('article', {name:'任务材料'}).textContent).toContain('Prior context.');
-    expect(screen.getByText('子代理消息(session:other)')).toBeTruthy();
+    expect(screen.getByText('session:other', {exact:false})).toBeTruthy();
     const cards = container.querySelectorAll('.agent-conversation-queue article');
     expect(cards).toHaveLength(2);
-    expect(within(cards[0] as HTMLElement).getByText('等待依赖：queue:dependency')).toBeTruthy();
+    expect(within(cards[0] as HTMLElement).getByText('queue:dependency', {exact:false})).toBeTruthy();
     expect(within(cards[1] as HTMLElement).getByText('Second Work')).toBeTruthy();
     expect(screen.queryByRole('button', {name:'发送'})).toBeNull();
     expect(screen.queryByRole('button', {name:'删除'})).toBeNull();
@@ -331,10 +332,10 @@ it('updates the current title on the same Host without reopening or rewriting hi
   const open=vi.fn(async()=>scoped);
   const view=render(<AgentConversationPane rootSessionId="session:root" agentSessionId="session:agent" agentName="Researcher" adapter={{openAgentReader:open,createAgentContentReader:()=>reader}} readingState={{choices:new Map()}} onNotify={()=>{}} />);
   await act(async()=>{});
-  expect(screen.getByText('当前任务：正在调查')).toBeTruthy(); expect(screen.getByText('历史任务')).toBeTruthy(); expect(screen.getByText('仍在排队')).toBeTruthy();
+  expect(view.container.querySelector('.agent-conversation-current')?.textContent).toContain(title); expect(screen.getByText('历史任务')).toBeTruthy(); expect(screen.getByText('仍在排队')).toBeTruthy();
   title='切换后的工作';
   await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
-  expect(screen.getByText('当前任务：切换后的工作')).toBeTruthy(); expect(screen.getByText('历史任务')).toBeTruthy();
+  expect(view.container.querySelector('.agent-conversation-current')?.textContent).toContain(title); expect(screen.getByText('历史任务')).toBeTruthy();
   expect(view.container.querySelector('[data-work-id="queue:old"]')?.textContent).toContain('历史任务');
   expect(view.container.querySelectorAll('.assistant-heading').length).toBeGreaterThan(0);
   expect(open).toHaveBeenCalledTimes(1); expect(close).not.toHaveBeenCalled();

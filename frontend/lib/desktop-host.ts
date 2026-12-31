@@ -1,4 +1,5 @@
 import type { DesktopBrowser } from '../../desktop/src/browser-contract';
+import type { SystemPermissionBridge } from '../../desktop/src/system-permissions';
 import type { WorkspaceDirectoryCandidate } from '../../desktop/src/backend-paths';
 export type { BrowserState, BrowserEvent, BrowserCommand, DesktopBrowser } from '../../desktop/src/browser-contract';
 
@@ -14,6 +15,7 @@ export interface CliStatus {
 }
 /** Narrow preload contract. Browser-based component tests deliberately have no host. */
 export interface PulsaraDesktop {
+  systemPermissions: SystemPermissionBridge;
   browser: DesktopBrowser;
   platform: 'darwin' | 'linux' | 'win32';
   startupSettled(): Promise<void>;

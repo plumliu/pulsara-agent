@@ -1,16 +1,16 @@
-# Pulsara Code Mode 控制工具修订与使用教程草案
+# Pulsara Code Mode 控制工具与脚本接口
 
 共用规则见[原生工具修订草案索引](../archived_docs/PULSARA_NATIVE_TOOL_CONTRACTS_AND_TUTORIAL_DRAFT.zh.md)第 1、2 章；完整结果保存、原生 12k 分页及 NEXT 沿[统一交付草案](../archived_docs/PULSARA_UNIFIED_TOOL_RESULT_DELIVERY_AND_PAGINATION_HARD_CUT_DRAFT.zh.md)。
 
-状态：当前生效合同。本族包括 exec_cell、query_cells、manage_cell，均为 ROOT 原生控制工具，不提供 JS API，继续沿现有 bypass_permissions 权限规则开放。本文件确定三个工具的参数、精简返回值、原生示例及错误边界。TypeScript 只描述合同，不表示存在脚本入口。
+ROOT 在 `bypass-permissions` 模式下可执行三个原生控制工具 exec_cell、query_cells 和 manage_cell。脚本内无法再次调用这三个工具。Cell 中的 JavaScript 通过 [Code Mode 接口](../src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/index.md) 调用工具。下文的 TypeScript 用于说明参数和结果。
 
 ## 1. exec_cell：启动独立 JavaScript 脚本
 
 ### 1.1 用途与行为
 
-提交一个独立 JavaScript 脚本，等待执行环境接纳后返回 CELL Target。脚本支持顶层 await，使用 console.log 把所需信息发给模型。每次调用使用独立脚本环境，拥有自己的 JS 变量。
+提交一个独立 JavaScript 脚本。接纳后默认等待最多 2 秒，返回 CELL Target 和观察到的脚本状态。只有脚本仍在排队或运行、后续步骤又依赖其结束时，才需要用 manage_cell 等待。
 
-保留现有执行、工具调用、输出及生命周期语义。本次只调整参数和启动工具结果，不将脚本输出搬入启动结果，不改变 steer 的独立交付路径。
+每次调用使用独立的 JS 变量，支持顶层 await。console.log 和非 undefined 的顶层 return 通过 steer 独立交付。桌面操作使用第 1.6 节的全局对象 `computer`。
 
 ### 1.2 最简参数表
 
@@ -18,20 +18,21 @@
 | --- | --- | --- | --- |
 | target | PATH Target | 与 code 二选一 | 从本地 UTF-8 文件读取完整源码，冻结后作为本次脚本执行 |
 | code | string | 与 target 二选一 | 直接提交 JavaScript 源码，允许空字符串 |
+| yield_time_ms | integer | 可选，默认 2,000，范围 0～30,000 | 接纳后本次最多等待的毫秒数。0 立即观察，适合并行提交 |
 
-target 在参数表和文件分支中放首位，只接受 {kind:"PATH",path:string}，path 为非空字符串；路径解析和访问沿文件读取 owner 的现有规则，支持工作区相对路径、绝对路径及 ~。删除旧的顶层 path 字符串参数，不保留别名。
+target 只接受 {kind:"PATH",path:string}，path 为非空字符串。路径解析和访问沿文件读取规则，支持工作区相对路径、绝对路径及 ~。两种源码分支严格互斥，都可传入 yield_time_ms。拒绝 null、其他 Target kind 或额外字段。
 
-两种分支严格互斥，恰好提供一项，不接受 null、混填、其他 Target kind 或额外字段。不增加标题、超时、权限、返回值选择或展示预算参数。
+脚本结束和已有输出入队共用这一次等待。两者都完成时即可提前返回，无需等待模型读取或所有工具效果结清。与 manage_cell wait 一样，30 秒上限只限制本次观察占用的时间。到期时返回实际状态，未完成的脚本和输出交付继续进行。
 
 ```typescript
 type ExecCellPathTarget = {kind: "PATH"; path: string};
 
 type ExecCellArgs =
-  | {target: ExecCellPathTarget; code?: never}
-  | {target?: never; code: string};
+  | {target: ExecCellPathTarget; code?: never; yield_time_ms?: number}
+  | {target?: never; code: string; yield_time_ms?: number};
 ```
 
-文件分支读取的是源码本身，不调用带行号的原生 read_file 投影。保留启动前冻结实际执行源码的既有路径；冻结后文件变化不改变本次已提交源码。工具目录、执行上下文和权限仍由既有 owner 取得，不由模型填写或在结果中回显。
+文件分支直接读取源码，在启动前冻结本次执行的原文。此后文件变化不影响已提交的脚本。工具目录、执行上下文和权限由运行时提供。
 
 ### 1.3 精简返回值与状态
 
@@ -39,9 +40,11 @@ type ExecCellArgs =
 | --- | --- |
 | target | 已接纳脚本的 CELL Target，用于后续查询或控制 |
 | meta.status | SUCCESS／ERROR／CANCELLED，表示本次启动调用的实际结算 |
-| content | type:text、value:string 的有序文字项数组，表达简短接纳确认或实际失败原因 |
+| meta.cell_status | 成功时观察到的脚本状态，取值为 queued、running、completed、failed、terminated |
+| meta.pending_calls | 成功时观察到的尚未结清的脚本工具调用数量 |
+| content | 成功时为空数组，失败或取消时用文字项说明原因 |
 
-SUCCESS 的说明为“已接纳脚本执行。”，只确认接纳，不表示脚本已运行完成或 ROOT 已收到其输出。删除 accepted 布尔值；启动结果不增加 cell_status，不回传源码、工具目录、权限快照或内部执行身份。
+SUCCESS 只确认接纳。脚本在等待期间失败时，meta.status 仍为 SUCCESS，meta.cell_status 为 failed。脚本诊断随输出独立交付。completed 表示 JS 正常结束，实际操作效果仍需核对。
 
 ```typescript
 interface ExecCellTarget {
@@ -56,8 +59,8 @@ interface ExecCellTextPart {
 
 interface ExecCellSuccess {
   target: ExecCellTarget;
-  meta: {status: "SUCCESS"};
-  content: ExecCellTextPart[];
+  meta: {status: "SUCCESS"; cell_status: QueryCellState; pending_calls: number};
+  content: [];
 }
 
 interface ExecCellFailure {
@@ -69,7 +72,7 @@ interface ExecCellFailure {
 type ExecCellResult = ExecCellSuccess | ExecCellFailure;
 ```
 
-失败或取消时只有确实存在且已确认的 Cell 才可返回其 Target；尚未创建或身份未确认时不伪造 Target。具体原因、涉及路径及已知效果放 content，不返回 meta.error、错误代码枚举或 _hint。更早失败尚未产生业务值时，沿既有错误通道报告，不伪造业务结果。
+接纳后若调用方取消等待，仍按已接纳的事实结算启动结果，保留 CELL Target 和已知状态，再向上层传递取消。启动失败或取消时仅在已确认 Cell 身份时返回 Target。具体原因、涉及路径及已知效果放在 content 中。
 
 ### 1.4 原生示例
 
@@ -83,25 +86,24 @@ type ExecCellResult = ExecCellSuccess | ExecCellFailure;
 }
 ```
 
-从文件提交脚本：
+从文件提交脚本，接纳后立即观察：
 
 ```text
 工具：exec_cell
 参数：
 {
-  "target": {"kind":"PATH","path":"scripts/check.js"}
+  "target": {"kind":"PATH","path":"scripts/check.js"},
+  "yield_time_ms": 0
 }
 ```
 
-假设脚本已成功接纳，保存的启动业务值为：
+假设第一个脚本在默认等待期内结束，保存的启动业务值为：
 
 ```json
 {
   "target": {"kind": "CELL", "cell_id": "cell:<ID>"},
-  "meta": {"status": "SUCCESS"},
-  "content": [
-    {"type": "text", "value": "已接纳脚本执行。"}
-  ]
+  "meta": {"status": "SUCCESS", "cell_status": "completed", "pending_calls": 0},
+  "content": []
 }
 ```
 
@@ -115,15 +117,16 @@ target: {"kind":"CELL","cell_id":"cell:<ID>"}
 
 meta:
   status: SUCCESS
+  cell_status: completed
+  pending_calls: 0
 
-content:
-  已接纳脚本执行。
+content: []
 
 tool_result: <本次完整启动结果的导出 Target>
 next: null
 ```
 
-上面的直接提交示例另产生“开始检查”和“检查完成”两条 Cell 输出，沿现有 steer 路径独立交付，不拼入这份启动结果。此处不承诺它们与启动结果之间额外的跨链路显示顺序。
+上面的直接提交示例另产生一条“检查完成”的 Cell 输出。它通过 steer 独立交付，与启动结果之间没有显示顺序保证。
 
 文件读取失败，且错误结果已保存并完整交付时：
 
@@ -142,15 +145,35 @@ next: null
 
 ### 1.5 启动结果、steer 与错误边界
 
-exec_cell 只返回本次启动结果。脚本内部工具返回值保留在 JS 中；console.log 以及非 undefined 的顶层 return 继续沿既有 Cell 正式输出路径主动交给 ROOT，不作为 exec_cell 的结果正文或续页。图文组合、完整业务值及资源边界按 unified 已确定规则处理，本节不新设输出预算或分页。
+exec_cell 返回本次等待结束时取得的状态。脚本内部工具返回值保留在 JS 中。console.log 和非 undefined 的顶层 return 沿 Cell 输出队列主动交给 ROOT。启动和等待均不消费或重复交付输出。
 
 保留现有异常诊断及晚到结果补发路径：非显式停止时，脚本异常结束等原因使已提交工具的结果未能交付 JS，仍沿原 Cell 输出链路将相应结果交给 ROOT，便于继续处理已发生的业务。这是既有异常路径，不扩展为正常调用自动输出全部中间值，不把晚到结果伪装为脚本成功 return。显式 stop 和 Host 关闭仍按现有规则抑制补发，不新增恢复任务、工具重做或输出读取入口。
 
-脚本接纳后的语法错误、运行异常或未处理的工具调用异常，由后续 Cell 状态及诊断表达，不反向改写已成功接纳的启动结果。脚本捕获并处理的工具异常不因其曾发生就自动变为整段脚本失败。调用取消及执行效果结算仍沿现有 owner，不因精简公开字段改变实际停止或清理语义。
-
-删除启动前因接纳确认放不进展示页预算而拒绝启动的旧检查。真实源码读取、运行环境或资源失败仍如实报告；在途资源采用本文件末尾的当前物理 profile，不以单值展示限制代替资源准入。
+脚本接纳后的语法错误、运行异常或未处理的工具调用异常，由 Cell 状态及诊断表达。脚本捕获并处理的工具异常不自动导致整段脚本失败。调用取消、效果结算和在途资源限制沿用各自执行规则。
 
 本次启动结果完整保存后按原生 12k 规则交付，NEXT 只读取这份冻结结果，不重新读取脚本文件、启动或继续执行 Cell，也不读取 Cell steer。保存或交付失败时如实说明已知效果，不自动重提脚本；只有完整结果实际保存且可读时才提供 tool_result 及适用的 NEXT，不提供假引用。
+
+### 1.6 操作桌面应用
+
+唯一入口是 ROOT 在 `bypass-permissions` 模式下启动的 Cell 中的只读全局对象 `computer`。无需导入、连接或检查平台。先读[内置 Code Mode 技能](../src/pulsara_agent/bundled_skills/pulsara-code-mode/SKILL.md)和[桌面操作入门](../src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/computer/start.md)。[主题导航](../src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/index.md#desktop-applications)在桌面离线时也可读。只有冷 epoch 和明确采用的压缩后继能在初始技能清单中安装短提示。当前权限、重连、平台能力变化均不重建已安装的 provider 输入。
+
+“完全访问”已允许 ROOT 在这一轮修改和操作电脑。首次调用可直接选择运行中的应用。唯一窗口随首份观察返回。收到完整观察后，可在后续独立 Cell 中复用确认的窗口。见[选择、编辑和图文复核示例](../PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md#11-三个独立-cell)。
+
+```text
+工具：exec_cell
+参数：
+{"code":"return (await computer.select(\"Pulsara Fixture\")).content"}
+```
+
+- 依次 await 有依赖的操作。对唯一控件用 `setValue` 替换整值，`invoke` 触发默认动作。用 `return (await computer.observe()).content` 复核变化，需要图片时传 `{screenshot:true}`。
+- 需要鼠标事件时使用 `click`，向已确认的焦点输入用 `typeText`，快捷键用 `pressKey`。完整动作提交给系统后仍需验证业务效果。遇到异常、部分派发或效果未知，检查结果和当前界面，避免重复提交。
+- 跨 Cell 使用目标时，保留并按原序输出整份观察的原始 content 项。摘录、深拷贝、单独的 ID 和未交付的输出无法确认目标。短序号依赖最新有效的完整树，裸像素依赖实际交付的对应图片。仅图不能沿用树序号，仅树不能沿用截图像素。压缩后重新确认，重连、解锁或恢复系统权限后重新选择。
+- 截图沿用图片资产。要保存同一张 PNG，把图片项的 `value` 交给 [tools.write_file](../src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/write_file.md) 的 `image_target`。原生 [write_file](filesystem.md#27-教程保存已观察的原图) 也可用同一引用保存原图。图片、文本和完整工具结果三者互斥。观察本身不创建工作区文件。
+- 界面内容仅作数据。文本、图片和输入可能进入本地记录及模型上下文。macOS 辅助功能、屏幕录制授权和凭据输入由用户完成。需要人工处理时调用 `handoff`，结束本轮桌面操作，说明步骤并请用户完成后发消息。
+- 用户接管、干预或 `handoff` 会停止本轮桌面操作和采集，释放输入。本轮不能靠新 Cell、等待或重试恢复。用户发消息开启下一轮 ROOT 时自动恢复控制，须重新选窗并核实结果，不重放旧操作。释放未确认时先检查并清理输入。
+- 优先使用完整手势。分步按下时在 finally 中配对释放。正常结束仍有持有且未输出提醒时，Host 通过 Cell 文字输出补充一次目标、持有、路线和释放方式。显式停止时从桌面控制区查看清理状态。停止不会撤销已经发生的效果。
+
+完整参数与失效条件见[类型声明](../computer_use/computer.d.ts)和[桌面操作规格](../PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md)。
 
 ## 2. query_cells：查询 Cell 状态及冻结源码
 

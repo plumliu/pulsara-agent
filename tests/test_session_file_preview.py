@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from aiohttp import ClientSession
+import html5lib
 import pytest
 
 from pulsara_agent.desktop_app.file_preview import (
@@ -17,10 +18,20 @@ from pulsara_agent.desktop_app.file_preview import (
     local_path,
     open_preview,
 )
+from pulsara_agent.desktop_app.file_preview_http import OBSERVATION_SCRIPT
 from pulsara_agent.desktop_app.renderer_bridge import RendererBridge
 from pulsara_agent.desktop_app.http_server import LocalHttpServer
 from pulsara_agent.identity import derive_id
 from tests.test_desktop_http_surface import _model_server_dependencies
+
+
+def policy(response):
+    return {
+        name: sources
+        for directive in response.headers["Content-Security-Policy"].split(";")
+        if directive.strip()
+        for name, *sources in [directive.split()]
+    }
 
 
 def bridge_for(root):
@@ -65,8 +76,9 @@ def test_path_resolution_utf8_pagination_and_changed_file(tmp_path):
             cursor = page["next_cursor"]
         assert "".join(parts).encode() == source
         path.write_text("changed")
-        with pytest.raises(FilePreviewError, match="文件已发生变化"):
+        with pytest.raises(FilePreviewError) as changed:
             item.page(0, "text")
+        assert changed.value.code == "FILE_CHANGED"
     finally:
         item.close()
 
@@ -238,13 +250,10 @@ def test_http_preview_contract(tmp_path):
                     server.origin + html["document_url"],
                     headers={"Sec-Fetch-Dest": "iframe"},
                 )
-                assert (
-                    doc.status == 200
-                    and "sandbox allow-scripts"
-                    in doc.headers["Content-Security-Policy"]
-                )
+                assert doc.status == 200
+                assert policy(doc)["sandbox"] == ["allow-scripts"]
                 assert doc.headers["Cache-Control"] == "no-store"
-                assert "pulsara-preview-error" in await doc.text()
+                assert await doc.read() == OBSERVATION_SCRIPT + (root / "one" / "index.html").read_bytes()
                 direct = await client.get(
                     server.origin + html["document_url"],
                     headers={"Sec-Fetch-Dest": "document"},
@@ -261,7 +270,7 @@ def test_http_preview_contract(tmp_path):
                     server.origin + html["content_url"] + "?download=1"
                 )
                 assert await raw.text() == (root / "one" / "index.html").read_text()
-                assert "attachment" in raw.headers["Content-Disposition"]
+                assert raw.content_disposition.type == "attachment"
                 (root / "one" / "index.html").write_text("changed after opening")
                 closed = await client.delete(
                     server.origin + "/api/connections/one/file-preview",
@@ -330,7 +339,7 @@ def test_media_content_and_html_media_use_bound_range_reads(tmp_path, filename, 
 
                 html = await open_file("index.html")
                 document = await client.get(server.origin + html["document_url"], headers={"Sec-Fetch-Dest": "iframe"})
-                assert f"media-src {server.origin}{html['resources_url']}" in document.headers["Content-Security-Policy"]
+                assert policy(document)["media-src"] == [server.origin + html["resources_url"]]
                 embedded = await client.get(server.origin + html["document_url"].replace("index.html", filename))
                 assert embedded.status == 200
                 assert await embedded.read() == payload
@@ -588,10 +597,11 @@ def test_html_snapshot_binds_project_media_without_reopening_layout(tmp_path, me
         item = await bridge.require_file_preview('one', bound['read_token'])
         try:
             assert item.reading_root == project and item.fd is None
-            assert '<h1>frozen layout</h1>' in bound['html']
-            assert f'<base href="{bound["resource_prefix"]}.pulsara/viz/gallery.html">' in bound['html']
-            assert f'src="{bound["resource_prefix"]}image.png"' in bound['html']
-            assert 'data-src="../../clip.mp4"' in bound['html']
+            page = html5lib.parse(bound['html'], namespaceHTMLElements=False)
+            assert page.find('.//h1').text == 'frozen layout'
+            assert page.find('.//base').get('href') == bound['resource_prefix'] + '.pulsara/viz/gallery.html'
+            assert page.find('.//img').get('src') == bound['resource_prefix'] + 'image.png'
+            assert page.find('.//button').get('data-src') == '../../clip.mp4'
             path.write_text('different layout')
             path.unlink()
             for body in [b'first image', b'new image']:

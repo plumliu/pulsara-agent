@@ -93,7 +93,9 @@ def test_root_and_task_share_compact_tool_and_reply_styles(browser, width, theme
         })''')
         root, task = metrics
         assert root == task, metrics
-        pixels = lambda value: float(value.removesuffix("px"))
+        def pixels(value: str) -> float:
+            return float(value.removesuffix("px"))
+
         # Verify the visual hierarchy and shared reading surface, rather than
         # freezing font selection or the browser's serialization of CSS zero.
         assert pixels(root["toolSubtitle"]) <= pixels(root["toolTitle"]) < pixels(root["bodyFont"])

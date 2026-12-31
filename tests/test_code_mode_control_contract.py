@@ -29,7 +29,10 @@ def test_exec_cell_freezes_complete_path_source_before_accepting_cell(tmp_path):
     cell = random_id("cell")
     attempt = random_id("attempt")
     turn = random_id("turn")
-    owner = SimpleNamespace(start=AsyncMock(return_value=cell))
+    admitted = SimpleNamespace(cell_id=cell, state="queued", pending_calls=0)
+    returned = SimpleNamespace(cell_id=cell, state="running", pending_calls=1)
+    owner = SimpleNamespace(start=AsyncMock(return_value=admitted),
+                            wait_for_launch=AsyncMock(return_value=returned))
     freeze = AsyncMock()
     snapshot = SimpleNamespace(
         decision_available=False, tool_directory=SimpleNamespace(tool_specs=())
@@ -52,16 +55,42 @@ def test_exec_cell_freezes_complete_path_source_before_accepting_cell(tmp_path):
             ),
         )
     )
-    assert result.public_value() == {
-        "target": {"kind": "CELL", "cell_id": cell},
-        "meta": {"status": "SUCCESS"},
-        "content": [{"type": "text", "value": "已接纳脚本执行。"}],
-    }
+    value = result.public_value()
+    assert value["target"] == {"kind": "CELL", "cell_id": cell}
+    assert value["meta"] == {"status": "SUCCESS", "cell_status": "running", "pending_calls": 1}
+    assert value["content"] == []
+    owner.wait_for_launch.assert_awaited_once_with(admitted, 2000)
+    freeze.assert_awaited_once()
+    owner.start.assert_awaited_once()
     assert freeze.await_args.kwargs == {"attempt_id": attempt, "source": source}
     assert owner.start.await_args.kwargs["source"] == source
     assert owner.start.await_args.kwargs["snapshot"] is snapshot
     (tmp_path / "program.js").write_text("return 2;")
     assert owner.start.await_args.kwargs["source"] == source
+
+
+def test_cancelled_launch_observation_still_settles_the_admitted_cell():
+    admitted = SimpleNamespace(cell_id=random_id("cell"), state="queued", pending_calls=0)
+    running = SimpleNamespace(state="running", pending_calls=1)
+    owner = SimpleNamespace(
+        start=AsyncMock(return_value=admitted),
+        wait_for_launch=AsyncMock(side_effect=asyncio.CancelledError),
+        find_cell_snapshot=lambda cell_id: running if cell_id == admitted.cell_id else None,
+    )
+    surface = port(owner, _code_mode_invoke=AsyncMock(), _code_mode_freeze_source=AsyncMock())
+    snapshot = SimpleNamespace(decision_available=False, tool_directory=SimpleNamespace(tool_specs=()))
+    context = SimpleNamespace(code_mode_snapshot=snapshot, attempt_id=random_id("attempt"),
+                              turn_id=random_id("turn"))
+    result = asyncio.run(surface._invoke_code_mode_control(
+        "exec_cell", {"code": "return 42", "yield_time_ms": 753}, context,
+    ))
+    assert result.caller_cancelled_while_running
+    assert result.public_value() == {
+        "target": {"kind": "CELL", "cell_id": admitted.cell_id},
+        "meta": {"status": "SUCCESS", "cell_status": "running", "pending_calls": 1},
+        "content": [],
+    }
+    owner.wait_for_launch.assert_awaited_once_with(admitted, 753)
 
 
 def test_query_cells_has_complete_scope_and_exact_frozen_source():
@@ -101,10 +130,11 @@ def test_query_cells_has_complete_scope_and_exact_frozen_source():
         "cell_status": "failed",
         "pending_calls": 2,
     }
-    assert result["content"] == [
-        {"type": "text", "value": "执行诊断：actual failure\n\n执行源码：\n"},
-        {"type": "text", "value": source},
-    ]
+    assert result["target"] == targets[0]
+    diagnostic, program = result["content"]
+    assert diagnostic["type"] == "text"
+    assert capture.error["message"] in diagnostic["value"]
+    assert program == {"type": "text", "value": source}
     assert surface._code_mode_read_source.await_args.kwargs == {
         "session_id": context.session_id,
         "attempt_id": capture.source_exec_attempt_id,
@@ -163,7 +193,9 @@ def test_manage_cell_reports_actual_terminal_state_and_unsettled_effect_count():
         "cell_status": "terminated",
         "pending_calls": 2,
     }
-    assert result["content"] == [{"type": "text", "value": "已停止脚本执行。"}]
+    assert result["target"] == target
+    owner.stop.assert_awaited_once_with(target["cell_id"])
+    owner.wait_state.assert_not_awaited()
     result = asyncio.run(
         surface._invoke_code_mode_control(
             "manage_cell",
@@ -184,7 +216,14 @@ def test_manage_cell_reports_actual_terminal_state_and_unsettled_effect_count():
             "manage_cell", {"target": target, "action": "stop"}, None
         )
     ).public_value()
-    assert result["content"] == [{"type": "text", "value": "脚本已结束。"}]
+    assert result["target"] == target
+    assert result["meta"] == {
+        "status": "SUCCESS",
+        "cell_status": "completed",
+        "pending_calls": 0,
+    }
+    assert owner.stop.await_count == 2
+    owner.stop.assert_awaited_with(target["cell_id"])
 
 
 @pytest.mark.parametrize("expected_state", ["SUCCESS", "APPLICATION_ERROR"])

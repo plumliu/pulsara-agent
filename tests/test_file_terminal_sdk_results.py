@@ -35,7 +35,7 @@ def test_actual_file_result_and_error_survive_the_cell_bridge_whole(tmp_path):
                 error_message="actual file read failed" if state != "SUCCESS" else None)
 
         try:
-            cell = await host.start(
+            cell = (await host.start(
                 source='console.log(await tools.read_file({target:{kind:"PATH",path:"source.txt"}}));'
                     'try{await tools.read_file({target:{kind:"PATH",path:"missing.txt"}});}'
                     'catch(err){console.log(err.result);}',
@@ -44,7 +44,7 @@ def test_actual_file_result_and_error_survive_the_cell_bridge_whole(tmp_path):
                 tool_catalog={"read_file": {"parameters": read_file_parameters_schema(native=False)},
                     "decide": {"parameters": {}}},
                 invoke=invoke,
-            )
+            )).cell_id
             await host.wait_state(cell, 30_000)
             observed = []
             while lease := await host.lease_output(cell):

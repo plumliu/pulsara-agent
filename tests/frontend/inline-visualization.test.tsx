@@ -1,5 +1,5 @@
 import { DesktopWorkspaceProvider, DesktopWorkspace } from '../../frontend/components/desktop-workspace';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MarkdownBody } from '../../frontend/components/markdown-body';
 import { InlineVisualization, VisualizationOwnerContext } from '../../frontend/components/inline-visualization';
@@ -57,15 +57,17 @@ it('keeps user and completed unbound markers ordinary and never reads during str
   const view = render(<MarkdownBody body={marker} onNotify={() => {}}/>);
   expect(view.container.querySelector('iframe')).toBeNull();
   view.rerender(<MarkdownBody body={marker} streaming onNotify={() => {}} visualization={{entryId:'a',items:[],onRead:read}}/>);
-  expect(screen.getByRole('status').textContent).toContain('正在准备');
+  expect(screen.getByRole('status')).toBeTruthy();
+  expect(view.container.querySelector('iframe')).toBeNull();
   view.rerender(<MarkdownBody body={marker} onNotify={() => {}} visualization={{entryId:'a',items:[],onRead:read}}/>);
   expect(view.container.querySelector('[role=status]')).toBeNull(); expect(read).not.toHaveBeenCalled();
 });
 it('displays repeated paths independently and retries the saved occurrence', async () => {
   const read = vi.fn().mockRejectedValueOnce(Error('offline')).mockResolvedValue('<p>saved</p>');
   const view = render(<MarkdownBody body={marker+'\n\n'+marker} onNotify={() => {}} visualization={{entryId:'a',items:[item,{...item,ordinal:1}],onRead:read}}/>);
-  await waitFor(() => expect(screen.getByText('已保存的可视化暂时无法读取。')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button',{name:'重试'}));
+  const retry = await screen.findByRole('button',{name:'重试'});
+  await waitFor(() => expect(view.container.querySelectorAll('iframe')).toHaveLength(1));
+  fireEvent.click(retry);
   await waitFor(() => expect(view.container.querySelectorAll('iframe')).toHaveLength(2));
   expect(read).toHaveBeenLastCalledWith('a',0,item.contentDigest,16, expect.objectContaining({ contentDigest: expect.any(String) }), expect.any(AbortSignal));
 });
@@ -354,7 +356,8 @@ it('clears a derived visualization when its Agent owner retires', async () => {
   expect(frozen.querySelector('iframe')).toBeTruthy();
   available = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-  expect(frozen.textContent).toContain('子代理已不可用');
+  expect(within(frozen).getByRole('status')).toBeTruthy();
+  expect(check).toHaveLastResolvedWith(false);
   expect(frozen.querySelector('iframe')).toBeNull();
   view.unmount();
 });
@@ -388,12 +391,14 @@ it('reserves image proportions while a newly selected image is still being read'
   const view = render(<InlineVisualization entryId="images" items={pictures} onRead={read}/>);
   const page = () => view.container.querySelector<HTMLElement>('.inline-visualization__image-page')!;
   expect(page().style.aspectRatio).toBe('500 / 900');
-  expect(screen.getByText('正在加载图片…')).toBeTruthy();
+  expect(within(page()).getByRole('status')).toBeTruthy();
+  expect(page().querySelector('img')).toBeNull();
   await act(async () => { pending.get(0)!(new Uint8Array([1])); });
   expect(view.container.querySelector('img[alt="0.png"]')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '查看可视化 2' }));
   expect(page().style.aspectRatio).toBe('800 / 800');
-  expect(screen.getByText('正在加载图片…')).toBeTruthy();
+  expect(within(page()).getByRole('status')).toBeTruthy();
+  expect(page().querySelector('img')).toBeNull();
   await act(async () => { pending.get(1)!(new Uint8Array([2])); });
   expect(page().style.aspectRatio).toBe('800 / 800');
   expect(view.container.querySelector('img[alt="1.png"]')).toBeTruthy();
@@ -483,7 +488,10 @@ it('binds saved HTML to local media once and releases its own lease, including l
   await waitFor(() => expect(view.container.querySelector('iframe')).toBeTruthy());
   expect(files.snapshot).toHaveBeenCalledExactlyOnceWith('/work/.pulsara/viz/gallery.html','<h1>saved</h1>');
   const frame=view.container.querySelector('iframe')!;
-  expect(frame.srcdoc).toContain('media-src '+window.location.origin+'/api/file-previews/media-root/resources/');
+  const doc = new DOMParser().parseFromString(frame.srcdoc, 'text/html');
+  const policy = doc.querySelector<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]')!.content;
+  const directives = policy.split(';').map(rule => rule.trim().split(/\s+/));
+  expect(directives.filter(([kind]) => kind === 'media-src')).toEqual([['media-src', window.location.origin+'/api/file-previews/media-root/resources/']]);
   view.rerender(<FileMediaContext.Provider value={{api:files,ownerKey:'owner',sessionId:'session',open:vi.fn()}}><InlineVisualization {...props}/></FileMediaContext.Provider>);
   expect(view.container.querySelector('iframe')).toBe(frame);
   view.unmount();
@@ -504,7 +512,8 @@ it('uses the original fence path for an existing HTML snapshot and keeps its lay
   const view=render(<FileMediaContext.Provider value={{api:files,ownerKey:'owner',sessionId:'session',open:vi.fn()}}><MarkdownBody body={marker} onNotify={vi.fn()} visualization={{entryId:'entry',items:[item],onRead:async () => '<h1>original layout</h1>'}}/></FileMediaContext.Provider>);
   await waitFor(() => expect(view.container.querySelector('iframe')).toBeTruthy());
   expect(files.snapshot).toHaveBeenCalledExactlyOnceWith('chart.html','<h1>original layout</h1>');
-  expect(screen.getByText('本地媒体暂时无法读取，布局快照仍可查看。')).toBeTruthy();
+  expect(screen.getByRole('status')).toBeTruthy();
+  expect(files.close).not.toHaveBeenCalled();
   expect(view.container.querySelector('iframe')!.srcdoc).toContain('original layout');
 });
 

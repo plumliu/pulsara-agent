@@ -22,7 +22,7 @@ def test_loopback_http_import_requires_explicit_user_selection():
     )
     assert _parse_server("local", entry).transport.allow_http_localhost
     assert not secrets
-    with pytest.raises(ValueError, match="布尔"):
+    with pytest.raises(ValueError):
         materialize_mcp_import(draft, owner, classifications={}, values={}, allow_http_localhost="true")
 
 
@@ -36,7 +36,8 @@ def test_jsonc_opencode_command_array_env_and_comments_are_import_only():
     assert "private-value" not in repr(draft)
     assert "private-value" not in json.dumps(draft.preview())
     owner = McpCredentialOwner("local", "user", "docs")
-    with pytest.raises(ValueError, match="确认"):
+    assert {field["target"] for field in draft.preview()["fields"]} == {"env:TOKEN", "env:URL"}
+    with pytest.raises(ValueError):
         materialize_mcp_import(draft, owner, classifications={}, values={})
     entry, changes = materialize_mcp_import(
         draft,
@@ -71,7 +72,10 @@ def test_remote_sse_header_template_and_missing_input_never_send_placeholders(
         )
     )
     owner = McpCredentialOwner("local", "user", "docs")
-    with pytest.raises(ValueError, match="常量"):
+    assert {field["target"] for field in draft.preview()["fields"] if field["template_literals"]} == {
+        "header:Authorization"
+    }
+    with pytest.raises(ValueError):
         materialize_mcp_import(draft, owner, classifications={}, values={})
     entry, secrets = materialize_mcp_import(
         draft,
@@ -109,7 +113,7 @@ def test_oauth_aliases_private_client_secret_and_precise_unknown_field():
     )
     assert unsupported.issues[0].path == "headersHelper"
     assert "run-secret-command" not in json.dumps(unsupported.preview())
-    with pytest.raises(ValueError, match="处理"):
+    with pytest.raises(ValueError):
         materialize_mcp_import(
             unsupported,
             McpCredentialOwner("local", "user", "docs"),
@@ -153,7 +157,7 @@ def test_file_reference_never_reads_disk_and_requires_explicit_private_input(tmp
     variable = draft.preview()['fields'][1]['variables'][0]
     assert variable['file_path'] == str(path)
     owner = McpCredentialOwner('local', 'user', 'docs')
-    with pytest.raises(ValueError, match='请填写输入'):
+    with pytest.raises(ValueError):
         materialize_mcp_import(draft, owner, classifications={}, values={})
     entry, changes = materialize_mcp_import(
         draft, owner, classifications={}, values={'file:' + str(path): 'explicitly-selected-value'},

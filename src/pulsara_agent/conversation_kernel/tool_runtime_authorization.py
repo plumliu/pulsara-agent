@@ -68,7 +68,6 @@ from .tool_runtime_surface import _mcp_executor_capability_version
 from .tool_runtime_schema import (
     _tool_argument_error_message,
     _validate_builtin_call_schema as _validate_builtin_call_schema,
-    _json_schema_value as _json_schema_value,
 )
 
 
@@ -127,7 +126,8 @@ class _ToolAuthorizationOperations:
         subagent = self._subagent is not None and tool_name in self._subagent.tool_names
         memory = self._memory is not None and tool_name in self._memory.tool_names
         decision = self._decision is not None and tool_name in self._decision.tool_names
-        if (tool is None and not subagent and not memory and not decision) or self._closed:
+        computer = self._computer is not None and tool_name == "computer"
+        if (tool is None and not subagent and not memory and not decision and not computer) or self._closed:
             return KernelToolAuthorization(
                 KernelToolAuthorizationKind.TOOL_UNAVAILABLE,
                 "tool-surface:unavailable",
@@ -154,10 +154,12 @@ class _ToolAuthorizationOperations:
                 ),
                 "memory use was disabled by the user for this run",
             )
-        entry = execution_catalog_entry(tool_name)
-        schema = _json_schema_value(execution_catalog_entry(tool_name, code_mode=surface_borrow.code_cell_id is not None).descriptor.input_schema)
+        if computer and permission_snapshot.effective_mode is not PermissionMode.BYPASS_PERMISSIONS:
+            return KernelToolAuthorization(KernelToolAuthorizationKind.PERMISSION_DENIED,
+                "computer:root-bypass-required", "computer requires ROOT bypass-permissions mode")
+        entry = execution_catalog_entry(tool_name, code_mode=surface_borrow.code_cell_id is not None)
         try:
-            _validate_builtin_call_schema(tool_name, schema, arguments)
+            _validate_builtin_call_schema(tool_name, entry.descriptor.input_schema, arguments)
         except ValidationError as exc:
             return KernelToolAuthorization(
                 KernelToolAuthorizationKind.INVALID_ARGUMENTS,

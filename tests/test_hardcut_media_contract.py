@@ -13,6 +13,7 @@ import pytest
 from pulsara_agent.conversation_kernel.image_validation import HostPromptImageValidator
 from pulsara_agent.conversation_kernel.io import KernelSessionIO
 from pulsara_agent.media.execution import execute_media
+from pulsara_agent.media.source import MediaError
 from pulsara_agent.media.worker import MediaWorker
 from pulsara_agent.ports.tool_execution import thaw_tool_json_object
 from pulsara_agent.tools.builtins.media import (
@@ -103,7 +104,11 @@ def test_media_schemas_expose_only_current_parameters():
                 "read_video_frames",
                 {"target": {"kind": "PATH", "path": "v.mp4"}, **invalid},
             )
-    with pytest.raises(ValueError, match="2 seconds"):
+    validate_media_arguments(
+        "read_video_frames",
+        {"target": {"kind": "PATH", "path": "v.mp4"}, "action": "detail", "from": 0, "to": 2},
+    )
+    with pytest.raises(MediaError) as error:
         validate_media_arguments(
             "read_video_frames",
             {
@@ -113,6 +118,7 @@ def test_media_schemas_expose_only_current_parameters():
                 "to": 3,
             },
         )
+    assert error.value.code == "INVALID_RANGE"
 
 
 def test_detail_keeps_every_observation_and_exact_shared_image(tmp_path):
@@ -205,15 +211,13 @@ def test_motion_runs_all_internal_windows_without_model_continuations(
     assert result.state == "SUCCESS"
     indices = [p.value for p in result.content.content if p.type == "object"]
     frames = [cell for item in indices for cell in item["frames"]]
-    assert len(frames) == 21
+    assert all(0 < len(item["frames"]) <= execution.FRAME_ANALYSIS_FRAMES for item in indices)
     assert [cell["t"] for cell in frames] == pytest.approx([i / 10 for i in range(21)])
-    assert len(indices) >= 3
-    summary = result.content.content[0]
-    assert summary.type == "text"
-    assert summary.value == (
-        "motion：请求 [0, 2.1) 秒；按真实时间顺序观察。"
-        f"完整结果包含 21 帧、{len(indices)} 张拼图，最后一帧起于 2.000000 秒。\n"
-    )
+    assert [cell["dt"] for cell in frames[1:]] == pytest.approx([0.1] * 20)
+    assert result.content.content[0].type == "text"
+    assert [
+        p.value["image_ref"] for p in result.content.content if p.type == "image"
+    ] == [image.image_ref for image in result.pending_images]
     assert all("cell_rect" in cell and "n" in cell for cell in frames)
     assert [p.type for p in result.content.content[1:]] == [
         kind for _ in indices for kind in ("object", "image")
@@ -233,13 +237,14 @@ def test_overview_is_collage_with_local_grid_index_and_requested_crop(tmp_path):
         )
     )
     assert result.state == "SUCCESS"
-    summary = result.content.content[0]
-    assert summary.type == "text"
-    assert summary.value == (
-        "overview：请求 [0, 2) 秒；稀疏代表状态。"
-        "representative_range 是按代表帧时间划分的导航区间，端点与分镜切点无关。\n"
-    )
+    assert result.content.content[0].type == "text"
     pairs = result.content.content[1:]
+    cells = [cell for part in pairs if part.type == "object" for cell in part.value["frames"]]
+    times = [cell["t"] for cell in cells]
+    assert times == sorted(set(times))
+    boundaries = [0, *((a + b) / 2 for a, b in zip(times, times[1:])), 2]
+    assert [cell["representative_range"][0] for cell in cells] == pytest.approx(boundaries[:-1])
+    assert [cell["representative_range"][1] for cell in cells] == pytest.approx(boundaries[1:])
     assert all(
         pairs[i].type == "object" and pairs[i + 1].type == "image"
         for i in range(0, len(pairs), 2)
@@ -427,13 +432,14 @@ def test_later_image_validation_failure_preserves_already_obtained_ordered_evide
 ):
     _video(tmp_path / "partial.mkv", ["red"] * 4 + ["blue"] * 4 + ["red"] * 12)
     original = HostPromptImageValidator.freeze_local_image
+    fault = ValueError("later image validation unavailable")
     calls = 0
 
     async def validate(self, *args, **kwargs):
         nonlocal calls
         calls += 1
         if calls == 2:
-            raise ValueError("later image validation unavailable")
+            raise fault
         return await original(self, *args, **kwargs)
 
     monkeypatch.setattr(HostPromptImageValidator, "freeze_local_image", validate)
@@ -453,6 +459,6 @@ def test_later_image_validation_failure_preserves_already_obtained_ordered_evide
     parts = result.content.content
     assert [part.type for part in parts] == ["text", "object", "image", "text"]
     assert parts[1].value["t"] == 0
-    assert "later image validation unavailable" in parts[-1].value
+    assert str(fault) in parts[-1].value
     assert len(result.pending_images) == 1
     assert result.pending_images[0].image_ref == parts[2].value["image_ref"]

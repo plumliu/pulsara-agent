@@ -2,13 +2,9 @@
 
 [English](INSTALL.md) · [从源码构建](DEVELOPMENT.zh-CN.md)
 
-## 下载 0.2.0-alpha.4
+## 下载
 
-| 系统 | 安装包 |
-| --- | --- |
-| macOS 15+，Apple Silicon | [下载 DMG](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.4/Pulsara-0.2.0-alpha.4-macos-arm64.dmg) |
-
-0.2.0-alpha.4 仅提供 macOS Apple Silicon DMG。Windows + WSL 和 Ubuntu 的源码构建方式见[开发指南](DEVELOPMENT.zh-CN.md)。
+在[发布页](https://github.com/plumliu/pulsara-agent/releases)选择适用于 macOS 15 或更高版本、Apple Silicon 的 DMG。安装包版本以发布页为准。要构建当前源码（0.3.0）、Windows + WSL 或 Ubuntu 版本，请参阅[开发指南](DEVELOPMENT.zh-CN.md)。
 
 ## macOS
 
@@ -19,6 +15,14 @@
 若系统提示应用已损坏，请重新下载当前 DMG。若仍失败，请在反馈中附上 `codesign --verify --deep --strict --verbose=2 /Applications/Pulsara.app` 的输出。
 
 桌面、文稿等目录由 macOS 单独授权，可在“系统设置 → 隐私与安全性 → 文件与文件夹”中按需要开启。[Apple 文件授权说明](https://support.apple.com/guide/mac-help/mchld5a35146/mac)。重新签名后，既有“完全磁盘访问”授权可能与新程序不匹配；若系统日志报告签名要求不匹配，需由用户移除旧条目、重新添加当前 Pulsara。“完全磁盘访问”允许访问整盘，请按实际需要选择授权范围。
+
+### 在 macOS 上使用桌面控制
+
+主会话选择“完全访问”即允许 Agent 在这一轮通过 Code Mode 修改文件和操作电脑。首次进入工作台时可跳过系统权限引导。随时可在「设置 → 通用 → 系统权限」检查和申请辅助功能（操作控件、键鼠）与屏幕录制（截取目标窗口）。界面文字、截图和输入可能进入本地记录和模型上下文。
+
+在 macOS「系统设置 → 隐私与安全」中启用 Pulsara。若列表中没有它，可用加号添加「应用程序」中的 Pulsara。返回工作台会重新检查。若系统要求退出，请保存工作后完整退出并重开 Pulsara。文件夹访问由系统单独管理。
+
+从“桌面控制”菜单或操作时的菜单栏图标可查看谁在控制桌面及接管原因。选择“我来接管”会立即停止操作和采集，释放 Agent 按住的键和鼠标按钮。若菜单提示输入释放未确认，请先检查键鼠状态。处理完后，在主会话发消息开始下一轮，Agent 会自动恢复控制，并在继续操作前重新选窗。
 
 ## Windows + WSL2
 
@@ -48,7 +52,7 @@ Windows 版的上述数据路径均属于 Linux 用户。Windows 应用数据目
 
 更新前请完全退出 Pulsara；只关闭窗口仍会在后台运行。macOS 替换“应用程序”中的旧应用，Windows 运行新版安装包。升级安装时，任务或数据库维护尚未结束，安装器会拒绝继续。
 
-**从 alpha.3 或更早的发布版升级前，请先备份。** 数据库结构已更改，旧版创建的数据库需要在启动页重置。重置会永久删除本地配置、会话、附件和数据目录内的快速开始文件，旧数据不会自动迁移。
+**应用不会自动迁移不兼容的数据库。** 需要保留数据时请先退出应用，避免确认重置。
 
 Windows 卸载器只有两个选项，两者都会删除应用和 WSL 运行资源：
 

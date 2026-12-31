@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from typing import Any, Literal
 from pulsara_agent.identity import ID_PAYLOAD_PATTERN
+from pulsara_agent.computer_use.schema import computer_parameters_schema
 
 from pulsara_agent.capability.management_intent import capability_management_input_schema
 
@@ -52,6 +53,8 @@ from pulsara_agent.ports.terminal import (
     query_processes_input_schema,
 )
 from pulsara_agent.code_mode.contracts import (
+    EXEC_CELL_DEFAULT_YIELD_MS,
+    MANAGE_CELL_DEFAULT_YIELD_MS,
     exec_cell_parameters_schema,
     manage_cell_parameters_schema,
     query_cells_parameters_schema,
@@ -307,7 +310,15 @@ _BUILTIN_DESCRIPTORS: dict[str, BuiltinToolDescriptor] = {
     ),
     "write_file": _descriptor(
         name="write_file",
-        description='Create a new file without overwriting an existing path. Pass target:PATH and exactly one of content or tool_result_target. content writes the supplied text; tool_result_target:SESSION_ENTRY exports that complete saved tool result, including unread pages, as UTF-8. A NEXT target, ordinary message or Cell output is not an export source. The result reports the created path and bytes written.',
+        description=(
+            "Create a new file at target:PATH without overwriting. Supply exactly one source. "
+            "content writes UTF-8 text. tool_result_target takes a saved tool result's SESSION_ENTRY "
+            "and exports its complete UTF-8 projection, including unread pages. NEXT, ordinary messages "
+            "and Cell outputs are invalid result sources. image_target takes an image item's IMAGE_REF "
+            "value and writes the exact saved bytes. Use .png for PNG, .jpg or .jpeg for JPEG, "
+            "and .webp for WebP. Success reports the path and bytes written. If publication is "
+            "uncertain, inspect the destination before retrying."
+        ),
         input_schema=write_file_parameters_schema(),
         is_read_only=False,
         permission_category="filesystem_write",
@@ -466,10 +477,12 @@ _BUILTIN_DESCRIPTORS: dict[str, BuiltinToolDescriptor] = {
     "exec_cell": _descriptor(
         name="exec_cell",
         description=(
-            "Start a JavaScript Cell. Pass exactly one of code (inline JavaScript) or target:PATH (a UTF-8 source file). "
-            "Read the needed tool interfaces before writing the business script. Each successful tool call inside the Cell "
-            "resolves to its complete saved value in JavaScript. NEXT is reserved for native result pagination. "
-            "Use console.log to send selected values separately to the conversation. This tool's result reports the Cell start."
+            "Start a JavaScript Cell with exactly one of code or target:PATH (UTF-8 source). "
+            f"Wait up to yield_time_ms (default {EXEC_CELL_DEFAULT_YIELD_MS}, 0 returns immediately). "
+            "SUCCESS means accepted. Check meta.cell_status and meta.pending_calls. "
+            "Only wait again with manage_cell if queued or running and you need completion. "
+            "Read the relevant tool interfaces first. Successful calls return full values in JS. "
+            "NEXT is for native pagination. console.log and top-level return send output separately."
         ),
         input_schema=exec_cell_parameters_schema(),
         provider_kind=BuiltinToolDomainKind.WORKFLOW,
@@ -486,7 +499,7 @@ _BUILTIN_DESCRIPTORS: dict[str, BuiltinToolDescriptor] = {
         name="manage_cell",
         description=(
             "Pass target:CELL and action. wait waits for a final state up to yield_time_ms "
-            "(default 1000), or immediately returns a saved final state from this session. "
+            f"(default {MANAGE_CELL_DEFAULT_YIELD_MS}), or immediately returns a saved final state from this session. "
             "Read meta.cell_status for script state and meta.pending_calls for the number of unsettled tool calls in the script. "
             "Use query_agents with a WORK Target for assignment progress. "
             "stop stops further execution of a Cell held by the current Host. Submitted tool calls settle separately. "
@@ -563,6 +576,14 @@ _BUILTIN_DESCRIPTORS: dict[str, BuiltinToolDescriptor] = {
 # Script APIs have Host execution metadata, but no native capability registration.
 # Reuse the dispatch descriptor value type; is_model_callable is always false.
 _SCRIPT_API_DESCRIPTORS = {
+    "computer": _descriptor(
+        name="computer",
+        description="Use the desktop through computer methods in a ROOT Cell.",
+        input_schema=computer_parameters_schema(),
+        is_read_only=False,
+        is_open_world=True,
+        permission_category="computer",
+    ),
     "run_agent": _descriptor(
         name="run_agent",
         description=(
@@ -636,6 +657,7 @@ class BuiltinToolBindingKind(StrEnum):
     SUBAGENT_CONTROL = "subagent_control"
     CODE_MODE = "code_mode"
     DECISION = "decision"
+    COMPUTER = "computer"
     MCP_CATALOG = "mcp_catalog"
     PLUGIN_CONTROL = "plugin_control"
 
@@ -651,6 +673,7 @@ class BuiltinToolAvailabilityKind(StrEnum):
     REQUIRES_SHARED_AGENT_CONTROL = "requires_shared_agent_control"
     REQUIRES_CODE_MODE = "requires_code_mode"
     REQUIRES_DECISION_PORT = "requires_decision_port"
+    REQUIRES_COMPUTER_PORT = "requires_computer_port"
     REQUIRES_MCP_PORT = "requires_mcp_port"
 
 
@@ -1007,6 +1030,10 @@ def _catalog_shape(name: str):
             both,
             "subagent_shared",
         )
+    if name == "computer":
+        return (BuiltinToolBindingKind.COMPUTER,
+                BuiltinToolAvailabilityKind.REQUIRES_COMPUTER_PORT,
+                (ToolInvocationOwnerKind.HOST_MAIN_RUN,), "code_mode")
     if name == "decide":
         return (BuiltinToolBindingKind.DECISION,
                 BuiltinToolAvailabilityKind.REQUIRES_DECISION_PORT,

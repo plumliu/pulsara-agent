@@ -75,7 +75,8 @@ test('old CLI symlinks are preserved automatically and explicit replacement neve
   const root = await mkdtemp(path.join(os.tmpdir(), 'pulsara-cli-conflict-'));
   try {
     const old = path.join(root, 'uv-cli');
-    await writeFile(old, '#!/bin/sh\necho old\n', { mode: 0o755 });
+    const original = Buffer.from('#!/bin/sh\necho old\n');
+    await writeFile(old, original, { mode: 0o755 });
     const destination = path.join(root, 'pulsara');
     await symlink(old, destination);
     const config = { destination, script: cliLauncherScript(desktopResourcePaths('/app/resources').pythonExecutable), searchPath: root };
@@ -84,7 +85,7 @@ test('old CLI symlinks are preserved automatically and explicit replacement neve
     assert.equal(before.existingTarget, old);
     assert.equal(await readlink(destination), old);
     assert.equal((await registerCli(config, true)).state, 'ready');
-    assert.equal(await readFile(old, 'utf8'), '#!/bin/sh\necho old\n');
+    assert.deepEqual(await readFile(old), original);
     await rm(destination);
     await symlink(path.join(root, 'missing-old-cli'), destination);
     assert.equal((await registerCli(config)).state, 'conflict');

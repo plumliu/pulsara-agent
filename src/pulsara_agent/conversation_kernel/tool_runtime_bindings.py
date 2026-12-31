@@ -11,6 +11,7 @@ from pulsara_agent.capability.builtin_catalog import (
 )
 from pulsara_agent.ports.tool_registry import tool_binding_contract_identity_fingerprint
 from pulsara_agent.primitives.model_call import sha256_fingerprint
+from pulsara_agent.computer_use.schema import COMPUTER_METHODS, READ_ONLY_METHODS
 
 
 _TERMINAL_PROCESS_ACTION_EFFECTS = (
@@ -19,6 +20,15 @@ _TERMINAL_PROCESS_ACTION_EFFECTS = (
     ("close_stdin", "TERMINAL_EFFECT"),
     ("kill", "TERMINAL_EFFECT"),
 )
+
+
+def computer_effect_class(method: str) -> str:
+    if method in READ_ONLY_METHODS:
+        return "read_only"
+    if method == "select":
+        # Publishes only the session's live selection upon acceptance.
+        return "bounded_write"
+    return "unknown_effect"
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +46,8 @@ class ProductionBuiltinExecutorBinding:
 def _builtin_physical_effect_contract(
     entry: BuiltinToolCatalogEntry,
 ) -> object:
+    if entry.name == "computer":
+        return {"methods": tuple((name, computer_effect_class(name)) for name in COMPUTER_METHODS)}
     return (
         {"actions": _TERMINAL_PROCESS_ACTION_EFFECTS}
         if entry.name == "manage_process"

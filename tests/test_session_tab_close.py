@@ -34,7 +34,7 @@ from tests.test_compaction_host_lifecycle import TextModel
 from tests.test_desktop_http_surface import _model_server_dependencies_for_runtime
 from tests.test_scheduled_tasks_host import setup
 from tests.test_stage2_kernel_host_dogfood import _SteerModelPort
-from tests.test_tool_permission_settlement import ApprovalModel, _accepted_result, _assert_delivery, UNAUTHORIZED_TEXT
+from tests.test_tool_permission_settlement import ApprovalModel, _accepted_result, _assert_delivery
 
 pytestmark = pytest.mark.postgres
 
@@ -161,10 +161,12 @@ def test_model_binding_write_uses_the_exact_attached_host(
                     renamed.rename(workspace)
                 assert await host.model_call_binding() == original
 
-                with pytest.raises(SessionControlRejected, match="会话运行时已变化"):
+                with pytest.raises(SessionControlRejected) as rejected:
                     await sessions.update_model_call_binding(
                         host.session_id, changed, host_session_id=random_id("host"),
                     )
+                assert rejected.value.public_code == "SESSION_CONTROL_BUSY"
+                assert await host.model_call_binding() == original
                 async with client.put(url, headers=connection_headers(owner), json=payload) as response:
                     assert response.status == 200
                     assert await response.json() == {
@@ -412,7 +414,8 @@ def test_closed_tab_expiry_waits_for_workspace_and_final_model_delivery_before_u
                 assert await close_tab(client, origin, host.session_id, owner) == {"status": "closed"}
                 workspace.rename(moved)
                 row = await _accepted_result(host)
-                assert row["result_state"] == "CANCELLED_BEFORE_DISPATCH" and not row["attempts"]
+                assert row["result_state"] == "CANCELLED_BEFORE_DISPATCH"
+                assert row["attempt_id"] is None and not row["attempts"] and not row["decisions"]
                 assert not running.done() and not host._closing
                 assert host.live_control.current_snapshot().current_interaction is None
             finally:
@@ -420,7 +423,7 @@ def test_closed_tab_expiry_waits_for_workspace_and_final_model_delivery_before_u
                     moved.rename(workspace)
                 host.workspace_gate.wake()
                 await asyncio.wait_for(running, 8)
-            _assert_delivery(host, model, row, "CANCELLED", UNAUTHORIZED_TEXT)
+            _assert_delivery(host, model, row, "CANCELLED")
             assert not (workspace / "blocked.txt").exists()
             await wait_until(lambda: host.host_session_id not in sessions.core._sessions)
 

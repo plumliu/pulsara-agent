@@ -12,6 +12,7 @@ from pulsara_agent.model_input.contracts import (
 from pulsara_agent.model_input.lowering import lower_canonical_item
 from pulsara_agent.ports.terminal_observation import (
     cell_output_provider_text,
+    CellOutputImageReadFailure,
     CellOutputSource,
 )
 
@@ -39,9 +40,9 @@ def test_cell_projection_keeps_exact_common_text_and_source(text, expected):
     lowered = lower_canonical_item(item)
     assert lowered.source is item
     assert lowered.message.role == "user"
-    assert lowered.message.content[0] == LLMTextPart(
-        f"Cell {item.cell_output_source.cell_id} 输出（log，第 1 条）：\n"
-    )
+    source = item.cell_output_source
+    label = lowered.message.content[0].text
+    assert source.cell_id in label and source.kind in label
     assert lowered.message.content[1:] == (LLMTextPart(expected),)
     assert item.input_origin is CanonicalInputOriginKind.CELL_OUTPUT
 
@@ -550,7 +551,7 @@ def test_cell_image_new_turn_and_nested_forks_keep_content_and_source_without_pa
         assert cell.cell_output_source == value.source
         assert cell.content == value.content.parts
         projected = lower_canonical_item(cell).message.content
-        assert projected[0] == LLMTextPart(f"Cell {cell_id} 输出（log，第 1 条）：\n")
+        assert cell_id in projected[0].text and value.source.kind in projected[0].text
         assert [
             part.immutable_bytes for part in projected if isinstance(part, LLMImagePart)
         ] == [
@@ -668,9 +669,11 @@ def test_cell_image_new_turn_and_nested_forks_keep_content_and_source_without_pa
         )
         projected = lower_canonical_item(damaged_cell).message.content
         texts = [part.text for part in projected if isinstance(part, LLMTextPart)]
-        assert texts[0] == f"Cell {cell_id} 输出（log，第 1 条）：\n"
+        assert cell_id in texts[0] and value.source.kind in texts[0]
         assert texts.count("先") == texts.count("后") == 1
-        assert sum("blob content integrity mismatch" in text for text in texts) == 2
+        failures = [part for part in damaged_cell.content if isinstance(part, CellOutputImageReadFailure)]
+        assert [part.image_ref for part in failures] == [image.image_ref, image.image_ref]
+        assert texts.count(failures[0].reason) == 2
         assert sum(image.image_ref in text for text in texts) == 2
         assert [
             part.immutable_bytes for part in projected if isinstance(part, LLMImagePart)
@@ -722,11 +725,12 @@ def test_cell_image_new_turn_and_nested_forks_keep_content_and_source_without_pa
 
     original_payload_reader = asset_owner.read_image_reference_payload_in_connection
     calls = []
+    timeout = TimeoutError("PNG payload read deadline elapsed")
 
     def timeout_one_asset(connection, *, descriptor):
         calls.append(descriptor.image_ref)
         if descriptor.image_ref == image.image_ref:
-            raise TimeoutError("PNG payload read deadline elapsed")
+            raise timeout
         return original_payload_reader(connection, descriptor=descriptor)
 
     with monkeypatch.context() as fault:
@@ -747,7 +751,8 @@ def test_cell_image_new_turn_and_nested_forks_keep_content_and_source_without_pa
         assert timed_out.resource_quote == value.resource_quote
         failed_parts = timed_out.content.parts
         assert failed_parts[1] is failed_parts[-1]
-        assert "PNG payload read deadline elapsed" in failed_parts[1].reason
+        assert isinstance(failed_parts[1], CellOutputImageReadFailure)
+        assert failed_parts[1].image_ref == image.image_ref and str(timeout) in failed_parts[1].reason
         assert failed_parts[3] == second_image
 
     for failure_owner in (

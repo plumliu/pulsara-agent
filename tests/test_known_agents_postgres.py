@@ -1,6 +1,7 @@
 """Real transaction and range contracts for accepted Agent introductions."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Barrier, Event
 from time import monotonic, sleep
 
@@ -52,7 +53,12 @@ def test_batch_introductions_and_trusted_scope_are_transactional(source):
     assert query_work(repository, root_id, a.agent_id, a.work_id)["work_id"] == a.work_id
     assert query_work(repository, root_id, a.agent_id, b.work_id) == query_work(repository, root_id, root_id, b.work_id)
     assert query_work(repository, root_id, a.agent_id, d.work_id) is None
-    with pytest.raises(ValueError, match="unavailable"):
+    visible = repository.list_query_agent_works(
+        root_session_id=root_id, observer_session_id=a.agent_id, agent_id=b.agent_id,
+        deadline_monotonic=deadline(),
+    )
+    assert [row["work_id"] for row in visible] == [b.work_id]
+    with pytest.raises(ValueError):
         repository.list_query_agent_works(root_session_id=root_id, observer_session_id=a.agent_id,
                                           agent_id=d.agent_id, deadline_monotonic=deadline())
     # Discovering or reading an unrelated Work does not mutate the accepted set.
@@ -111,14 +117,16 @@ def test_active_message_is_bidirectional_only_for_endpoints_and_rolls_back_on_fa
     assert repository.enqueue_agent_steer(lb.guard, **{**args, "queue_item_id": random_id("queue"), "target_turn_id": random_id("turn")}) is None
     assert relations(repository, root.guard.session_id) == expected
     original = repository._merge_known_agents
+    failure = RuntimeError()
     def fail_after_write(connection, **kwargs):
         original(connection, **kwargs)
-        raise RuntimeError("injected relation failure")
+        raise failure
     monkeypatch.setattr(repository, "_merge_known_agents", fail_after_write)
     failed = random_id("queue")
-    with pytest.raises(RuntimeError, match="injected relation failure"):
+    with pytest.raises(RuntimeError) as error:
         repository.enqueue_agent_steer(la.guard, **{**args, "target_turn_id": ca.exact_turn_id,
             "queue_item_id": failed, "source_session_id": c.agent_id, "source_work_id": c.work_id})
+    assert error.value is failure
     assert relations(repository, root.guard.session_id) == expected
     with repository.connection_provider.connection(lane=PostgresConnectionLane.INSPECTOR,
             deadline_monotonic=deadline()) as connection:
@@ -296,7 +304,7 @@ def test_transaction_retry_deadline_expires_without_partial_message(source, monk
         raise DeadlockDetected("injected conflict after relationship insert")
     monkeypatch.setattr(repository, "_merge_known_agents", conflict)
     monkeypatch.setattr(owner, "monotonic", lambda: deadline_at + 1 if calls else monotonic())
-    with pytest.raises(TimeoutError, match="deadline"):
+    with pytest.raises(TimeoutError):
         repository.enqueue_agent_steer(lb.guard, target_turn_id=cb.exact_turn_id,
             queue_item_id=message_id, source_session_id=a.agent_id, source_work_id=a.work_id,
             text="hello", occurred_at=now(), actor_id=a.agent_id, deadline_monotonic=deadline_at)
@@ -311,30 +319,46 @@ def test_dependency_materialization_retries_real_deadlock_against_deletion(sourc
     from pulsara_agent.conversation_kernel._repository import deletion as deletion_owner
 
     repository, root, admit = source
-    producer = request()
-    candidate = request(depends_on=(producer.work_id,))
+    producer, unfinished = request(), request()
+    # The resolver locks both pending queue rows. Keep the candidate unresolved:
+    # publishing its content first would take an FK key-share lock on its session
+    # before deletion could acquire FOR UPDATE, depending on random ID order.
+    candidate = request(depends_on=(unfinished.work_id,))
     receiver = request(depends_on=(producer.work_id,))
-    admit(producer, candidate, receiver)
+    admit(producer, unfinished, candidate, receiver)
     lease, turn = start(repository, producer)
-    finish(repository, lease, turn, f"result introduces {candidate.agent_id}")
+    published = f"result introduces {candidate.agent_id}"
+    finish(repository, lease, turn, published)
     reached, resume, row_locked = Event(), Event(), Event()
     original = repository._merge_known_agents
-    merge_calls = []
+    merge_calls, delete_calls, victims = [], [], []
+    open_connection = repository.connection_provider.connection
+
+    @contextmanager
+    def observe_deadlock(**kwargs):
+        with open_connection(**kwargs) as connection:
+            try:
+                yield connection
+            except DeadlockDetected:
+                victims.append(connection.info.backend_pid)
+                raise
+
+    monkeypatch.setattr(repository.connection_provider, 'connection', observe_deadlock)
+
     def gated(connection, **kwargs):
         if (receiver.agent_id, candidate.agent_id) in kwargs['pairs']:
-            merge_calls.append(1)
+            merge_calls.append(connection.info.backend_pid)
             if len(merge_calls) == 1:
                 reached.set()
                 assert resume.wait(15)
         return original(connection, **kwargs)
     monkeypatch.setattr(repository, '_merge_known_agents', gated)
-    backend, delete_calls = [], []
     original_lock = deletion_owner.lock_canonical_identities
     def after_session_lock(connection, **kwargs):
-        original_lock(connection, **kwargs)
-        backend[:] = [connection.info.backend_pid]
-        delete_calls.append(1)
+        result = original_lock(connection, **kwargs)
+        delete_calls.append(connection.info.backend_pid)
         row_locked.set()
+        return result
     monkeypatch.setattr(deletion_owner, 'lock_canonical_identities', after_session_lock)
     def delete_candidate():
         return repository.delete_session(session_id=candidate.agent_id, memory_domain_id='u_local',
@@ -344,21 +368,25 @@ def test_dependency_materialization_retries_real_deadlock_against_deletion(sourc
                                   session_id=receiver.agent_id, deadline_monotonic=deadline())
         assert reached.wait(10)
         deletion = pool.submit(delete_candidate)
-        assert row_locked.wait(10)
-        with repository.connection_provider.connection(lane=PostgresConnectionLane.INSPECTOR,
-                deadline_monotonic=deadline()) as observer:
-            limit = monotonic() + 10
-            while monotonic() < limit:
-                wait = observer.execute('SELECT wait_event_type FROM pg_catalog.pg_stat_activity WHERE pid=%s', (backend[0],)).fetchone()
-                if wait and wait[0] == 'Lock':
-                    break
-                sleep(0.01)
-            else:
-                pytest.fail('deletion never blocked on the resolver-owned queue row')
-        resume.set()
+        try:
+            assert row_locked.wait(10)
+            with repository.connection_provider.connection(lane=PostgresConnectionLane.INSPECTOR,
+                    deadline_monotonic=deadline()) as observer:
+                limit = monotonic() + 10
+                while monotonic() < limit:
+                    blockers = observer.execute(
+                        'SELECT pg_catalog.pg_blocking_pids(%s)', (delete_calls[0],)
+                    ).fetchone()[0]
+                    if merge_calls[0] in blockers:
+                        break
+                    sleep(0.01)
+                else:
+                    pytest.fail('deletion never blocked on the resolver-owned queue row')
+        finally:
+            resume.set()
         assert deletion.result(timeout=20) == 'DELETED'
-        materialize.result(timeout=20)
-    assert len(merge_calls) >= 2 or len(delete_calls) >= 2  # PostgreSQL retried its chosen victim.
-    assert (receiver.agent_id, candidate.agent_id) not in relations(repository, root.guard.session_id)
+        assert materialize.result(timeout=20) == (receiver.work_id,)
+    assert any(calls[0] in victims and len(calls) >= 2 for calls in (merge_calls, delete_calls))
+    assert relations(repository, root.guard.session_id) == {(receiver.agent_id, producer.agent_id)}
     _, consumed = start(repository, receiver)
-    assert consumed.ordered_input_entries[-1].canonical_prompt.content.parts[0].text == f"result introduces {candidate.agent_id}"
+    assert consumed.ordered_input_entries[-1].canonical_prompt.content.parts[0].text == published

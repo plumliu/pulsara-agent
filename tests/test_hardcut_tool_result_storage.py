@@ -76,12 +76,14 @@ def test_content_failure_rolls_back_result_entry_occurrence_and_all_parts(reposi
     lease, candidate = prepare(repository)
     from pulsara_agent.conversation_kernel._repository import tools
     original = tools.write_content_parts
+    failure = RuntimeError("injected content acceptance failure")
     def fail_after_publication(*args, **kwargs):
         original(*args, **kwargs)
-        raise RuntimeError("injected content acceptance failure")
+        raise failure
     monkeypatch.setattr(tools, "write_content_parts", fail_after_publication)
-    with pytest.raises(RuntimeError, match="acceptance failure"):
+    with pytest.raises(RuntimeError) as caught:
         repository.accept_tool_result(lease.guard, candidate=candidate, deadline_monotonic=monotonic()+30)
+    assert caught.value is failure
     assert repository.confirm_tool_result_winner(lease.guard, candidate=candidate, deadline_monotonic=monotonic()+30) is None
     with read(repository) as connection:
         assert connection.execute("SELECT 1 FROM pulsara_v3.transcript_entries WHERE id=%s", (candidate.result_entry_id,)).fetchone() is None
@@ -138,8 +140,9 @@ def test_actual_empty_result_is_readable_but_save_failure_is_not(repository):
         repository.accept_tool_result(failed_lease.guard, candidate=failed, deadline_monotonic=monotonic()+30)
         failed_reader = PostgresToolOutputReadPort(repository.connection_provider,
             session_id=failed_lease.guard.session_id, workspace_id=failed.workspace_id)
-        with pytest.raises(ToolOutputContentError, match=reason.value):
+        with pytest.raises(ToolOutputContentError) as caught:
             failed_reader.read_result({"kind": "SESSION_ENTRY", "entry_id": failed.result_entry_id})
+        assert caught.value.args == (reason.value,)
         assert repository.confirm_tool_result_winner(failed_lease.guard, candidate=failed, deadline_monotonic=monotonic()+30) is not None
 
 
@@ -239,6 +242,8 @@ def test_exact_confirmation_rejects_json_scalar_type_drift(repository, field, sa
                                              deadline_monotonic=monotonic()+30)
     assert repository.confirm_tool_result_winner(lease.guard, candidate=original,
                                                 deadline_monotonic=monotonic()+30) == accepted
-    with pytest.raises(ConversationKernelConflict, match="different winner"):
+    with pytest.raises(ConversationKernelConflict):
         repository.confirm_tool_result_winner(lease.guard, candidate=with_value(replacement),
                                               deadline_monotonic=monotonic()+30)
+    assert repository.confirm_tool_result_winner(lease.guard, candidate=original,
+                                                deadline_monotonic=monotonic()+30) == accepted

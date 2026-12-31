@@ -153,10 +153,7 @@ def test_deeper_corruption_stays_behind_the_original_byte_admission_boundary(
     assert read(256, budget).SerializeToString(
         deterministic=True
     ) == expected.SerializeToString(deterministic=True)
-    error, match = (
-        (RuntimeError, "replay body is corrupt")
-        if corruption == "replay"
-        else (ConversationKernelConflict, "winner and occurrence disagree")
-    )
-    with pytest.raises(error, match=match):
+    error = RuntimeError if corruption == "replay" else ConversationKernelConflict
+    with pytest.raises(error) as rejected:
         read(256)
+    assert type(rejected.value) is error

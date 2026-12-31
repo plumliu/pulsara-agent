@@ -9,8 +9,13 @@ from time import monotonic
 import pytest
 from psycopg.rows import dict_row
 
-from pulsara_agent.conversation_kernel import interaction
+from pulsara_agent.conversation_kernel import interaction, tool_execution
+from pulsara_agent.conversation_kernel.native_tool_delivery import (
+    project_native_tool_page,
+    render_native_tool_page,
+)
 from pulsara_agent.conversation_kernel.tool_outputs import PostgresToolOutputReadPort
+from pulsara_agent.conversation_kernel.tool_permission_prompt import builtin_permission_prompt
 from pulsara_agent.conversation_kernel.tool_surface import ProcessLocalToolSurfaceBorrow
 from pulsara_agent.identity import random_id
 from pulsara_agent.llm.input import MessageRole, PromptContent, join_text_content
@@ -23,8 +28,6 @@ from tests.test_round6_mcp_production import _config
 
 
 pytestmark = pytest.mark.postgres
-UNAUTHORIZED_TEXT = "本次工具调用未获授权，操作未执行。"
-WORKSPACE_UNAVAILABLE_TEXT = "工作目录不可用，此工具未执行。"
 
 
 @pytest.fixture
@@ -102,23 +105,39 @@ async def _accepted_result(session):
     return results[0]
 
 
-def _assert_delivery(session, model, result, status, text):
+def _assert_delivery(session, model, result, status, *, block=None):
     result_entry_id = result["result_entry_id"]
     reader = PostgresToolOutputReadPort(
         session.repository.connection_provider,
         session_id=session.session_id, workspace_id=session.workspace.workspace_key,
     )
-    value = reader.read_result({"kind": "SESSION_ENTRY", "entry_id": result_entry_id}).value
+    source = reader.read_result({"kind": "SESSION_ENTRY", "entry_id": result_entry_id})
+    value = source.value
+    (part,) = value["content"]
+    text = part["value"]
     assert value == {"meta": {"status": status}, "content": ({"type": "text", "value": text},)}
+    if block is None:
+        assert result["result_origin_kind"] == "POLICY_NO_ATTEMPT"
+        assert text == interaction._TOOL_PERMISSION_NOT_GRANTED_TEXT
+    else:
+        assert text == block.public_message
+        assert text != interaction._TOOL_PERMISSION_NOT_GRANTED_TEXT
     messages = model.requests[-1].compiled_input.messages
     results = [message for message in messages
                if message.role is MessageRole.TOOL_RESULT and message.tool_call_id == "call:permission"]
     assert len(results) == 1
-    message = join_text_content(results[0].content)
-    assert f"\nmeta:\n  status: {status}\n\ncontent:\n" in message
-    assert f"\n{text}\ntool_result:" in message
-    assert f'"entry_id":"{result_entry_id}"' in message
-    assert message.endswith("next: null")
+    page = project_native_tool_page(
+        session_id=session.session_id,
+        entry_id=result_entry_id,
+        value=value,
+        image_reader=lambda _ref: pytest.fail("permission settlement has no image"),
+    )
+    assert page.status == status and page.next is None
+    assert page.source_entry_id == result_entry_id and text in page.body
+    assert join_text_content(results[0].content) == render_native_tool_page(
+        page, observed_at=source.observed_at,
+        duration_microseconds=source.observation_duration_microseconds,
+    )
 
 
 @pytest.mark.parametrize(("tool_name", "decision", "workspace_missing"), [
@@ -163,7 +182,9 @@ def test_denial_and_expiry_use_same_value_without_an_attempt(
             assert card.interaction_kind == "TOOL_CONFIRMATION"
             if tool_name == "write_file":
                 assert str(target.resolve()) in card.public_prompt
-                assert ("工作区外" if outside_workspace else "工作区内") in card.public_prompt
+                assert card.public_prompt == builtin_permission_prompt(tool_name, arguments, workspace)
+                other_scope = workspace.parent if outside_workspace else workspace / "subdir"
+                assert card.public_prompt != builtin_permission_prompt(tool_name, arguments, other_scope)
                 assert arguments["content"] not in card.public_prompt
             else:
                 assert str(command_directory.resolve()) in card.public_prompt
@@ -184,7 +205,7 @@ def test_denial_and_expiry_use_same_value_without_an_attempt(
                 session.workspace_gate.wake()
             await asyncio.wait_for(running, 5)
             assert not target.exists()
-            _assert_delivery(session, model, row, "ERROR" if decision == "DENY" else "CANCELLED", UNAUTHORIZED_TEXT)
+            _assert_delivery(session, model, row, "ERROR" if decision == "DENY" else "CANCELLED")
         finally:
             if moved_workspace.exists():
                 moved_workspace.rename(workspace)
@@ -216,7 +237,15 @@ def test_mcp_permission_settlement_releases_the_undispatched_permit(
         original_request = session._tools.request_confirmation
         original_binding = ProcessLocalToolSurfaceBorrow.execution_binding
         original_invoke = session._tools.invoke
+        authorization_type = tool_execution.KernelToolAuthorization
         calls = []
+        blocks = []
+
+        def capture_authorization(*args, **kwargs):
+            authorization = authorization_type(*args, **kwargs)
+            if authorization.kind is tool_execution.KernelToolAuthorizationKind.TOOL_UNAVAILABLE:
+                blocks.append(authorization)
+            return authorization
 
         async def request_confirmation(**kwargs):
             nonlocal revoked_mcp_borrow
@@ -243,6 +272,7 @@ def test_mcp_permission_settlement_releases_the_undispatched_permit(
             return await original_invoke(**kwargs)
 
         try:
+            monkeypatch.setattr(tool_execution, "KernelToolAuthorization", capture_authorization)
             monkeypatch.setattr(session._tools, "request_confirmation", request_confirmation)
             monkeypatch.setattr(session._tools, "invoke", invoke)
             monkeypatch.setattr(ProcessLocalToolSurfaceBorrow, "execution_binding", execution_binding)
@@ -256,7 +286,9 @@ def test_mcp_permission_settlement_releases_the_undispatched_permit(
             await _wait_for_card(session)
             card = session.live_control.current_snapshot().current_interaction
             assert card.interaction_kind == "TOOL_CONFIRMATION"
-            assert card.public_prompt == "调用 MCP 服务器 fixture 上的工具 fixture_effect。"
+            assert "fixture_effect" in card.public_prompt
+            assert "fixture" in card.public_prompt.replace("fixture_effect", "")
+            assert model.arguments["value"] not in card.public_prompt
             assert len(session._tools._mcp_dispatch_permits) == 1
             permit = next(iter(session._tools._mcp_dispatch_permits.values()))
             assert permit.state.value == "ADMITTED"
@@ -271,24 +303,31 @@ def test_mcp_permission_settlement_releases_the_undispatched_permit(
             assert not session._tools._mcp_confirmation_admissions
             assert session.live_control.current_snapshot().current_interaction is None
             if outcome in {"workspace", "binding"}:
+                (block,) = blocks
                 assert row["result_state"] == "APPLICATION_ERROR"
                 assert row["result_origin_kind"] == "PHYSICAL_ATTEMPT"
                 assert row["attempt_id"] is not None and row["attempts"] == [row["attempt_id"]]
                 assert row["decisions"] == ["ALLOW"]
                 if outcome == "workspace":
+                    assert block.reference == "workspace:unavailable"
                     assert not running.done() and len(model.requests) == 2
                     moved_workspace.rename(workspace)
                     session.workspace_gate.wake()
-                expected_text = (WORKSPACE_UNAVAILABLE_TEXT if outcome == "workspace"
-                                 else "工具 call_mcp_tool 已不可用，本次调用未执行。")
+                else:
+                    assert block.reference == "tool-surface:revoked"
+                    assert revoked_mcp_borrow is active_mcp_borrow
             else:
+                assert not blocks
+                block = None
                 assert row["result_state"] == ("PERMISSION_DENIED" if outcome == "deny" else "CANCELLED_BEFORE_DISPATCH")
                 assert row["result_origin_kind"] == "POLICY_NO_ATTEMPT"
                 assert row["attempt_id"] is None and row["attempts"] == []
                 assert row["decisions"] == (["DENY"] if outcome == "deny" else [])
-                expected_text = UNAUTHORIZED_TEXT
             await asyncio.wait_for(running, 5)
-            _assert_delivery(session, model, row, "CANCELLED" if outcome == "expire" else "ERROR", expected_text)
+            _assert_delivery(
+                session, model, row, "CANCELLED" if outcome == "expire" else "ERROR",
+                block=block,
+            )
         finally:
             if moved_workspace.exists():
                 moved_workspace.rename(workspace)

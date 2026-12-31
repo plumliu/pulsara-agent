@@ -146,7 +146,9 @@ def test_archived_delete_keeps_data_result_and_exposes_cleanup_quarantine(tmp_pa
         result = await c.delete_session(session.session_id, bridge=bridge, action='delete_archived')
         assert result['status'] == status
         assert result['cleanup_warning']['code'] == 'SESSION_DELETE_QUARANTINED'
-        assert '重启 Pulsara' in result['cleanup_warning']['message']
+        with pytest.raises(SessionDeleteRejected) as blocked:
+            await c.delete_session(session.session_id, bridge=bridge, action='delete_archived')
+        assert blocked.value.public_code == 'SESSION_DELETE_QUARANTINED'
         assert session.session_id in c._operations
     asyncio.run(run())
 
@@ -156,8 +158,10 @@ def test_archived_delete_unconfirmed_retry_only_confirms_original_worker(tmp_pat
         c, core, bridge, session, _ = control(tmp_path)
         core.commit_session_deletion.side_effect = OSError('ACK lost')
         core.canonical_session_exists.side_effect = [True, OSError('offline'), False]
-        with pytest.raises(SessionDeleteRejected, match='暂时无法确认'):
+        with pytest.raises(SessionDeleteRejected) as rejected:
             await c.delete_session(session.session_id, bridge=bridge, action='delete_archived')
+        assert rejected.value.public_code == 'SESSION_DELETE_UNCONFIRMED'
+        assert rejected.value.status == 503
         from pulsara_agent.conversation_kernel.host import SessionControlRejected
         with pytest.raises(SessionControlRejected):
             await c.delete_session(session.session_id, bridge=bridge)
@@ -311,7 +315,7 @@ def test_deletion_http_is_strict_and_old_close_has_separate_route(tmp_path):
                         assert response.status == status
                         assert response.content_type == 'application/json'
                         assert await response.json() == {'error': {
-                            'code': code, 'message': '会话控制请求未完成', 'retryable': True,
+                            'code': code, 'message': str(owner.side_effect), 'retryable': True,
                         }}
                     owner.side_effect = None
                 async with client.get(server.origin + '/api/sessions/archived') as response:
@@ -380,7 +384,7 @@ def test_archived_delete_http_needs_no_chat_connection_and_preserves_public_resu
                     assert response.status == 200
                     payload = await response.json()
                     assert payload['status'] == 'NOT_ARCHIVED'
-                    assert '重启 Pulsara' in payload['cleanup_warning']['message']
+                    assert payload['cleanup_warning']['code'] == 'SESSION_DELETE_QUARANTINED'
                 core.quiesce_session_retirement.assert_not_awaited()
                 c.delete_session = AsyncMock(side_effect=SessionControlRejected('SESSION_CONTROL_BUSY', '会话正在处理另一项操作。'))
                 async with client.delete(url, json={'confirm_permanent_delete': True}) as response:

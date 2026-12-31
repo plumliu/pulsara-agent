@@ -45,7 +45,7 @@ describe('file reference path contract', () => {
     const ids = editor.getJSON().content![0].content!.filter(node => node.type === 'fileReference').map(node => node.attrs!.id);
     expect(ids.every(id => isCanonicalIdentity(id, 'draft-import'))).toBe(true);
     expect(new Set(ids).size).toBe(2);
-    await expect(value.capture('s')).rejects.toThrow('导入');
+    await expect(value.capture('s')).rejects.toBeInstanceOf(Error);
     b.resolve(imported('b.docx')); await new Promise(resolve => setTimeout(resolve, 0));
     expect(value.summary('s').pendingFiles).toBe(1);
     a.resolve(imported('a.pdf')); await new Promise(resolve => setTimeout(resolve, 0));
@@ -82,7 +82,7 @@ describe('file reference path contract', () => {
     await act(async () => { value.insertFiles('s', [new File(['pdf'], 'report.pdf')]); });
     expect(value.summary('s').failedFiles).toBe(1);
     expect(screen.getByText('磁盘不足')).toBeTruthy();
-    await expect(value.capture('s')).rejects.toThrow('导入');
+    await expect(value.capture('s')).rejects.toBeInstanceOf(Error);
     await act(async () => { fireEvent.click(screen.getByText('重试')); });
     expect(value.summary('s').failedFiles).toBe(0);
     expect(screen.getByRole('button', { name: 'PDF：report.pdf' })).toBeTruthy();
@@ -118,7 +118,7 @@ describe('file reference path contract', () => {
     editor.commands.undo();
     expect(value.summary('s').failedFiles).toBe(1);
     expect(value.summary('s').pendingFiles).toBe(0);
-    await expect(value.capture('s')).rejects.toThrow('导入');
+    await expect(value.capture('s')).rejects.toBeInstanceOf(Error);
   });
 
   it.each(['resolve', 'reject'] as const)('ignores a cancelled attempt that later %ss while its retry is pending', async outcome => {
@@ -139,7 +139,7 @@ describe('file reference path contract', () => {
     });
     expect(value.summary('s').pendingFiles).toBe(1);
     expect(value.summary('s').failedFiles).toBe(0);
-    await expect(value.capture('s')).rejects.toThrow('导入');
+    await expect(value.capture('s')).rejects.toBeInstanceOf(Error);
     await act(async () => { second.resolve(imported('current.pdf')); });
     expect((await value.capture('s')).content.parts).toEqual([{ type: 'text', text: raw('current.pdf') }]);
   });

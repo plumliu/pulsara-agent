@@ -114,5 +114,13 @@ def test_human_stop_observation_projects_a_copyable_process_target():
         ).target.process_id
         == process_id
     )
-    assert body[0].text == "用户已停止后台进程。"
+    assert asyncio.run(host.take_user_actions()) is None
+    # The same target must carry a distinct notice when the owner was lost.
+    host._pending_process_controls[process_id] = _ProcessControlObservation(
+        process_id, "ROOT", datetime.now(timezone.utc),
+        ProcessControlResult("OWNER_UNAVAILABLE", "unknown", None, "unknown", None), None,
+    )
+    failed, = asyncio.run(host.take_user_actions())
+    assert thaw_json(failed.target) == public
+    assert failed.text != body[0].text
     assert asyncio.run(host.take_user_actions()) is None

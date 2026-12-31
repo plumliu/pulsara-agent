@@ -175,13 +175,21 @@ def test_new_block_protects_all_old_blocks_and_duplicate_keeps_id(cache):
 def test_database_read_failure_is_not_a_cache_miss_and_write_failure_not_success():
     from tests.support.postgres import UnverifiedTestPostgresConnectionProvider
 
-    owner = PostgresAsrCache(UnverifiedTestPostgresConnectionProvider())
+    failure = OSError("injected database failure")
+
+    class FailedProvider(UnverifiedTestPostgresConnectionProvider):
+        def connection(self, **kwargs):
+            raise failure
+
+    owner = PostgresAsrCache(FailedProvider())
     key = AsrMediaKey("u_cache", "/tmp/fail.mp4", 1, 1)
     assert asr_cache_id(key, -0.0, 10) == asr_cache_id(key, 0, 10.0)
-    with pytest.raises(AssertionError, match="unverified"):
+    with pytest.raises(OSError) as read:
         query(owner, key)
-    with pytest.raises(AssertionError, match="unverified"):
+    assert read.value is failure
+    with pytest.raises(OSError) as write:
         save(owner, key, 0, 10)
+    assert write.value is failure
 
 
 def test_cleanup_cutoff_is_strict_at_one_server_instant(cache, monkeypatch):
@@ -307,7 +315,19 @@ def test_long_media_coverage_reads_use_native_media_range_index(cache):
             "EXPLAIN (ANALYZE, FORMAT JSON) SELECT id,from_seconds,to_seconds,(payload #>> '{request_range,from}')::double precision AS request_from_seconds,(payload #>> '{request_range,to}')::double precision AS request_to_seconds FROM pulsara_v3.asr_cache WHERE memory_domain_id=%s AND source_path=%s AND source_modified_ns=%s AND source_size=%s AND from_seconds < %s AND to_seconds > %s AND box(point(from_seconds,0),point(to_seconds,0)) && box(point(%s,0),point(%s,0)) ORDER BY from_seconds,to_seconds,id",
             (*key.values(), 150120, 150000, 150000, 150120),
         ).fetchone()[0]
-    assert "idx_asr_cache_interval" in str(plan)
+        range_indexes = connection.execute(
+            """SELECT i.relname FROM pg_index x
+               JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_am a ON i.relam=a.oid
+               WHERE x.indrelid='pulsara_v3.asr_cache'::regclass AND a.amname='gist'"""
+        ).fetchall()
+    pending = [plan[0]["Plan"]]
+    scans = set()
+    while pending:
+        node = pending.pop()
+        if "Index Name" in node and node["Actual Loops"]:
+            scans.add(node["Index Name"])
+        pending.extend(node.get("Plans", ()))
+    assert scans.intersection(name for name, in range_indexes)
 
 
 def test_core_cleanup_and_touch_need_no_active_session_and_use_user_domain(cache):
@@ -342,9 +362,7 @@ def test_core_cleanup_and_touch_need_no_active_session_and_use_user_domain(cache
                 )
             result = await core.clear_old_asr_cache()
             assert result["deleted_blocks"] == 1
-            assert (await core.clear_old_asr_cache())[
-                "message"
-            ] == "暂无可清理的旧转写缓存"
+            assert (await core.clear_old_asr_cache())["deleted_blocks"] == 0
             assert core._sessions == {}
         finally:
             await core.shutdown()

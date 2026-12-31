@@ -10,6 +10,7 @@ acquires a new writer generation and rehydrates canonical rows only.
 
 from __future__ import annotations
 
+from pulsara_agent.computer_use.backend import ComputerHost
 from pulsara_agent.conversation_kernel.repository_errors import (
     SessionDeletionBusy, SessionWriterConflict, UnpublishedIdentityCollision,
 )
@@ -476,6 +477,7 @@ class KernelHostSession(
         media_cache=None,
         media_asr_runtime=None,
         web_service=None,
+        computer_host: ComputerHost | None = None,
         control_monotonic: Callable[[], float] = monotonic,
     ) -> None:
         self._model_runtime = model_runtime
@@ -694,7 +696,17 @@ class KernelHostSession(
         )
         self._tools.bind_mcp_supervisor(self._mcp_supervisor)
         from pulsara_agent.code_mode.host import CodeModeHost
+        from pulsara_agent.computer_use.runtime import ComputerRuntime
         self._code_mode = CodeModeHost()
+        self._computer = ComputerRuntime(
+            session_id=session_id,
+            host=computer_host if root_session_id is None else None,
+            image_validator=image_validator,
+            code_mode=self._code_mode,
+            deadline_factory=self._deadlines,
+        )
+        self._code_mode.set_computer_owner(self._computer)
+        self._tools.bind_computer_port(self._computer)
         self._code_mode.set_output_preparer(self._prepare_cell_output_content, quote=self._quote_cell_output_content)
         self._tools.bind_code_mode_port(self._code_mode)
         from pulsara_agent.conversation_kernel.decision_tools import KernelDecisionToolPort
@@ -2437,11 +2449,13 @@ class KernelHostCore(_HostCoreManagementOperations):
         watchdog_policy: KernelExecutionWatchdogPolicy | None = None,
         credential_boundary: ProcessCredentialBoundary | None = None,
         open_browser: Callable[[str], Awaitable[None]] | None = None,
+        computer_host: ComputerHost | None = None,
         workspace_validator: Callable[[Path], None] | None = None,
     ) -> None:
         self._model_runtime = model_runtime
         self._memory_domain_id = memory_domain_id
         self._root_permission_policy = permission_policy or default_permission_policy()
+        self._computer_host = computer_host
         self._root_active_skill_names = active_skill_names
         self._trust_workspace_mcp_config = trust_workspace_mcp_config
         self._workspace_validator = workspace_validator
@@ -2736,6 +2750,7 @@ class KernelHostCore(_HostCoreManagementOperations):
         watchdog_policy: KernelExecutionWatchdogPolicy | None = None,
         credential_boundary: ProcessCredentialBoundary | None = None,
         open_browser: Callable[[str], Awaitable[None]] | None = None,
+        computer_host: ComputerHost | None = None,
         workspace_validator: Callable[[Path], None] | None = None,
     ) -> "KernelHostCore":
         return cls(
@@ -2750,8 +2765,13 @@ class KernelHostCore(_HostCoreManagementOperations):
             watchdog_policy=watchdog_policy,
             credential_boundary=credential_boundary,
             open_browser=open_browser,
+            computer_host=computer_host,
             workspace_validator=workspace_validator,
         )
+
+    @property
+    def computer_host(self) -> ComputerHost | None:
+        return self._computer_host
 
     async def start_scheduled_tasks(self) -> None:
         """Admit the one timer after resource and model preparation is usable."""
@@ -3513,6 +3533,7 @@ class KernelHostCore(_HostCoreManagementOperations):
                 media_cache=self._asr_cache,
                 media_asr_runtime=self._media_asr_runtime,
                 web_service=self._web_service,
+                computer_host=self._computer_host,
             )
             attempt.candidate_session = session
             await session.start_mcp()

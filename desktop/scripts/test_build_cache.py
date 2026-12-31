@@ -16,6 +16,8 @@ import sys
 import tomllib
 
 import pytest
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 import prepare_resources as resources
 
@@ -174,12 +176,19 @@ def test_real_uv_export_ignores_project_version_and_dev_only_changes(tmp_path, m
     resources.export_requirements()
     assert requirements.read_text() == first
     assert requirements.stat().st_mtime_ns == timestamp
-    dependency = next(line for line in project.read_text().splitlines() if '"pillow' in line.lower())
-    project.write_text(project.read_text().replace(dependency + "\n", ""))
+    dependency = next(d for d in metadata["project"]["dependencies"] if canonicalize_name(Requirement(d).name) == "pillow")
+    def exported_names():
+        return {
+            canonicalize_name(Requirement(line.split(" \\", 1)[0]).name)
+            for line in requirements.read_text().splitlines()
+            if line and line[0].isalnum()
+        }
+    before = exported_names()
+    assert "pillow" in before
+    project.write_text(project.read_text().replace(f'    "{dependency}",\n', ""))
     subprocess.run(["uv", "lock", "--default-index", "https://pypi.org/simple"], cwd=repo, check=True)
     resources.export_requirements()
-    assert requirements.read_text() != first
-    assert "pillow==" not in requirements.read_text().lower()
+    assert exported_names() == before - {"pillow"}
 
 
 def test_real_wheel_install_always_refreshes_same_version_application(tmp_path, monkeypatch):
@@ -197,9 +206,12 @@ build-backend = "hatchling.build"
 packages = ["src/probe"]
 ''')
     (repo / ".venv").symlink_to(resources.REPO / ".venv", target_is_directory=True)
-    target = tmp_path / "resources"
+    target = repo / "desktop/resources"
+    if sys.platform == "darwin":
+        shutil.copytree(resources.ROOT / "native/computer-use", repo / "desktop/native/computer-use")
     subprocess.run(["uv", "venv", "--python", sys.executable, str(target / "python")], check=True, capture_output=True)
     monkeypatch.setattr(resources, "REPO", repo)
+    monkeypatch.setattr(resources, "ROOT", repo / "desktop")
     monkeypatch.setattr(resources, "RESOURCES", target)
     (package / "__init__.py").write_text('VALUE = "first"\ndef location(): pass\n')
     obsolete = package / "obsolete.py"

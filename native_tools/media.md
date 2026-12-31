@@ -70,6 +70,8 @@ type ViewImageResult = ViewImageSuccess | ViewImageFailure;
 
 top-level target 表达读取对象，image 项表达结果资产。例如读取 SVG 文件时，顶层仍是该 PATH，image 项指向实际生成的图片资产。重新读取 IMAGE_REF 时复用原图片身份，不因原生页或 JS 入口另造同图身份。
 
+要保存已取得的图片，把 image 项的 value 作为 [write_file](filesystem.md#27-教程保存已观察的原图) 的 image_target。原生和脚本调用都读取这份已验证的图片资产，并按目标 PATH 的文件写入规则授权。
+
 不另返回 image_ref、images 数组、独立附件清单、重复尺寸／MIME 字段或 Base64 图片。尺寸、MIME 和字节由图片资产 owner 管理，说明引用真实事实；meta 只保留 status。必要信息不通过 _hint、meta.error 或第二份 message 表达。
 
 ### 1.3 原生调用与结果投影

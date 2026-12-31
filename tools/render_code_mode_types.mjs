@@ -1,5 +1,6 @@
 /** Build model-readable declarations with the maintained JSON Schema compiler. */
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(new URL('../frontend/package.json', import.meta.url));
@@ -144,6 +145,18 @@ export async function renderDeclarations(entries) {
     const input = compilerSchema({
       type: 'object', additionalProperties: false, properties, definitions: publicTypes,
     });
+    if (name === 'WriteFileArgs') {
+      // A structural TS union alone accepts mixed sources through variables.
+      // Preserve the closed oneOf branches and the ImageRef target type.
+      const branches = input.definitions[name].oneOf;
+      const keys = new Set(branches.flatMap(branch => Object.keys(branch.properties)));
+      for (const { properties } of branches) {
+        if (properties.image_target) {
+          properties.image_target.properties.image_ref.tsType = '`image:${string}`';
+        }
+        for (const key of keys) properties[key] ??= { tsType: 'never' };
+      }
+    }
     input.definitions = shareRecords(input.definitions);
     const source = await compile(input, 'ApiDeclarations', {
       bannerComment: '',
@@ -159,8 +172,27 @@ export async function renderDeclarations(entries) {
   return rendered;
 }
 
+// Positional desktop methods already have a TypeScript contract. Let TS parse
+// the declarations, including overload tuples and multi-line option objects.
+function computerDeclarations() {
+  const ts = require('typescript');
+  const path = new URL('../computer_use/computer.d.ts', import.meta.url);
+  const source = ts.createSourceFile('computer.d.ts', readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
+  const namespace = source.statements.find(node =>
+    ts.isModuleDeclaration(node) && node.name.text === 'PulsaraComputer');
+  const types = namespace.body.statements;
+  const api = types.find(node => ts.isInterfaceDeclaration(node) && node.name.text === 'API');
+  return {
+    methods: Object.fromEntries(api.members.map(node => [node.name.text, node.getText(source)])),
+    globals: source.statements.filter(node => node !== namespace).map(node => node.getText(source)).join('\n'),
+    types: types.filter(node => node !== api)
+      .map(node => '  ' + node.getText(source)).join('\n'),
+  };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
-  process.stdout.write(JSON.stringify(await renderDeclarations(JSON.parse(input))));
+  const tools = await renderDeclarations(JSON.parse(input));
+  process.stdout.write(JSON.stringify({ tools, computer: computerDeclarations() }));
 }

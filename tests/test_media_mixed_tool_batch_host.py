@@ -12,8 +12,10 @@ from pulsara_agent.conversation_kernel.compaction.contracts import (
 )
 from pulsara_agent.conversation_kernel.direct_model import DirectKernelModelPort
 from pulsara_agent.conversation_kernel.host import KernelHostCore
+from pulsara_agent.conversation_kernel.tool_outputs import PostgresToolOutputReadPort
 from pulsara_agent.identity import random_id
-from pulsara_agent.llm.input import LLMImagePart, PromptContent
+from pulsara_agent.llm.input import PromptContent
+from pulsara_agent.media.transcript import TranscriptService
 from pulsara_agent.primitives.permission import PermissionMode
 from pulsara_agent.workspace_identity import HostWorkspaceInput
 from tests.support.model_config import (
@@ -22,7 +24,7 @@ from tests.support.model_config import (
 )
 from tests.support.round3 import CallbackScriptedKernelModel
 from tests.dogfood.run_compaction_request_start_dogfood import _rows
-from tests.test_media_frame_compaction_host import _tool_native_text, _tool_images
+from tests.test_media_frame_compaction_host import _tool_page
 from tests.test_media_overview_policy import make_video
 from tests.test_round4_plan_host import _text, _tool_call
 
@@ -96,6 +98,16 @@ def test_mixed_tools_deliver_all_results_and_complete_turn(
     serial_state = (
         "APPLICATION_ERROR" if serial_tool == "read_transcript" else "SUCCESS"
     )
+    transcript_errors = []
+    if serial_tool == "read_transcript":
+        read = TranscriptService.read
+
+        async def read_transcript(*args, **kwargs):
+            result = await read(*args, **kwargs)
+            transcript_errors.extend(result.errors)
+            return result
+
+        monkeypatch.setattr(TranscriptService, "read", read_transcript)
 
     async def scenario():
         monkeypatch.setenv("PULSARA_HOME", str(tmp_path / "home"))
@@ -115,38 +127,48 @@ def test_mixed_tools_deliver_all_results_and_complete_turn(
                 ]
             else:
                 assert len(model.requests) == 2
-                serial_result = _tool_native_text(request, serial_call[0])
-                assert (
-                    "status: ERROR"
-                    if serial_state == "APPLICATION_ERROR"
-                    else "status: SUCCESS"
-                ) in serial_result
-                if serial_tool == "exec_process":
-                    assert "MIXED_BATCH_TERMINAL_OK\n" in serial_result
-                    assert '"exit_code": 0' in serial_result, serial_result
-                elif serial_tool == "read_file":
-                    assert "MIXED_BATCH_FILE_OK" in serial_result
-                elif serial_tool == "annotate_media":
-                    assert "已添加时间标注。" in serial_result
-                    assert "The opening screen is red." not in serial_result
-                else:
-                    assert (
-                        "没有音轨" in serial_result
-                        or "no audio" in serial_result.lower()
-                    )
-                for call_id, _, arguments in image_calls:
-                    body = _tool_native_text(request, call_id)
-                    assert "status: SUCCESS" in body
-                    attachments = _tool_images(request, call_id)
-                    assert attachments
-                    if image_tool == "read_video_frames":
-                        assert f"[{arguments['from']:g}, {arguments['to']:g})" in body
-                        assert body.endswith("next: null")
-                assert any(
-                    isinstance(part, LLMImagePart)
-                    for message in request.compiled_input.messages
-                    for part in message.content
+                reader = PostgresToolOutputReadPort(
+                    root.repository.connection_provider, session_id=root.session_id,
+                    workspace_id=root.workspace.workspace_key,
                 )
+
+                def delivered(call_id):
+                    page = _tool_page(root, request, call_id)
+                    value = reader.read_result(
+                        {"kind": "SESSION_ENTRY", "entry_id": page.source_entry_id}
+                    ).value
+                    assert page.status == value["meta"]["status"]
+                    assert page.next is None and page.page_error is None
+                    assert [image.image_ref for image in page.images] == [
+                        part["value"]["image_ref"] for part in value["content"] if part["type"] == "image"
+                    ]
+                    return page, value
+
+                serial_page, serial = delivered(serial_call[0])
+                assert serial_page.status == ("ERROR" if serial_state == "APPLICATION_ERROR" else "SUCCESS")
+                if serial_tool == "exec_process":
+                    assert "MIXED_BATCH_TERMINAL_OK\n" in serial_page.body
+                    assert serial["meta"]["exit_code"] == 0
+                    assert serial["meta"]["process_status"] == "EXITED"
+                elif serial_tool == "read_file":
+                    assert note.read_text(encoding="utf-8") in serial_page.body
+                elif serial_tool == "annotate_media":
+                    acknowledgement, = serial["content"]
+                    assert acknowledgement["type"] == "text" and acknowledgement["value"].strip()
+                    assert acknowledgement["value"] in serial_page.body
+                    assert serial_arguments["text"] not in serial_page.body
+                else:
+                    error, = transcript_errors
+                    assert error["error"] == "NO_AUDIO_TRACK"
+                    assert error["message"] in serial_page.body
+                for call_id, _, arguments in image_calls:
+                    page, saved = delivered(call_id)
+                    assert page.status == "SUCCESS" and page.images
+                    if image_tool == "read_video_frames":
+                        times = [part["value"]["t"] for part in saved["content"] if part["type"] == "object"]
+                        assert len(times) == len(page.images)
+                        assert times[0] == arguments["from"]
+                        assert times == sorted(times) and times[-1] < arguments["to"]
                 events = _text("MIXED_TOOL_BATCH_COMPLETED")
             for event in events:
                 yield event

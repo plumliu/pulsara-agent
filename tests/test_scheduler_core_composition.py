@@ -109,7 +109,7 @@ def test_pending_resume_never_joins_a_conflicting_owner_configuration(tmp_path, 
             options["active_skill_names"] = frozenset({"other"})
         else:
             options["system_prompt"] = "A different system."
-        with pytest.raises(ValueError, match="configuration conflicts"):
+        with pytest.raises(ValueError):
             await core.resume_session(session_id, workspace_input=request, **options)
         assert core._open_admitted.await_count == 1
         release.set()
@@ -128,8 +128,9 @@ def test_ui_lifecycle_fence_blocks_scheduler_and_management_until_released(tmp_p
         result = object()
         core._open_admitted = AsyncMock(return_value=result)
         try:
-            with pytest.raises(SessionControlRejected, match="会话正在"):
+            with pytest.raises(SessionControlRejected) as blocked:
                 await core.resume_session(session_id, workspace_input=workspace(tmp_path), scheduled=True)
+            assert blocked.value.public_code == "SESSION_CONTROL_BUSY"
             with pytest.raises(SessionControlRejected):
                 await core.scheduled_management_host(session_id)
             assert core._open_admitted.await_count == 0
@@ -156,11 +157,12 @@ def test_lost_writer_recovery_joins_real_close_and_retains_failed_owner(tmp_path
             _lease=SimpleNamespace(guard=object()), _stop_close_admission=AsyncMock(),
             physical_close_complete=False, necessary_settlement_complete=True,
             local_children_stopped=True)
+        failure = OSError("physical worker has not exited")
         async def close(**kwargs):
             entered.set()
             await release.wait()
             if close_fails:
-                raise OSError("physical worker has not exited")
+                raise failure
             old._closed = True
             old.physical_close_complete = True
         old.aclose = AsyncMock(side_effect=close)
@@ -194,8 +196,9 @@ def test_lost_writer_recovery_joins_real_close_and_retains_failed_owner(tmp_path
             assert old.aclose.await_count == 1
             assert core._open_admitted.await_count == 1
         if close_fails:
-            with pytest.raises(Exception):
+            with pytest.raises(OSError) as raised:
                 await core.shutdown()
+            assert raised.value is failure
             assert core._sessions[host_id] is old
         else:
             await core.shutdown()

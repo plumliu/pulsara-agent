@@ -57,7 +57,7 @@ const groups: Record<string, ToolTrace[]> = {
     trace('agents','query_agents','tool',{businessValue:business([{type:'object',value:{target:agentTarget,current_work:null,current_work_title:null,queued_work_count:0,name:'audit'}}])}),
     trace('cells','query_cells','tool',{businessValue:business([{type:'object',value:{target:cellTarget,state:'completed',pending_calls:0}}])}),
     trace('manage-cell','manage_cell','tool',{argumentsJson:JSON.stringify({action:'wait',target:cellTarget}),businessValue:business([],{target:cellTarget,meta:{status:'SUCCESS',cell_status:'completed',pending_calls:0}})}),
-    trace('exec-cell','exec_cell','tool',{attemptId:randomIdentity('attempt'),businessValue:business([{type:'text',value:'已接纳脚本执行。'}],{target:cellTarget}),programCalls:[trace('child-read','read_file','read',{businessValue:business([{type:'text',value:'脚本读取的文件内容。'}],{target:{kind:'PATH',path:'/project/data.txt'}})})]}),
+    trace('exec-cell','exec_cell','tool',{attemptId:randomIdentity('attempt'),businessValue:business([],{target:cellTarget,meta:{status:'SUCCESS',cell_status:'completed',pending_calls:0}}),programCalls:[trace('child-read','read_file','read',{businessValue:business([{type:'text',value:'脚本读取的文件内容。'}],{target:{kind:'PATH',path:'/project/data.txt'}})})]}),
   ],
   '状态与记忆': [
     trace('todo','todo','tool',{businessValue:business([{type:'text',value:'已更新工作清单。'}])}),

@@ -41,7 +41,7 @@ def media_business_output_schema(name: str) -> dict:
 
     text = part("text", {"type": "string"})
     image_target = media_parameters_schema("view_image")["properties"]["target"]
-    image = part("image", image_target["oneOf"][1])
+    image = part("image", image_ref_target_schema())
     target = path_target_schema()
     meta, required_meta = {}, ()
     if name == "view_image":
@@ -127,9 +127,22 @@ def media_business_output_schema(name: str) -> dict:
     }
 
 
+def image_ref_target_schema() -> dict:
+    from pulsara_agent.identity import ID_PAYLOAD_PATTERN
+
+    return {
+        "type": "object",
+        "properties": {
+            "kind": {"const": "IMAGE_REF"},
+            "image_ref": {"type": "string", "pattern": f"^image:{ID_PAYLOAD_PATTERN}$"},
+        },
+        "required": ["kind", "image_ref"],
+        "additionalProperties": False,
+    }
+
+
 def media_parameters_schema(name: str) -> dict:
     if name == "view_image":
-        from pulsara_agent.identity import ID_PAYLOAD_PATTERN
         from pulsara_agent.tools.builtins.filesystem_contracts import path_target_schema
 
         return {
@@ -138,18 +151,7 @@ def media_parameters_schema(name: str) -> dict:
                 "target": {
                     "oneOf": [
                         path_target_schema(),
-                        {
-                            "type": "object",
-                            "properties": {
-                                "kind": {"const": "IMAGE_REF"},
-                                "image_ref": {
-                                    "type": "string",
-                                    "pattern": f"^image:{ID_PAYLOAD_PATTERN}$",
-                                },
-                            },
-                            "required": ["kind", "image_ref"],
-                            "additionalProperties": False,
-                        },
+                        image_ref_target_schema(),
                     ]
                 }
             },

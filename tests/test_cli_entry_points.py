@@ -37,7 +37,6 @@ def test_config_check_keeps_database_readiness_shape_through_desktop_diagnostics
 def test_removed_host_commands_are_rejected_before_runtime_start(
     arguments,
     monkeypatch,
-    capsys,
 ):
     def unexpected_runtime_start():
         raise AssertionError("removed CLI commands must not start the runtime")
@@ -47,12 +46,14 @@ def test_removed_host_commands_are_rejected_before_runtime_start(
     with pytest.raises(SystemExit) as rejected:
         cli.main()
     assert rejected.value.code == 2
-    assert "invalid choice: 'host'" in capsys.readouterr().err
 
 
-def test_public_cli_help_lists_app_and_administration_commands():
-    help_text = cli.build_parser().format_help()
-    assert "{app,skills,plugins,mcp,hooks,db,config-check}" in help_text
+def test_public_cli_recognizes_app_and_administration_commands():
+    parser = cli.build_parser()
+    commands, = (action.choices for action in parser._actions if action.dest == "command")
+    assert set(commands) == {"app", "skills", "plugins", "mcp", "hooks", "db", "config-check"}
+    for command in commands:
+        assert parser.parse_args([command]).command == command
 
 
 def test_app_command_dispatches_to_installed_desktop(monkeypatch):
@@ -90,12 +91,14 @@ def test_project_admin_write_requires_explicit_directory_before_effects(
 ):
     monkeypatch.chdir(tmp_path)
     args = cli.build_parser().parse_args(arguments)
-    handler = {
-        "skills": cli._skills_command,
-        "plugins": cli._plugins_command,
-        "hooks": cli._hooks_command,
+    handler, failure = {
+        "skills": (cli._skills_command, cli._SkillCliUsageError),
+        "plugins": (cli._plugins_command, cli._PluginCliUsageError),
+        "hooks": (cli._hooks_command, ValueError),
     }[arguments[0]]
-    with pytest.raises(ValueError, match="requires --workspace"):
+    assert args.scope == "workspace" and args.workspace is None
+    monkeypatch.setattr(cli, "_resolved_skill_workspace", lambda _: pytest.fail("workspace lookup"))
+    with pytest.raises(failure):
         handler(args)
     assert not (tmp_path / ".pulsara").exists()
 

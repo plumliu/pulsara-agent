@@ -20,6 +20,9 @@ from pulsara_agent.llm.input import (
 )
 
 if TYPE_CHECKING:
+    from pulsara_agent.code_mode.contracts import CodeModeInvocation
+    from pulsara_agent.computer_use.context import ComputerInput
+    from pulsara_agent.model_input.contracts import FrozenCompiledModelInput, FrozenProviderInputItem
     from .capability_management_execution import CapabilityManagementCall
 
 from pulsara_agent.conversation_kernel.capability_composition import (
@@ -530,6 +533,8 @@ def build_accepted_canonical_tool_result_settlement(
 class ToolSurfacePlanningPort(Protocol):
     def snapshot_workspace_root(self) -> Path: ...
 
+    async def computer_compacted(self) -> str | None: ...
+
     def sealed_builtin_capability_snapshot(
         self,
         *,
@@ -589,6 +594,14 @@ class ToolSurfacePlanningPort(Protocol):
 
 class ToolInvocationPort(Protocol):
     def snapshot_workspace_root(self) -> Path: ...
+
+    def freeze_computer_input(
+        self, items: tuple[FrozenProviderInputItem, ...], compiled: FrozenCompiledModelInput, epoch_nonce: object
+    ) -> ComputerInput: ...
+
+    def require_computer_invocation(self, invocation: CodeModeInvocation) -> None: ...
+
+    def computer_select_failed(self, cell_id: str) -> None: ...
 
     def borrow_code_mode_surface(self, prepared: CodeModeToolDirectory, *, cell_id: str) -> ProcessLocalToolSurfaceBorrow: ...
 

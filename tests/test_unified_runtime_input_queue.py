@@ -26,7 +26,6 @@ from pulsara_agent.conversation_kernel.steer import (
 )
 from pulsara_agent.llm.input import FrozenPromptContent
 from pulsara_agent.ports.terminal_observation import CellOutputContent
-from pulsara_agent.conversation_kernel.content_parts import ResultPart
 from pulsara_agent.primitives.tool_observation import ToolObservationOrigin
 from pulsara_agent.primitives.context import freeze_json
 from pulsara_agent.primitives.permission import DEFAULT_PERMISSION_MODE
@@ -161,8 +160,11 @@ def source(isolated_migrated_postgres_database):
         tool_call_id=call,
         attempt_id=attempt,
         result_state="SUCCESS",
-        public_fields={},
-        content_parts=(ResultPart("text","已接纳脚本执行。"),),
+        public_fields={
+            "target": {"kind": "CELL", "cell_id": case.cell},
+            "meta": {"cell_status": "completed", "pending_calls": 0},
+        },
+        content_parts=(),
         observed_at=now(),
         observation_duration_microseconds=1,
         observation_origin_kind=ToolObservationOrigin.BUILTIN,
@@ -560,10 +562,13 @@ def test_cell_new_turn_permissions_follow_current_plan_after_preparation(source)
         actor_id="user",
         deadline_monotonic=deadline(),
     )
-    with pytest.raises(ConversationKernelConflict, match="permission changed"):
+    assert stale.permission_snapshot.overlay is RunPermissionOverlay.NONE
+    before = queue(source)
+    with pytest.raises(ConversationKernelConflict):
         source.repo.consume_prepared_prompt_head(
             source.guard, candidate=stale, deadline_monotonic=deadline()
         )
+    assert queue(source) == before
     fresh = source.repo.prepare_prompt_head_consumption(
         session_id=source.guard.session_id,
         occurred_at=now(),
@@ -594,8 +599,9 @@ def test_cell_codec_preserves_javascript_nul_and_lone_surrogate_values():
     )
     assert value.storage_parts[0]["value"] == "zero\x00 lone\ud800 汉字"
     assert value.content.parts[0].text == "zero\x00 lone\\ud800 汉字"
-    with pytest.raises(TypeError, match="immutable"):
+    with pytest.raises(TypeError):
         value.record["content"][0]["value"] = "changed"
+    assert value.record["content"][0]["value"] == value.storage_parts[0]["value"] == "zero\x00 lone\ud800 汉字"
 
 
 def test_scheduled_steer_keeps_provenance_through_shared_plan_drain(source):

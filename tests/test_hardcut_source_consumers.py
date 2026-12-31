@@ -77,6 +77,7 @@ def test_code_mode_save_failure_preserves_known_value_without_result_identity(mo
     result = invoke_code_mode_failure(monkeypatch, error)
     assert result.value == known
     assert result.error_code == reason.value
-    assert "不应重做业务操作" in result.error_message
+    assert result.state == error.result_state
+    assert result.error_message == str(error)
     assert result.has_result
     assert result.result_id is None and result.result_entry_id is None

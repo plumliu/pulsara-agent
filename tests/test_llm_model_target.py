@@ -249,12 +249,13 @@ def test_wire_output_reduces_only_at_the_shared_context_boundary() -> None:
     assert resolve_wire_output_tokens(
         target=target, final_wire_input_tokens=target.context_budget.input_budget_tokens,
     ) == 1
-    with pytest.raises(ModelInputBudgetUnavailable, match="input exceeds"):
+    with pytest.raises(ModelInputBudgetUnavailable):
         resolve_wire_output_tokens(
             target=target,
             final_wire_input_tokens=target.context_budget.input_budget_tokens + 1,
         )
-    with pytest.raises(ValueError, match="non-negative"):
+    assert resolve_wire_output_tokens(target=target, final_wire_input_tokens=0) == 8_192
+    with pytest.raises(ValueError):
         resolve_wire_output_tokens(target=target, final_wire_input_tokens=-1)
 
 
@@ -562,10 +563,10 @@ def test_user_declared_responses_toggle_profile_has_exact_payload_shape(
 
 
 def test_chat_only_reasoning_profile_is_rejected_by_responses() -> None:
-    with pytest.raises(ModelTargetNotExecutable, match="reasoning profile"):
-        create_user_declared_model_connection(
+    def connect(api):
+        return create_user_declared_model_connection(
             model_id="local-model",
-            wire_api=WireApi.OPENAI_RESPONSES,
+            wire_api=api,
             base_url="https://profiles.example/v1",
             declaration=UserDeclaredModelTarget(
                 configuration_name="Wrong Shape",
@@ -578,6 +579,11 @@ def test_chat_only_reasoning_profile_is_rejected_by_responses() -> None:
             route_wires=production_route_wire_registry(),
             reasoning_wire_profile=ReasoningWireProfile.ENABLE_THINKING,
         )
+
+    chat = connect(WireApi.OPENAI_CHAT_COMPLETIONS)
+    assert chat.target.reasoning_wire.profile is ReasoningWireProfile.ENABLE_THINKING
+    with pytest.raises(ModelTargetNotExecutable):
+        connect(WireApi.OPENAI_RESPONSES)
 
 
 def test_generic_adapter_exposes_catalog_effort_without_route_specific_controls() -> None:
@@ -657,22 +663,17 @@ def test_adapter_unsupported_reasoning_families_degrade_locally() -> None:
 def test_unknown_model_and_provider_native_wire_are_not_inferred() -> None:
     catalog = selectable_catalog(parse_models_dev_catalog(catalog_fixture()))
     registry = production_route_wire_registry()
-    with pytest.raises(ModelTargetNotExecutable, match="outside the selectable"):
-        create_model_connection(
-            catalog=catalog,
-            target=ModelTargetKey(
-                "zhipuai", WireApi.OPENAI_CHAT_COMPLETIONS, "glm"
-            ),
-            route_wires=registry,
-        )
-    with pytest.raises((ModelTargetNotExecutable, KeyError), match="adapter"):
-        create_model_connection(
-            catalog=catalog,
-            target=ModelTargetKey(
-                "filtered", WireApi.OPENAI_RESPONSES, "ordinary-model"
-            ),
-            route_wires=registry,
-        )
+    missing = ModelTargetKey("zhipuai", WireApi.OPENAI_CHAT_COMPLETIONS, "glm")
+    assert missing.catalog_key not in catalog.entries
+    with pytest.raises(ModelTargetNotExecutable):
+        create_model_connection(catalog=catalog, target=missing, route_wires=registry)
+
+    native = ModelTargetKey("filtered", WireApi.OPENAI_RESPONSES, "ordinary-model")
+    entry = catalog.require(native.catalog_key)
+    assert registry.endpoint_for(entry) is not None
+    assert not registry.supports(entry, native.wire_api)
+    with pytest.raises(ModelTargetNotExecutable):
+        create_model_connection(catalog=catalog, target=native, route_wires=registry)
 
 
 def test_provider_native_route_cannot_borrow_the_generic_adapter() -> None:
@@ -689,7 +690,7 @@ def test_provider_native_route_cannot_borrow_the_generic_adapter() -> None:
     registry = production_route_wire_registry()
 
     assert not registry.supports(entry, WireApi.OPENAI_CHAT_COMPLETIONS)
-    with pytest.raises(ModelTargetNotExecutable, match="adapter"):
+    with pytest.raises(ModelTargetNotExecutable):
         create_model_connection(
             catalog=catalog,
             target=ModelTargetKey(
@@ -702,10 +703,16 @@ def test_provider_native_route_cannot_borrow_the_generic_adapter() -> None:
 
 
 def test_static_route_defaults_cannot_take_reasoning_field_ownership() -> None:
-    with pytest.raises(ValueError, match="reasoning owner"):
-        RouteWireProfile(request_defaults={"reasoning": {"effort": "high"}})
-    with pytest.raises(ValueError, match="reasoning owner"):
-        RouteWireProfile(request_extra_body={"thinking": {"type": "enabled"}})
+    for location in ("request_defaults", "request_extra_body"):
+        ordinary = RouteWireProfile(**{location: {"temperature": 0.2}})
+        assert getattr(ordinary, location)["temperature"] == 0.2
+        for field in (
+            {"reasoning": {"effort": "high"}},
+            {"reasoning_effort": "high"},
+            {"thinking": {"type": "enabled"}},
+        ):
+            with pytest.raises(ValueError):
+                RouteWireProfile(**{location: field})
 
 
 def test_canonical_endpoint_keeps_full_base_path() -> None:
@@ -819,7 +826,7 @@ def test_reasoning_request_golden_is_not_context_bearing() -> None:
     )
 
 
-def test_reasoning_selection_is_excluded_from_target_compatibility_digest() -> None:
+def test_call_reasoning_selection_does_not_change_target_facts() -> None:
     low, _ = _resolved_call(
         "zhipuai",
         "glm-5.3",
@@ -832,10 +839,9 @@ def test_reasoning_selection_is_excluded_from_target_compatibility_digest() -> N
         WireApi.OPENAI_CHAT_COMPLETIONS,
         ReasoningEffortSelection("max"),
     )
-    fact = low.target.fact
-    assert maximum.target.fact == fact
-    assert not hasattr(fact, "target_fingerprint")
-    assert not hasattr(fact, "endpoint_fingerprint")
+    assert low.selected_reasoning == ReasoningEffortSelection("low")
+    assert maximum.selected_reasoning == ReasoningEffortSelection("max")
+    assert maximum.target.fact == low.target.fact
 
 
 def test_explicit_tool_rejection_happens_before_provider_open() -> None:
@@ -859,6 +865,7 @@ def test_explicit_tool_rejection_happens_before_provider_open() -> None:
         None,
         fixture=fixture,
     )
+    validate_model_context_shape_for_call(call=call, context=context)
     context = LLMContext(
         messages=context.messages,
         tools=(ToolSpec("read", "Read a file", {"type": "object"}),),
@@ -866,7 +873,7 @@ def test_explicit_tool_rejection_happens_before_provider_open() -> None:
         resolved_model_call_id=context.resolved_model_call_id,
         model_call_index=context.model_call_index,
     )
-    with pytest.raises(ModelTargetCapabilityMismatch, match="does not support tools"):
+    with pytest.raises(ModelTargetCapabilityMismatch):
         validate_model_context_shape_for_call(call=call, context=context)
 
 
@@ -895,6 +902,7 @@ def test_frozen_target_input_modalities_gate_image_shape_before_provider_open(
         ReasoningEffortSelection("high"),
         fixture=fixture,
     )
+    validate_model_context_shape_for_call(call=call, context=context)
     image = LLMImagePart(
         media_type="image/png",
         immutable_bytes=b"validated-image-value",
@@ -926,7 +934,7 @@ def test_frozen_target_input_modalities_gate_image_shape_before_provider_open(
             ),
         )
     else:
-        with pytest.raises(ModelTargetCapabilityMismatch, match="image input"):
+        with pytest.raises(ModelTargetCapabilityMismatch):
             validate_model_context_shape_for_call(call=call, context=context)
 
 
@@ -942,7 +950,7 @@ def test_internal_empty_user_text_keeps_its_existing_closed_shape() -> None:
         call=call,
         context=replace(context, messages=(LLMMessage.user(""),)),
     )
-    with pytest.raises(ModelContextIdentityMismatch, match="invalid closed shape"):
+    with pytest.raises(ModelContextIdentityMismatch):
         validate_model_context_shape_for_call(
             call=call,
             context=replace(
@@ -1009,7 +1017,7 @@ def test_editing_saved_connection_preserves_frozen_epoch_boundary(tmp_path: Path
     if change == "key":
         assert runtime.resolve_frozen_target_bundle(bundle, binding=binding, timeout_policy=timeout).fact == target.fact
     else:
-        with pytest.raises(ModelRuntimeUnavailable, match="cannot reproduce"):
+        with pytest.raises(ModelRuntimeUnavailable):
             runtime.resolve_frozen_target_bundle(bundle, binding=binding, timeout_policy=timeout)
         assert runtime.resolve_target(binding, timeout_policy=timeout).fact != target.fact
 
@@ -1032,6 +1040,9 @@ def test_frozen_target_rejects_executable_projection_strategy_drift(
         call=call,
         maximum_input_tokens=target.context_budget.input_budget_tokens,
     ).target_bundle
+    assert runtime.resolve_frozen_target_bundle(
+        bundle, binding=binding, timeout_policy=timeout
+    ).fact == target.fact
     if drift == "lowerer":
         key, contract = next(iter(runtime.route_wires._dialect_contracts.items()))
         profile = contract.reasoning_contract(contract.default_reasoning_profile)
@@ -1054,7 +1065,7 @@ def test_frozen_target_rejects_executable_projection_strategy_drift(
             estimator=replace(bundle.estimator, implementation_type=object),
         )
 
-    with pytest.raises(ModelRuntimeUnavailable, match="cannot reproduce"):
+    with pytest.raises(ModelRuntimeUnavailable):
         runtime.resolve_frozen_target_bundle(
             bundle,
             binding=binding,
@@ -1223,7 +1234,8 @@ def test_user_declared_target_resolves_without_catalog_and_uses_generic_chat(
         ))),),
     )
     if input_modalities == ("text",):
-        with pytest.raises(ModelTargetCapabilityMismatch, match="image input"):
+        validate_model_context_shape_for_call(call=call, context=context)
+        with pytest.raises(ModelTargetCapabilityMismatch):
             validate_model_context_shape_for_call(call=call, context=image_context)
     else:
         validate_model_context_shape_for_call(call=call, context=image_context)

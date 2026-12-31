@@ -14,6 +14,7 @@ def test_real_saved_effect_then_reread_timeout(
     from pulsara_agent.conversation_kernel._repository.tools import _ToolOperations
     from pulsara_agent.llm.input import PromptContent
     from pulsara_agent.primitives.permission import PermissionMode
+    from pulsara_agent.tools.builtins.filesystem import WriteFileTool
     from pulsara_agent.workspace_identity import HostWorkspaceInput
     from tests.support.model_config import test_model_runtime, test_model_binding
     from tests.support.round3 import CallbackScriptedKernelModel
@@ -22,6 +23,14 @@ def test_real_saved_effect_then_reread_timeout(
 
     original = _ToolOperations.read_accepted_tool_result_observation
     saved = []
+    execute = WriteFileTool.execute
+    writes = []
+
+    def observe_write(self, call, **kwargs):
+        writes.append(call.arguments["target"]["path"])
+        return execute(self, call, **kwargs)
+
+    monkeypatch.setattr(WriteFileTool, "execute", observe_write)
 
     def fail_after_real_read(self, **kwargs):
         value = original(self, **kwargs)
@@ -84,15 +93,9 @@ def test_real_saved_effect_then_reread_timeout(
             assert observed["result"] == saved[-1]["value"]
             assert observed["result"]["meta"]["status"] == "SUCCESS"
             assert saved[-1]["result_entry_id"] in observed["message"]
-            assert (
-                "完整结果已保存" in observed["message"]
-                and "不应重做业务操作" in observed["message"]
-            )
-            assert (
-                "foreground physical I/O exited after its deadline"
-                in observed["message"]
-            )
+            assert writes == ["effect.txt"]
             assert len({item["result_id"] for item in saved}) == 1
+            assert len({item["result_entry_id"] for item in saved}) == 1
         finally:
             await core.shutdown()
 

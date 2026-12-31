@@ -42,7 +42,7 @@ it('replaces the transition preview with the process owner result when the recor
   expect(view.container.querySelector('.process-detail')).toBeTruthy();
   expect(screen.getByText(process.command)).toBeTruthy();
   await act(async () => { resolve({ processes: [] }); });
-  expect(await screen.findByText('原进程记录已不在当前保留范围。')).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText(process.command)).toBeNull());
   expect(view.container.querySelector('.process-detail')).toBeNull();
 });
 
@@ -109,8 +109,9 @@ describe('BackgroundTerminalPanel PR03 controls', () => {
     />);
     fireEvent.click(await screen.findByRole('button', { name: '终止 printf long-output' }));
     expect(await screen.findByText(/请求内容不正确/)).toBeTruthy();
-    expect(await screen.findByText('当前无法取得这次操作的结果；不会自动重发。', {}, { timeout: 2500 })).toBeTruthy();
-    expect(screen.queryByText(/原操作结果已不在/)).toBeNull();
+    await waitFor(() => expect(query).toHaveBeenCalledTimes(1), { timeout: 2500 });
+    expect(screen.getByRole('button', {name: '再次请求停止'})).toHaveProperty('disabled', false);
+    expect(screen.getByRole('button', {name: '结束结果观察'})).toBeTruthy();
     expect(terminate).toHaveBeenCalledTimes(1);
     expect(query).toHaveBeenCalledWith(terminate.mock.calls[0][0]);
   });
@@ -131,8 +132,8 @@ describe('BackgroundTerminalPanel PR03 controls', () => {
       queryControl={vi.fn()}
       onOpenProcess={vi.fn()}
     />);
-    expect(await screen.findByText('已结束 · 执行失败')).toBeTruthy();
-    expect(screen.queryByText(/exit -1/)).toBeNull();
+    const entry = await screen.findByRole('button', {name: /unknown exit/});
+    expect(entry.textContent).not.toContain(String(unknownExit.exitCode));
   });
 
   it('freezes one exact reference, shows retained output, and keeps partial failure visible', async () => {
@@ -169,7 +170,6 @@ describe('BackgroundTerminalPanel PR03 controls', () => {
       sessionId: 'session-a', hostSessionId: 'host-a', targetId: 'process-a',
     })));
     expect(screen.getByText('进程已结束，但资源清理失败。')).toBeTruthy();
-    expect(screen.queryByText(/已编入原轮次模型请求/)).toBeNull();
     expect(onOpenProcess).not.toHaveBeenCalled();
   });
 
@@ -253,7 +253,7 @@ it('keeps the same pending control after its view closes and reopens', async () 
   expect(onOpenProcess).not.toHaveBeenCalled();
   view.rerender(<Host visible/>);
   await waitFor(()=>expect(query).toHaveBeenCalledWith(reference));
-  expect(await screen.findByText('当前无法取得这次操作的结果；不会自动重发。')).toBeTruthy();
+  await screen.findByRole('button', {name:'再次请求停止'});
   expect(terminate).toHaveBeenCalledOnce();
 });
 
@@ -361,8 +361,8 @@ it('continues UNKNOWN queries after the process leaves the listing and later acc
   await act(async () => {});
   props.loadProcesses.mockResolvedValue({ processes: [] });
   await act(async () => vi.advanceTimersByTimeAsync(1000));
-  expect(screen.getByText('当前无法取得这次操作的结果；不会自动重发。')).toBeTruthy();
-  expect(screen.getByText('进程记录已不在保留范围')).toBeTruthy();
+  expect(screen.getByRole('button', {name:'结束结果观察'})).toBeTruthy();
+  expect(screen.queryByRole('button', {name:'终止 printf long-output'})).toBeNull();
   expect(screen.queryByRole('button', { name: '再次请求停止' })).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   expect(screen.getByText('已确认终止原命令')).toBeTruthy();
@@ -386,10 +386,10 @@ it('keeps UNKNOWN as query-only unless the user explicitly requests another stop
   fireEvent.click(screen.getByRole('button', { name: '再次请求停止' }));
   await act(async () => {});
   expect(props.terminateProcess).toHaveBeenCalledTimes(2);
-  expect(screen.getByText('上次终止操作结果待确认')).toBeTruthy();
+  expect(screen.getByText('回包丢失', {exact:false})).toBeTruthy();
   await act(async () => oldResult.resolve({ status: 'FOUND', receipt: finishedReceipt(props.terminateProcess.mock.calls[0][0], '旧操作已确认') }));
   expect(screen.queryByText('旧操作已确认')).toBeNull();
-  expect(screen.getByText('正在终止')).toBeTruthy();
+  expect(screen.getByRole('button', {name:'终止 printf long-output'})).toHaveProperty('disabled', true);
   expect(props.terminateProcess.mock.calls[0][0].commandId).not.toBe(props.terminateProcess.mock.calls[1][0].commandId);
 });
 
@@ -514,9 +514,9 @@ it('ends queries for an unavailable owner without claiming termination or blocki
   const original = props.terminateProcess.mock.calls[0][0];
   await act(async () => vi.advanceTimersByTimeAsync(4000));
   expect(props.queryControl).toHaveBeenCalledExactlyOnceWith(original);
-  expect(screen.getByText('原 Host 已失效；不会把这次操作改投新的 Host。')).toBeTruthy();
-  expect(screen.getByText('运行中')).toBeTruthy();
-  expect(screen.queryByText('终止操作已确认。')).toBeNull();
+  expect(screen.queryByRole('button', {name:'结束结果观察'})).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name:'查看命令详情'}));
+  expect(screen.getByText(process.physicalState)).toBeTruthy();
   expect(screen.queryByRole('button', { name: '终止 printf long-output' })).toBeNull();
   expect(screen.queryByRole('button', { name: '再次请求停止' })).toBeNull();
   const another = { ...process, processId: randomIdentity('process'), command: 'another command' };

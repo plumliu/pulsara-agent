@@ -50,14 +50,19 @@ def test_control_result_does_not_consume_a_log_observation():
         process_id=random_id("process"),
     )
     callbacks = []
+    control = "stdin-fixture-17"
     result = _terminal_execution_result(
         ToolCall("provider-call", "manage_process"),
         physical,
         action="close_stdin",
-        control_text="已关闭进程输入。",
+        control_text=control,
         acceptance_succeeded=lambda: callbacks.append(True),
     )
-    assert result.business_value.content[0].value == "已关闭进程输入。"
+    assert result.status is ToolResultState.SUCCESS
+    notice, = result.business_value.content
+    assert notice.type == "text" and notice.value == control
+    assert result.business_value.public_fields["target"]["process_id"] == physical.process_id
+    assert result.business_value.public_fields["meta"]["process_status"] == "RUNNING"
     assert result.acceptance_succeeded is None and callbacks == []
 
 
@@ -74,5 +79,12 @@ def test_cancelled_start_is_cancelled_even_if_process_identity_and_exit_are_know
         ToolCall("provider-call", "exec_process"), physical
     )
     assert result.status is ToolResultState.INTERRUPTED
-    assert result.business_value.content[0].value == "obtained log"
-    assert "已取消" in result.business_value.content[-1].value
+    log, diagnostic = result.business_value.content
+    assert log.value == physical.output
+    assert diagnostic.type == "text"
+    assert physical.cwd in diagnostic.value
+    assert physical.status.value in diagnostic.value
+    assert str(physical.exit_code) in diagnostic.value
+    assert result.business_value.public_fields == {
+        "target": {"kind": "PROCESS", "process_id": physical.process_id},
+    }

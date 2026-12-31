@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -279,17 +280,20 @@ def test_invalid_envelope_and_reader_errors_are_not_reported_as_empty_or_omissio
             measure_pca=lambda _: 3_201,
         )
 
+    failure = RuntimeError("repository read failed")
+
     def candidates():
         yield agent(1)
-        raise RuntimeError("repository read failed")
+        raise failure
 
-    with pytest.raises(RuntimeError, match="repository read failed"):
+    with pytest.raises(RuntimeError) as caught:
         freeze_compaction_runtime_handoff(
             conversation_scope_kind=ModelInputScopeKind.ROOT,
             terminal_processes=(),
             agent_work_index=candidates(),
             todo=None,
         )
+    assert caught.value is failure
 
 
 def port_fixture(*, subagent=None, code_mode=None, processes=()):
@@ -393,19 +397,25 @@ def test_full_agent_page_requests_next_page_to_distinguish_exactly_complete_inve
     "scope", [ModelInputScopeKind.ROOT, ModelInputScopeKind.SUBAGENT]
 )
 def test_async_reader_failure_on_needed_next_page_propagates(scope):
+    failure = RuntimeError("active page read failed")
+
     class Inventory:
         async def freeze_compaction_handoff(self, *, cursor=None):
             if cursor is not None:
-                raise RuntimeError("active page read failed")
+                assert cursor == agent(49)["agent"]["agent_id"]
+                raise failure
             return tuple(agent(i) for i in range(50))
 
-    with pytest.raises(RuntimeError, match="active page read failed"):
+    with pytest.raises(RuntimeError) as caught:
         freeze(port_fixture(subagent=Inventory()), scope)
+    assert caught.value is failure
 
 
 def test_wrong_scope_identity_is_rejected_before_reading_owners():
     port = port_fixture()
-    with pytest.raises(ValueError, match="scope differs"):
+    port._terminal.freeze_compaction_handoff = Mock(return_value=())
+    port._current_work_owner.freeze_compaction_handoff = Mock(return_value=None)
+    with pytest.raises(ValueError):
         asyncio.run(
             port.freeze_compaction_runtime_handoff(
                 conversation_scope_kind=ModelInputScopeKind.SUBAGENT,
@@ -413,3 +423,5 @@ def test_wrong_scope_identity_is_rejected_before_reading_owners():
                 work_turn_id="turn:actual",
             )
         )
+    port._terminal.freeze_compaction_handoff.assert_not_called()
+    port._current_work_owner.freeze_compaction_handoff.assert_not_called()

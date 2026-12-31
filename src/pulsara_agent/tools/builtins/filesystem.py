@@ -6,20 +6,19 @@ replacement or replace a whole existing file; write_file is create-only.
 
 from __future__ import annotations
 
-from pulsara_agent.identity import ID_PAYLOAD_PATTERN
+from pulsara_agent.identity import is_valid_id
 
 import difflib
 import errno
 import base64
 import os
-import re
 import tempfile
 import threading
 import stat
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 from uuid import uuid4
 
 from pulsara_agent.local_source_binding import (
@@ -37,10 +36,12 @@ from pulsara_agent.ports.tool_output import (
 )
 from pulsara_agent.tools.builtins.workspace import WorkspaceTool, WritePathScope
 
+if TYPE_CHECKING:
+    from pulsara_agent.conversation_kernel.prompt_storage import CanonicalImageReferenceReadPort
+
 
 UTF8_BOM = "\ufeff"
 UTF8_BOM_BYTES = b"\xef\xbb\xbf"
-IMAGE_REFERENCE_PATTERN = re.compile("image:" + ID_PAYLOAD_PATTERN)
 BLOCKED_DEVICE_PATHS = {
     "/dev/null",
     "/dev/zero",
@@ -132,6 +133,10 @@ class _AtomicNoClobberUnavailable(OSError):
     pass
 
 
+class _FileCreationCancelled(Exception):
+    """Cancellation observed before the no-clobber link was attempted."""
+
+
 class _AtomicFileCreationError(OSError):
     """A local write failed; publication may already have happened."""
 
@@ -169,7 +174,7 @@ class ViewImageSource:
             raise ValueError("view_image source is invalid")
         if (
             self.kind is ViewImageSourceKind.IMAGE_REF
-            and IMAGE_REFERENCE_PATTERN.fullmatch(self.value) is None
+            and not is_valid_id(self.value, "image")
         ):
             raise ValueError("view_image image_ref is invalid")
 
@@ -468,9 +473,48 @@ class EditFileTool(WorkspaceTool):
 class WriteFileTool(WorkspaceTool):
     name: str = "write_file"
     result_source_reader: ToolOutputReadPort | None = None
+    image_reader: CanonicalImageReferenceReadPort | None = None
+
+    def _read_image_export(
+        self, target: object, path: Path, deadline_monotonic: float | None
+    ) -> bytes:
+        from pulsara_agent.conversation_kernel.prompt_content import MAXIMUM_PROMPT_MULTIPART_BYTES
+        from pulsara_agent.conversation_kernel.prompt_storage import CanonicalImageReferenceUnavailable
+        from pulsara_agent.conversation_kernel.repository_errors import ConversationKernelConflict
+
+        source = parse_view_image_source({"target": target})
+        if source.kind is not ViewImageSourceKind.IMAGE_REF:
+            raise ValueError("image_target must be an IMAGE_REF")
+        if self.image_reader is None or deadline_monotonic is None:
+            raise ValueError("The saved image reader is unavailable")
+        try:
+            # The same owner as view_image verifies the blob, MIME and decoded
+            # dimensions. Export its encoded bytes without rendering the image.
+            image = self.image_reader.read_image(
+                image_ref=source.value,
+                maximum_encoded_bytes=MAXIMUM_PROMPT_MULTIPART_BYTES,
+                deadline_monotonic=deadline_monotonic,
+            )
+        except CanonicalImageReferenceUnavailable as exc:
+            raise ValueError("The saved image is missing or unavailable") from exc
+        except ConversationKernelConflict as exc:
+            raise ValueError(f"Saved image verification failed: {exc}") from exc
+        except TimeoutError as exc:
+            raise ValueError("Reading the saved image timed out") from exc
+        if image.image_ref != source.value:
+            raise ValueError("The saved image does not match image_target")
+        suffixes = {
+            "image/png": (".png",),
+            "image/jpeg": (".jpg", ".jpeg"),
+            "image/webp": (".webp",),
+        }[image.media_type]
+        if path.suffix.lower() not in suffixes:
+            raise ValueError(f"Use {' or '.join(suffixes)} for {image.media_type}")
+        return image.immutable_bytes
 
     def execute(
-        self, call: ToolCall, *, write_scope=WritePathScope.WORKSPACE
+        self, call: ToolCall, *, write_scope=WritePathScope.WORKSPACE,
+        deadline_monotonic: float | None = None,
     ) -> ToolExecutionResult:
         from pulsara_agent.conversation_kernel.content_parts import ResultPart
         from pulsara_agent.conversation_kernel.tool_outputs import (
@@ -480,16 +524,22 @@ class WriteFileTool(WorkspaceTool):
         if set(call.arguments) not in (
             {"target", "content"},
             {"target", "tool_result_target"},
+            {"target", "image_target"},
         ):
             raise ValueError(
-                "write_file requires target and exactly one of content or tool_result_target"
+                "write_file requires target and exactly one source"
             )
         raw_path = path_target_arg(call.arguments)
         path = self._resolve_path(raw_path, write_scope=write_scope)
         leaf = _requested_leaf_path(raw_path, self.workspace_root)
         try:
-            exporting = "tool_result_target" in call.arguments
-            if exporting:
+            image_export = "image_target" in call.arguments
+            if image_export:
+                if call.cancel_requested():
+                    raise _FileCreationCancelled
+                raw = self._read_image_export(call.arguments["image_target"], path, deadline_monotonic)
+                message = "已导出原图。"
+            elif "tool_result_target" in call.arguments:
                 if self.result_source_reader is None:
                     raise RuntimeError("result source owner is not bound")
                 raw = project_tool_result_export(
@@ -497,18 +547,25 @@ class WriteFileTool(WorkspaceTool):
                         call.arguments["tool_result_target"]
                     ).value
                 )
+                message = "已导出完整工具结果。"
             else:
                 content = call.arguments["content"]
                 if not isinstance(content, str):
                     raise ValueError("content must be a string")
                 raw = _validate_new_text_content(path, content)
+                message = "已创建文件。"
             with _state_for_workspace(self.workspace_root).lock_for_path(path):
+                if image_export and call.cancel_requested():
+                    raise _FileCreationCancelled
                 if leaf.is_symlink() or path.exists() or path.is_symlink():
                     raise ValueError(
                         "write_file creates new files and cannot overwrite an existing path"
                     )
                 try:
-                    _atomic_create_bytes(path, raw)
+                    if image_export:
+                        _atomic_create_bytes(path, raw, cancel_requested=call.cancel_requested)
+                    else:
+                        _atomic_create_bytes(path, raw)
                 except _AtomicTargetExists as exc:
                     raise ValueError(
                         "The destination appeared before publication; no file was replaced"
@@ -518,6 +575,11 @@ class WriteFileTool(WorkspaceTool):
                         "This file system does not support atomic no-clobber file creation; no file was created"
                     ) from exc
                 except _AtomicFileCreationError as exc:
+                    if image_export and exc.published is True:
+                        raise ValueError(
+                            "The image was published. Final confirmation failed, "
+                            "so inspect the destination before retrying."
+                        ) from exc
                     raise ValueError(
                         "File publication is unconfirmed; inspect the destination before retrying"
                         if exc.published is not False
@@ -530,12 +592,15 @@ class WriteFileTool(WorkspaceTool):
                     "target": file_target(_relpath(path, self.workspace_root)),
                     "meta": {"bytes_written": len(raw)},
                 },
-                parts=(
-                    ResultPart(
-                        "text", "已导出完整工具结果。" if exporting else "已创建文件。"
-                    ),
-                ),
+                parts=(ResultPart("text", message),),
                 metadata={"path": str(path), "bytes": len(raw)},
+            )
+        except _FileCreationCancelled as exc:
+            return file_business_result(
+                self, call,
+                fields={"target": file_target(_relpath(path, self.workspace_root))},
+                parts=(ResultPart("text", "图片导出已取消，未发布文件。" + str(exc)),),
+                status=ToolResultState.INTERRUPTED,
             )
         except (
             _FileApplicationError,
@@ -754,8 +819,9 @@ def _atomic_replace_bytes(path: Path, content: bytes) -> None:
         raise
 
 
-def _atomic_create_bytes(path: Path, content: bytes) -> None:
-    # Both write_file content inputs use this byte-preserving publication.
+def _atomic_create_bytes(
+    path: Path, content: bytes, *, cancel_requested: Callable[[], bool] | None = None
+) -> None:
     # Bind the already permission-resolved parent, rather than re-following
     # mutable path components when creating, linking, verifying or cleaning up.
     parent_fd: int | None = None
@@ -784,6 +850,9 @@ def _atomic_create_bytes(path: Path, content: bytes) -> None:
             handle.seek(0)
             if handle.read() != content:
                 raise OSError("written bytes differ from source")
+        # Once linking starts, settle the actual publication even if stopped.
+        if cancel_requested is not None and cancel_requested():
+            raise _FileCreationCancelled(f"已保留父目录 {path.parent}。")
         try:
             publication_attempted = True
             os.link(
@@ -824,7 +893,7 @@ def _atomic_create_bytes(path: Path, content: bytes) -> None:
                 raise OSError("published file location changed")
         finally:
             os.close(visible_parent)
-    except (_AtomicTargetExists, _AtomicNoClobberUnavailable):
+    except (_AtomicTargetExists, _AtomicNoClobberUnavailable, _FileCreationCancelled):
         raise
     except Exception as exc:
         if (

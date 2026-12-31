@@ -14,6 +14,7 @@ from pulsara_agent.conversation_kernel.host import (
     KernelHostCore,
     default_permission_policy,
 )
+from pulsara_agent.identity import random_id
 from pulsara_agent.llm.input import PromptContent
 from pulsara_agent.llm.model_catalog import ModelCatalogOwner, ModelsDevCatalogClient
 from pulsara_agent.llm.runtime import ModelRuntime
@@ -21,6 +22,7 @@ from pulsara_agent.settings import LocalSettingsStore, LocalPostgresConfig
 from pulsara_agent.workspace_identity import HostWorkspaceInput, WorkspaceUnavailable
 from pulsara_agent.desktop_app.session_controller import LocalSessionController
 from pulsara_agent.desktop_app.renderer_bridge import RendererBridge
+from tests.support.sdk_transport import user_action_batches
 from tests.dogfood.credentials import secret_scrubber
 from tests.dogfood.run_model_switch_handover_dogfood import (
     _ReadOnlySettingsStore,
@@ -93,7 +95,7 @@ async def run():
                 assert with_error and not root.exists()
                 before = len(calls)
                 cold = await bridge.connect(
-                    session_id, browser_instance_id="dogfood:cold"
+                    session_id, browser_instance_id=random_id("browser-instance")
                 )
                 assert (
                     cold["view"] == "history"
@@ -117,9 +119,10 @@ async def run():
                 )
                 followup = await restored.session.run_turn(
                     PromptContent.text(
-                        "Call terminal exactly once with command pwd, yield_time_ms 1000 and max_output_chars 1000. "
-                        "After the result, read any trusted runtime feedback added to this conversation. "
-                        "Explain briefly whether original files were recovered and include RESTORE_OK."
+                        "Call exec_process exactly once with command pwd and yield_time_ms 1000. "
+                        "Use the runtime observation to report whether the workspace directory was recreated "
+                        "and the original files were restored. Return only a JSON object with boolean fields "
+                        "directory_recreated and original_files_restored, using null for unknown facts."
                     )
                 )
                 resumed_calls = calls[before:]
@@ -136,16 +139,16 @@ async def run():
                     assert {k: v for k, v in current.items() if k != "messages"} == {
                         k: v for k, v in first_input.items() if k != "messages"
                     }
-                assert any(
-                    "workspace_recreated"
-                    in json.dumps(call["provider_input"], ensure_ascii=False)
-                    for call in resumed_calls
-                )
+                [[notice]] = user_action_batches(resumed_calls[-1]["provider_input"])
+                assert set(notice) == {"text"}
                 assert (
                     restored.session._pending_workspace_recreated is None
                     and not (root / "original.txt").exists()
                 )
-                assert "RESTORE_OK" in followup.final_text
+                assert json.loads(followup.final_text) == {
+                    "directory_recreated": root.is_dir(),
+                    "original_files_restored": (root / "original.txt").exists(),
+                }
                 evidence = dict(
                     completed_at=datetime.now(timezone.utc).isoformat(),
                     model=connection.target.model_id,

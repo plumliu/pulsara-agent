@@ -16,12 +16,13 @@ from pulsara_agent.conversation_kernel.compaction.contracts import (
     CompactionDisposition, CompactionTrigger, ResolvedCompactionPolicy,
 )
 from pulsara_agent.conversation_kernel.compaction.runtime_handoff import (
-    HANDOFF_BUDGET_OMISSION, HANDOFF_CONTINUATION, PCA_KEYS,
+    HANDOFF_CONTINUATION, PCA_KEYS,
 )
 from pulsara_agent.conversation_kernel.direct_model import DirectKernelModelPort
 from pulsara_agent.conversation_kernel.host import KernelHostCore
+from pulsara_agent.conversation_kernel.tool_outputs import PostgresToolOutputReadPort
 from pulsara_agent.identity import random_id
-from pulsara_agent.llm.input import PromptContent, text_part_values
+from pulsara_agent.llm.input import MessageRole, PromptContent, text_part_values
 from pulsara_agent.llm.provider_replay import ProviderAssistantReplayCodecKind
 from pulsara_agent.model_input.compiler import estimate_runtime_handoff_pca_tokens
 from pulsara_agent.model_input.contracts import ModelInputScopeKind
@@ -52,7 +53,7 @@ def _observations(request):
     found={}
     for message in request.compiled_input.messages:
         text="".join(text_part_values(message.content))
-        if HANDOFF_CONTINUATION in text and text.startswith('{'):
+        if _is_handoff(text):
             found["COMPACTION_RUNTIME_HANDOFF"]=NS(body=text,source_kind=NS(value="COMPACTION_RUNTIME_HANDOFF"))
             continue
         try:
@@ -65,6 +66,14 @@ def _observations(request):
 
 def _payload(body):
     return json.loads(body.split("\n", 1)[0])
+
+
+def _is_handoff(text):
+    try:
+        payload = _payload(text)
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and {*PCA_KEYS, "todos", "todo_counts"} <= payload.keys()
 
 
 def _wire_observations(request):
@@ -84,7 +93,7 @@ def _wire_observations(request):
             try:
                 value = json.loads(text)
             except (ValueError, TypeError):
-                if HANDOFF_CONTINUATION in text:
+                if _is_handoff(text):
                     found["COMPACTION_RUNTIME_HANDOFF"]=text
                 continue
             if isinstance(value, dict) and "pulsara_runtime_observation" in value:
@@ -218,10 +227,10 @@ class _HostCompactionModel(CallbackScriptedKernelModel):
             await cell_release.wait()
             return CodeModeToolResult(value={})
         cells = session._code_mode
-        active = await cells.start(source="await tools.read_file({});",
+        active = (await cells.start(source="await tools.read_file({});",
             source_exec_attempt_id=random_id("attempt"), turn_id=request.turn_id,
             snapshot=object(), tool_catalog={"decide": {}, "read_file": {}}, invoke=invoke,
-            decision_available=False)
+            decision_available=False)).cell_id
         await asyncio.wait_for(cell_started.wait(), 10)
         self.resources.update(running=running, ended=ended.process_id,
             active=active, cell_release=cell_release, release_path=release_path,
@@ -343,8 +352,12 @@ def test_real_host_adopts_midturn_handoff_and_sends_exact_owner_state(tmp_path, 
             record_property("wire", wire)
             record_property("variant", variant)
             handoff = observations.get("COMPACTION_RUNTIME_HANDOFF")
-            environment=json.dumps(observations["TURN_CONTEXT"].body,ensure_ascii=False)
-            assert "project" in environment and "时区" in environment
+            turn_context = observations["TURN_CONTEXT"].body
+            assert wire_observations["TURN_CONTEXT"] == turn_context
+            environment = "\n".join(part["text"] for part in turn_context)
+            assert session.workspace.workspace_kind in environment
+            assert str(tmp_path.resolve()) in environment
+            assert session._context_sources._timezone_name in environment
             assert "code_cells" not in environment
             if variant in {"large_todo", "todo_only"}:
                 # Inspect at the first post-adoption call, before ordinary turn
@@ -355,10 +368,12 @@ def test_real_host_adopts_midturn_handoff_and_sends_exact_owner_state(tmp_path, 
                 payload = _payload(handoff.body)
                 assert payload["todos"] == model.todo_arguments["items"]
                 assert payload["todo_counts"] == {"pending": 9, "in_progress": 1, "completed": 0, "total": 10}
-                assert HANDOFF_CONTINUATION in handoff.body
-                assert HANDOFF_BUDGET_OMISSION not in handoff.body
+                assert handoff.body == frozen_sources[0].text
                 assert "omitted" not in payload
-                pca = canonical_json_bytes({key: payload[key] for key in PCA_KEYS}).decode() + "\n" + HANDOFF_CONTINUATION
+                _, continuation = handoff.body.split("\n", 1)
+                # All active entries fit, so only the owner's normal continuation applies.
+                assert continuation == HANDOFF_CONTINUATION
+                pca = canonical_json_bytes({key: payload[key] for key in PCA_KEYS}).decode() + "\n" + continuation
                 assert estimate_runtime_handoff_pca_tokens(pca) <= 3200
                 assert estimate_runtime_handoff_pca_tokens(handoff.body) > 3200
                 assert wire_observations["COMPACTION_RUNTIME_HANDOFF"] == handoff.body
@@ -403,18 +418,35 @@ def test_real_host_adopts_midturn_handoff_and_sends_exact_owner_state(tmp_path, 
                 assert "COMPACTION_RUNTIME_HANDOFF" not in wire_observations
                 assert frozen_sources and all(source is None for source in frozen_sources)
                 if variant == "plan":
-                    assert "当前仍处于计划模式" in json.dumps(observations["PLAN_MODE"].body,ensure_ascii=False)
-                    assert "read-only" in json.dumps(observations["TURN_CONTEXT"].body)
+                    assert wire_observations["PLAN_MODE"] == observations["PLAN_MODE"].body
+                    assert PermissionMode.READ_ONLY.value in environment
                     assert not (tmp_path / "must-not-exist.txt").exists()
-                    transcript = "\n".join(text for request in model.root_calls[successor_index + 1:]
-                        for message in request.compiled_input.messages for text in text_part_values(message.content))
-                    assert "tool 'write_file' is not allowed by permission policy" in transcript
+                    (denied,) = [
+                        message for message in model.root_calls[successor_index + 1].compiled_input.messages
+                        if message.role is MessageRole.TOOL_RESULT and message.tool_call_id == "call:denied-write"
+                    ]
                     from pulsara_agent.storage.postgres_connection_provider import PostgresConnectionLane
                     with session.repository.connection_provider.connection(lane=PostgresConnectionLane.INSPECTOR,
                             deadline_monotonic=monotonic()+5) as connection:
-                        assert connection.execute("SELECT result_state FROM pulsara_v3.tool_results WHERE session_id=%s ORDER BY observed_at DESC LIMIT 1",
-                            (session.session_id,)).fetchone() == ("PERMISSION_DENIED",)
+                        ((state, origin, attempt, entry_id),) = connection.execute(
+                            """SELECT result_state, result_origin_kind, attempt_id, result_entry_id
+                               FROM pulsara_v3.tool_results WHERE session_id=%s AND tool_call_id=%s""",
+                            (session.session_id, denied.tool_call_id),
+                        ).fetchall()
+                    assert (state, origin, attempt) == ("PERMISSION_DENIED", "POLICY_NO_ATTEMPT", None)
+                    source = PostgresToolOutputReadPort(
+                        session.repository.connection_provider,
+                        session_id=session.session_id, workspace_id=session.workspace.workspace_key,
+                    ).read_result({"kind": "SESSION_ENTRY", "entry_id": entry_id})
+                    assert source.source_tool_name == "write_file"
+                    assert source.value["meta"]["status"] == "ERROR"
+                    delivered = "".join(text_part_values(denied.content))
+                    assert entry_id in delivered
+                    assert source.value["content"][0]["value"] in delivered
                     assert {"query_agents", "query_cells"} <= {tool.name for tool in successor.compiled_input.tools}
+                else:
+                    assert "PLAN_MODE" not in wire_observations
+                    assert PermissionMode.BYPASS_PERMISSIONS.value in environment
             # The first suffix after adoption keeps the successor's installed
             # SYSTEM/tools and its entire messages prefix, across actual calls.
             following = model.root_calls[successor_index + 1].compiled_input

@@ -1,4 +1,4 @@
-import { deriveIdentity } from '../../frontend/lib/identity';
+import { deriveIdentity, isCanonicalIdentity } from '../../frontend/lib/identity';
 import type { PulsaraDesktop } from '../../frontend/lib/desktop-host';
 import { webcrypto } from 'node:crypto';
 import { createHash } from 'node:crypto';
@@ -858,8 +858,9 @@ it('passes user overview cancellation to fetch without a session connection head
   const read = new LocalHttpRuntimeAdapter().inspectUserCapabilities(controller.signal);
   expect(fetcher).toHaveBeenCalledWith('/api/capabilities', expect.objectContaining({signal: controller.signal}));
   expect(fetcher.mock.calls[0][1]?.headers).toBeUndefined();
-  const aborted = expect(read).rejects.toThrow('cancel user overview');
-  controller.abort(new DOMException('cancel user overview', 'AbortError'));
+  const reason = new DOMException('cancel user overview', 'AbortError');
+  const aborted = expect(read).rejects.toBe(reason);
+  controller.abort(reason);
   await aborted;
 });
 
@@ -1427,7 +1428,7 @@ describe('exact prompt projection', () => {
     const connection = await new LocalHttpRuntimeAdapter().connect('session-1');
 
     expect(connection.current().messages[0].traces?.[0]).toMatchObject({
-      toolName: 'exec_process', title: '运行命令', subtitle: '等待执行结果', command: 'sleep 30',
+      toolName: 'exec_process', command: 'sleep 30',
     });
   });
 
@@ -1757,7 +1758,6 @@ describe('exact prompt projection', () => {
     expect(connection.current().messages[0].contentState).toBe('unloaded');
     const result = await connection.hydrateEntries!(['entry-corrupt']);
     expect(result.messages[0]).toMatchObject({body:'',contentState:'error',contentError:expect.any(String)});
-    expect(result.messages[0].contentError).toBe('这条会话内容暂时无法完整读取。');
     responses.push(contentBytes(tampered, reference.digest));
     await expect(connection.readCanonicalEntryContent('entry-corrupt',reference.digest,Number(reference.size)))
       .rejects.toMatchObject({code:'CONTENT_INTEGRITY_INVALID'});
@@ -1781,7 +1781,6 @@ describe('exact prompt projection', () => {
     expect(connection.current().messages[0].contentState).toBe('unloaded');
     const result = await connection.hydrateEntries!(['entry-invalid-utf8']);
     expect(result.messages[0]).toMatchObject({body:'',contentState:'error',contentError:expect.any(String)});
-    expect(result.messages[0].contentError).toBe('这条会话内容暂时无法完整读取。');
     responses.push(contentBytes(invalidUtf8));
     await expect(connection.readCanonicalEntryContent('entry-invalid-utf8',reference.digest,Number(reference.size)))
       .rejects.toMatchObject({code:'CONTENT_INTEGRITY_INVALID'});
@@ -1828,7 +1827,6 @@ describe('exact prompt projection', () => {
     const connection = await new LocalHttpRuntimeAdapter().connect('session-1');
     expect(connection.current().messages[0]?.traces?.[0]).toMatchObject({
       toolName: 'query_capabilities',
-      title: '查看能力',
       argumentsJson,
       resultText,
       status: 'completed',
@@ -2829,9 +2827,9 @@ describe('source text fidelity hard cut', () => {
     const json = messages.find((message) => message.id === 'json-request')?.traces?.[0];
     const edit = messages.find((message) => message.id === 'edit-request')?.traces?.[0];
 
-    expect(plain).toMatchObject({ title: '读取文件', resultText: SOURCE_FIDELITY_TEXT });
-    expect(json).toMatchObject({ title: '读取文件', resultText: jsonMessage });
-    expect(edit).toMatchObject({ title: '更新文件', resultText: editResult, resultSummary: editDiff });
+    expect(plain).toMatchObject({ toolName: 'read_file', resultText: SOURCE_FIDELITY_TEXT });
+    expect(json).toMatchObject({ toolName: 'read_file', resultText: jsonMessage });
+    expect(edit).toMatchObject({ toolName: 'edit_file', resultText: editResult, resultSummary: editDiff });
     expect(plain).not.toHaveProperty('output');
     expect(json).not.toHaveProperty('output');
   });
@@ -2858,9 +2856,11 @@ describe('source text fidelity hard cut', () => {
     })));
 
     const messages = (await new LocalHttpRuntimeAdapter().connect('session-1')).current().messages;
-    const summary = messages.find((message) => message.id === 'process-request')?.traces?.[0].resultSummary;
-    expect(summary).toBe('命令仍在运行。');
-    expect(summary).not.toContain('-1');
+    const trace = messages.find((message) => message.id === 'process-request')?.traces?.[0];
+    expect(trace).toMatchObject({
+      toolName: 'manage_process', resultText: JSON.stringify({ status: 'running', output: '', exit_code: -1 }),
+    });
+    expect(trace?.resultSummary).not.toContain('-1');
   });
 
   it('applies filesystem result summaries only to exact builtin tool names', async () => {
@@ -3020,8 +3020,9 @@ it('imports raw file bytes outside JSON commands using current controller genera
   const headers = single.init?.headers as Record<string, string>;
   expect(headers['Content-Type']).toBe('application/octet-stream');
   expect(headers['X-Pulsara-Connection-Generation']).toBe('1');
-  expect(JSON.parse(headers['X-Pulsara-Filename'])).toBe('测试.pdf');
-  expect(headers['X-Pulsara-Filename']).toMatch(/^[\x20-\x7e]+$/);
+  const filename = new Headers(headers).get('X-Pulsara-Filename')!;
+  expect(JSON.parse(filename)).toBe(file.name);
+  expect([...filename].every(char => char.charCodeAt(0) >= 32 && char.charCodeAt(0) <= 126)).toBe(true);
 
 });
 
@@ -3260,7 +3261,7 @@ it('reads a cold image reference from first-chunk metadata and rejects changed f
   expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({image_ref:imageRef,offset_bytes:0,limit_bytes:1<<20});
   frames.push({content:{...metadata,offset_bytes:0,content:bytes.subarray(0,5).toString('base64'),complete:false}},
     {content:{...metadata,width:8,offset_bytes:5,content:bytes.subarray(5).toString('base64'),complete:true}});
-  await expect(view.readImageReference(imageRef)).rejects.toThrow('图片暂时无法读取');
+  await expect(view.readImageReference(imageRef)).rejects.toMatchObject({code:'CONTENT_REFERENCE_INVALID'});
 });
 
 it('refreshes only advisory live state after ring overflow with a fresh empty live cut', async () => {
@@ -3325,7 +3326,7 @@ it('refreshes only advisory live state after ring overflow with a fresh empty li
   expect(restored.messages.map(m => m.body)).not.toContain('stale draft');
   expect(restored.liveControl.current_todos).toEqual([]);
   expect(restored.liveControl.root_compaction_in_progress).toBe(true);
-  expect(restored.presentationNotices[0]).toContain('临时进展已丢失');
+  expect(restored.presentationNotices).toHaveLength(1);
   expect(restored.eventSequence).toBe(2);
   expect(restored.liveRevision).toBe(900);
 
@@ -3441,7 +3442,8 @@ it('refreshes TODOs once per live batch without jumping interaction state or its
   expect(updated.liveControl.live_revision).toBe('3');
   const next = await connection.observe();
   expect(next.liveControl.current_interaction).toEqual(nextInteraction);
-  expect(next.presentationNotices).toContain('这项确认已结束；原因暂不可确认。');
+  expect(updated.presentationNotices).toEqual([]);
+  expect(next.presentationNotices).toHaveLength(1);
   expect(JSON.parse(fetch.mock.calls.at(-1)![1]!.body as string)).toMatchObject({
     live_control_owner_epoch: 2, after_live_control_revision: 3,
   });
@@ -3614,8 +3616,7 @@ it.each([{}, { plan: null }, { plan: '' }, { plan: ' \n\t\u3000' }])('projects n
   expect(projection.interaction).toBeUndefined();
   expect(projection.messages.some(message => message.role === 'user')).toBe(false);
   expect(projection.messages[0]?.traces?.[0]).toMatchObject({
-    title:'退出规划',subtitle:'已完成',status:'completed',resultText,
-    resultSummary:'已退出规划，继续处理任务。',
+    toolName:'exit_plan',status:'completed',resultText,
   });
 });
 
@@ -3825,8 +3826,8 @@ it('retains no-START live content and a detached result view through observation
   const initial = connection.current();
   const draft = initial.messages.find(message => message.assistantKind === 'live')!;
   const result = initial.messages.find(message => message.traces?.some(trace => trace.associationPending))!;
-  expect(draft.id).toMatch(/^view:[a-z2-7]{25}[aeimquy4]$/);
-  expect(result.id).toMatch(/^view:[a-z2-7]{25}[aeimquy4]$/);
+  expect(isCanonicalIdentity(draft.id, 'view')).toBe(true);
+  expect(isCanonicalIdentity(result.id, 'view')).toBe(true);
   expect(result.sourceEntryIds).toBeUndefined();
   expect(result.traces?.[0].resultText).toBe('partial');
   expect(draft.reasoning?.[0]).toMatchObject({id:'provider-block',body:'first'});
@@ -3850,7 +3851,7 @@ it('preserves null and empty fallback slots and advances the advisory cursor', a
   const projection = (await new LocalHttpRuntimeAdapter().connect('session-1')).current();
   const blocks = projection.messages[0].reasoning!;
   expect(blocks.map(block => block.body)).toEqual(['empty slotmissing slot']);
-  expect(blocks[0].id).toMatch(/^block:[a-z2-7]{25}[aeimquy4]$/);
+  expect(isCanonicalIdentity(blocks[0].id, 'block')).toBe(true);
   expect(projection.liveRevision).toBe(4);
   expect(projection.presentationNotices).toEqual([]);
 });

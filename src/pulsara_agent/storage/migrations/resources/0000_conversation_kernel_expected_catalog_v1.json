@@ -1,5 +1,5 @@
 {
-  "observed_catalog_fingerprint": "sha256:dacf2bc33ccbb3d5e4e6ff04847bb793771a1715a3abdd81c3eeba2c3d57a6b0",
+  "observed_catalog_fingerprint": "sha256:c4a7b39b8ef84dc13aea6ba45571d253e24ee8b26c16902a681476e62ac35858",
   "required_extensions": [
     {
       "extension_name": "vector",
@@ -54,6 +54,7 @@
     "public.pulsara_schema_migrations"
   ],
   "required_functions": [
+    "pulsara_v3.cell_target_id",
     "pulsara_v3.enforce_conversation_kernel_invariants",
     "pulsara_v3.enforce_imported_history_invariants",
     "pulsara_v3.enforce_session_root",

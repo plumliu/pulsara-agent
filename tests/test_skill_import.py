@@ -1,5 +1,6 @@
 import pytest
 
+from pulsara_agent.capability.local_skills import parse_skill_document
 from pulsara_agent.capability.skill_import import (
     enumerate_skill_import_sources,
     normalize_skill_import_document,
@@ -36,8 +37,12 @@ def test_normalized_install_preserves_source_body_resources_and_executable(tmp_p
     )
     assert result.disposition is LocalSkillInstallDisposition.INSTALLED
     destination = workspace / ".pulsara/skills/portable"
-    assert (destination / "SKILL.md").read_bytes().endswith(body)
-    assert b"license: MIT" in (destination / "SKILL.md").read_bytes()
+    installed = parse_skill_document((destination / "SKILL.md").read_bytes()).parsed
+    assert installed is not None
+    assert installed.body.encode("utf-8") == body
+    assert installed.license == "MIT"
+    assert installed.name == "portable"
+    assert installed.description == "用户填写的用途"
     assert (destination / "scripts/run.sh").read_bytes() == script.read_bytes()
     assert (destination / "scripts/run.sh").stat().st_mode & 0o111 == 0o111
     assert (source / "SKILL.md").read_bytes() == raw

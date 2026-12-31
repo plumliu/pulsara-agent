@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def check_versions(root: Path, tag: str | None = None) -> str:
     desktop = json.loads((root / "desktop/package.json").read_text())["version"]
-    if not re.fullmatch(r"\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+", desktop):
-        raise ValueError("Desktop release requires an alpha, beta or rc SemVer")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?", desktop):
+        raise ValueError("Desktop release requires a stable, alpha, beta or rc SemVer")
     if tag is not None and tag != f"v{desktop}":
         raise ValueError("Tag must match the committed desktop version")
     python = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
@@ -91,20 +91,22 @@ def upload_draft(repository: str, tag: str, files: list[Path], notes: Path) -> s
     release = find_release(repository, tag)
     if release is not None and not release["draft"]:
         raise ValueError("Published releases must never be edited or overwritten")
-    common = (tag, "--repo", repository, "--title", f"Pulsara {tag}", "--notes-file", str(notes), "--prerelease", "--latest=false")
+    prerelease = Version(tag).is_prerelease
+    channel = "--prerelease" if prerelease else "--prerelease=false"
+    common = (tag, "--repo", repository, "--title", f"Pulsara {tag}", "--notes-file", str(notes), channel, "--latest=false")
     if release is None:
         gh("release", "create", *common, "--draft", "--verify-tag")
     else:
         # Omitting --draft avoids ever turning a published release back into a draft.
         gh("release", "edit", *common)
     release = find_release(repository, tag)
-    if release is None or not release["draft"] or not release["prerelease"]:
-        raise ValueError("Assets can only be uploaded to a prerelease draft")
+    if release is None or not release["draft"] or release["prerelease"] != prerelease:
+        raise ValueError("Assets can only be uploaded to a draft for the requested release channel")
     gh("release", "upload", tag, "--repo", repository, *(str(path) for path in files), "--clobber")
     release = find_release(repository, tag)
     expected = {path.name: path.stat().st_size for path in files}
     actual = {asset["name"]: asset["size"] for asset in release["assets"]}
-    if not release["draft"] or not release["prerelease"] or actual != expected:
+    if not release["draft"] or release["prerelease"] != prerelease or actual != expected:
         raise ValueError("Draft state or uploaded asset inventory does not match")
     return release["html_url"]
 

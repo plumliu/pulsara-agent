@@ -193,9 +193,11 @@ def _tool_result_item(body: str) -> FrozenProviderInputItem:
 def test_round7_canonical_time_duration_and_process_local_cause_are_closed() -> None:
     value = datetime(2026, 8, 14, 11, 4, 5, 123456, tzinfo=timezone(timedelta(hours=8)))
     assert canonical_utc_timestamp(value) == "2026-08-14T03:04:05.123456Z"
-    with pytest.raises(ValueError, match="timezone-aware"):
+    with pytest.raises(ValueError):
         canonical_utc_timestamp(value.replace(tzinfo=None))
-    with pytest.raises(ValueError, match="duration"):
+    maximum = MAXIMUM_TOOL_OBSERVATION_DURATION_MICROSECONDS
+    assert _timing(duration=maximum).observation_duration_microseconds == maximum
+    with pytest.raises(ValueError):
         _timing(duration=MAXIMUM_TOOL_OBSERVATION_DURATION_MICROSECONDS + 1)
 
     intent = ActiveTurnCancellationIntent(
@@ -233,14 +235,21 @@ def test_round7_external_tool_body_schema_version_remains_literal_content() -> N
     assert rendered == body
 
 
-def test_round7_previous_outcome_preserves_complete_natural_language_facts():
-    fact=_previous_fact(accepted=2,not_dispatched=1,unknown=1)
-    body=_previous_turn_body(fact)
-    text="\n".join(item.text for item in body)
-    assert "部分助手回复不表示任务已完成" in text
-    assert "1 项工具调用可确认尚未派发" in text
-    assert "1 项工具调用的实际效果未知" in text and "请勿自动重试" in text
-    assert "不要自动恢复" in _previous_turn_body(_previous_fact(outcome=PreviousTurnOutcomeKind.USER_STOPPED))[0].text
+def test_round7_previous_outcome_distinguishes_partial_reply_dispatch_and_stop():
+    def notice(**facts):
+        return _previous_turn_body(_previous_fact(**facts))[0].text
+
+    assert notice(accepted=2) != notice()
+    assert notice(outcome=PreviousTurnOutcomeKind.USER_STOPPED) != notice()
+    assert notice(not_dispatched=1) != notice(unknown=1)
+    combined = notice(accepted=2, not_dispatched=1, unknown=1)
+    assert combined != notice(accepted=2, unknown=1)
+    assert combined != notice(accepted=2, not_dispatched=1)
+    counts = _previous_fact(accepted=2, not_dispatched=13, unknown=27)
+    rendered = _previous_turn_body(counts)[0].text
+    assert str(counts.definitely_not_dispatched_tool_count) in rendered
+    assert str(counts.outcome_unknown_tool_count) in rendered
+    assert rendered != notice(accepted=2, not_dispatched=27, unknown=13)
 
 
 def test_round7_plan_continuation_is_closed_json_not_delimiter_text() -> None:
@@ -263,7 +272,7 @@ def test_round7_plan_continuation_is_closed_json_not_delimiter_text() -> None:
         (LLMTextPart(carrier),),
         input_origin=CanonicalInputOriginKind.PLAN_CONTINUATION,
     )
-    with pytest.raises(ValueError,match="internal Plan control entries"):
+    with pytest.raises(ValueError):
         lower_canonical_item(item)
 
 

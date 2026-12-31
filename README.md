@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.4"><strong>Download</strong></a> ·
+  <a href="https://github.com/plumliu/pulsara-agent/releases"><strong>Download</strong></a> ·
   <a href="INSTALL.md">Install</a> ·
   <a href="#from-sketch-to-saturn">Demo</a> ·
   <a href="README.zh-CN.md">简体中文</a>
@@ -64,9 +64,9 @@ For speech in local video and audio files, Pulsara checks embedded text subtitle
 
 ## Install and get started
 
-[Download Pulsara 0.2.0-alpha.4 for macOS](https://github.com/plumliu/pulsara-agent/releases/download/v0.2.0-alpha.4/Pulsara-0.2.0-alpha.4-macos-arm64.dmg) · macOS 15 or later · Apple Silicon
+[Find a published macOS installer](https://github.com/plumliu/pulsara-agent/releases) · macOS 15 or later · Apple Silicon
 
-**Back up your data before upgrading from alpha.3 or earlier.** The required database reset permanently deletes local settings, sessions, attachments and quick-start files in the data directory. Read the [installation notes](INSTALL.md) before upgrading.
+Quit Pulsara before upgrading. If the app reports incompatible data, resetting permanently deletes local settings, sessions, attachments and quick-start files. Read the [installation notes](INSTALL.md) first.
 
 1. Open the DMG, drag Pulsara into Applications, eject the DMG, then launch the app.
 2. Go to Settings → Model connections → Add connection. Choose a provider, model and API protocol, then follow the authentication prompts.

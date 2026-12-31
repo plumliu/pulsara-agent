@@ -17,6 +17,7 @@ from typing import Awaitable, Callable
 from urllib.parse import unquote, urlsplit
 from urllib.request import getproxies
 
+from pulsara_agent.computer_use.backend import ComputerHost
 from pulsara_agent.conversation_kernel.host import KernelHostCore, KernelHostCoreClosing
 from pulsara_agent.llm.model_catalog import (
     ModelCatalogOwner,
@@ -80,6 +81,7 @@ class DesktopApplication:
         model_runtime: ModelRuntime | None = None,
         core: KernelHostCore | None = None,
         open_browser: Callable[[str], Awaitable[None]] | None = None,
+        computer_host: ComputerHost | None = None,
         host: dict[str, str] | None = None,
         tls_identity=None,
     ) -> None:
@@ -88,6 +90,8 @@ class DesktopApplication:
         # A supplied execution owner determines its dependencies. Identity is
         # intentional: equal configuration documents are not the same owner.
         if core is not None:
+            if computer_host is not None and computer_host is not core.computer_host:
+                raise ValueError("Core and desktop must use the same computer host")
             if model_runtime is not None and model_runtime is not core.model_runtime:
                 raise ValueError("Core and model_runtime must use the same owner")
             model_runtime = core.model_runtime
@@ -125,7 +129,7 @@ class DesktopApplication:
             from pulsara_agent.desktop_app.workspace_directories import WorkspaceDirectories
             self.workspace_directories = WorkspaceDirectories()
         self.core = core if core is not None else KernelHostCore.production(
-            model_runtime=self.model_runtime, open_browser=open_browser,
+            model_runtime=self.model_runtime, open_browser=open_browser, computer_host=computer_host,
             memory_domain_id=memory_domain_id,
             permission_policy=permission_policy,
             active_skill_names=active_skill_names if active_skill_names is not None else frozenset(),

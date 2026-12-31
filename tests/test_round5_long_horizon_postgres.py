@@ -102,6 +102,20 @@ def _accepted_result_values(provider, session_id):
         return [read_accepted_tool_business_value(connection,row) for row in rows]
 
 
+def _assert_physical_failure(accepted, body, error, *, read_only):
+    from pulsara_agent.conversation_kernel.tool_execution import _tool_invocation_failure
+
+    assert accepted["meta"]["status"] == "ERROR"
+    detail, guidance = accepted["content"]
+    assert detail["type"] == guidance["type"] == "text"
+    assert type(error).__name__ in detail["value"] and str(error) in detail["value"]
+    observation = _tool_invocation_failure(error, "read_only").content.content[1].value
+    write = _tool_invocation_failure(error, "bounded_write").content.content[1].value
+    assert observation and write and observation != write
+    assert guidance["value"] == (observation if read_only else write)
+    assert detail["value"] in body and guidance["value"] in body
+
+
 def _text_stream(text: str, *, block_id: str) -> list[object]:
     return [
         TextStartPayload(block_id),
@@ -195,9 +209,14 @@ class _RootNoneThenFullRepository(ConversationKernelRepository):
 
 
 class _RootConflictRepository(ConversationKernelRepository):
+    def __init__(self, provider):
+        super().__init__(provider)
+        self.calls = 0
+        self.failure = OSError("injected ROOT admission conflict window")
+
     def accept_root_turn_intent(self, *args, **kwargs):
-        del args, kwargs
-        raise OSError("injected ROOT admission conflict window")
+        self.calls += 1
+        raise self.failure
 
     def confirm_root_turn_intent(self, **kwargs):
         del kwargs
@@ -864,10 +883,11 @@ def test_round5_root_turn_admission_full_none_conflict_matrix(
         assert result.final_text == "done"
         assert len(model.requests) == 1
     else:
-        with pytest.raises(Exception, match="conflicting winner"):
+        with pytest.raises(ConversationKernelConflict) as conflict:
             asyncio.run(runner.run_turn(frozen_test_prompt("start"), command_id=_name("command")))
+        assert conflict.value.__cause__ is repository.failure
         assert model.requests == []
-    assert repository.calls == expected_calls if hasattr(repository, "calls") else True
+    assert repository.calls == expected_calls
 
 
 @pytest.mark.parametrize("failure_count", (1, 2))
@@ -1075,14 +1095,9 @@ def test_round5_observation_physical_exception_becomes_one_known_failure_result(
         if isinstance(part, LLMTextPart)
     ]
     assert len(bodies) == 1
-    assert "未取得可靠结果" in bodies[0]
     accepted = _accepted_result_values(provider, session_id)
     assert len(accepted) == 1
-    assert accepted[0]["content"][0] == {"type":"text", "value":"OSError: injected physical failure"}
-    assert "不能据此判断资源不存在" in accepted[0]["content"][1]["value"]
-    assert "未自动重试" in accepted[0]["content"][1]["value"]
-    assert "injected physical failure" in bodies[0]
-    assert "not started" not in bodies[0]
+    _assert_physical_failure(accepted[0], bodies[0], tool.error, read_only=True)
     with provider.connection(
         lane=PostgresConnectionLane.INSPECTOR,
         deadline_monotonic=monotonic() + 10,
@@ -1179,10 +1194,7 @@ def test_effectful_tool_failure_preserves_unknown_result_and_continues(
         ]
         assert len(bodies) == 1
         body = _accepted_result_values(provider, session_id)[0]
-        assert body["content"][0] == {"type":"text", "value":"OSError: injected physical failure"}
-        assert "injected physical failure" in bodies[0]
-        assert "操作可能已部分或全部执行，实际结果未确认" in body["content"][1]["value"]
-        assert "未自动重试" in body["content"][1]["value"]
+        _assert_physical_failure(body, bodies[0], tool.error, read_only=False)
 
     assert tool.invocations == 1
     with provider.connection(
@@ -1245,10 +1257,7 @@ def test_write_tool_io_error_is_model_visible(
     ]
     assert len(bodies) == 1
     accepted = _accepted_result_values(provider, session_id)[0]
-    assert accepted["content"][0] == {"type":"text", "value":"OSError: injected physical failure"}
-    assert "操作可能已部分或全部执行，实际结果未确认" in accepted["content"][1]["value"]
-    assert "未自动重试" in accepted["content"][1]["value"]
-    assert "injected physical failure" in bodies[0]
+    _assert_physical_failure(accepted, bodies[0], tool.error, read_only=False)
 
 
 @pytest.mark.parametrize("raw", (False, True))
@@ -1304,13 +1313,17 @@ def test_real_file_write_failure_can_be_inspected_without_replaying_write(
     actual_create = filesystem._atomic_create_bytes
     calls = 0
 
+    injected = (
+        RuntimeError("post-write inspection failed")
+        if after_write else PermissionError("target filesystem denied creation")
+    )
+
     def failing_create(path, content):
         nonlocal calls
         calls += 1
         if after_write:
             actual_create(path, content)
-            raise RuntimeError("post-write inspection failed")
-        raise PermissionError("target filesystem denied creation")
+        raise injected
 
     monkeypatch.setattr(filesystem, "_atomic_create_bytes", failing_create)
     model = ScriptedKernelModel(
@@ -1365,12 +1378,12 @@ def test_real_file_write_failure_can_be_inspected_without_replaying_write(
     failure = _accepted_result_values(provider, session_id)[0]
     assert failure["meta"]["status"] == "ERROR"
     if after_write:
-        assert "操作可能已部分或全部执行，实际结果未确认" in failure["content"][1]["value"]
-        assert "未自动重试" in failure["content"][1]["value"]
-        assert failure["content"][0]["value"] == "RuntimeError: post-write inspection failed"
+        assert (tmp_path / "result.txt").read_bytes() == b"written before failure"
+        _assert_physical_failure(failure, bodies[0], injected, read_only=False)
     else:
         assert failure["target"] == {"kind":"PATH", "path":"result.txt"}
-        assert failure["content"][0]["value"].endswith(": target filesystem denied creation")
+        assert str(injected) in failure["content"][0]["value"]
+        assert failure["content"][0]["value"] in bodies[0]
     with provider.connection(lane=PostgresConnectionLane.INSPECTOR,
             deadline_monotonic=monotonic()+10) as connection:
         assert connection.execute("SELECT result_state FROM pulsara_v3.tool_results WHERE session_id=%s ORDER BY observed_at LIMIT 1",

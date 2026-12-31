@@ -291,9 +291,8 @@ def test_cancellation_closes_current_stream_without_regenerating():
 
 def test_invalid_argument_diagnostics_scrub_escaped_credentials(caplog):
     secret = 'synthetic-secret-"quoted"\\slash\nline-密钥'
-    malformed_arguments = (
-        json.dumps({"content": secret}, ensure_ascii=True)[:-1] + ', "path":'
-    )
+    suffix = ', "path":'
+    malformed_arguments = json.dumps({"content": secret}, ensure_ascii=True)[:-1] + suffix
     chunks = _tool_chunks(malformed_arguments)
     chunks[-1]["choices"][0]["delta"]["content"] = secret
     invalid = _SDKStream(chunks)
@@ -303,16 +302,15 @@ def test_invalid_argument_diagnostics_scrub_escaped_credentials(caplog):
     assert _terminal(output).terminal_kind is ProviderNormalizedTerminalKind.COMPLETED
     assert len(completions.payloads) == 2
     messages = [record.getMessage() for record in caplog.records]
-    diagnostic_messages = [message for message in messages if "diagnostic=" in message]
-    assert len(diagnostic_messages) == 1
-    diagnostic = json.loads(diagnostic_messages[0].split("diagnostic=", 1)[1])
+    records = (json.loads(message[message.index("{"):]) for message in messages if "{" in message)
+    diagnostic, = [record for record in records if "arguments" in record]
     assert diagnostic["terminal_chunk"]["choices"][0]["delta"]["content"] != secret
     arguments = diagnostic["arguments"]["call:reused-by-provider"]
     # The remaining malformed suffix is useful evidence, while even a nested
     # JSON parse cannot reconstruct the configured credential from the log.
-    decoded_prefix = json.loads(arguments.split(', "path":', 1)[0] + "}")
+    assert arguments.endswith(suffix)
+    decoded_prefix = json.loads(arguments.removesuffix(suffix) + "}")
     assert decoded_prefix["content"] != secret
-    assert '"path":' in arguments
     assert diagnostic["parse_error"]
     assert "synthetic-secret" not in "\n".join(messages)
 

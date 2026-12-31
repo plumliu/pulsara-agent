@@ -1,6 +1,7 @@
 from tests.support.model_config import scheduled_task_service
 import asyncio
 import json
+import re
 
 import pytest
 
@@ -21,6 +22,10 @@ from pulsara_agent.identity import derive_id
 
 SESSION_ID = derive_id("session", "test-fixture", "open-in-pulsara")
 
+
+def _reported_indexes(parts):
+    # Mixed results reference the original input paths, accepted first.
+    return [int(index) for part in parts for index in re.findall(r"targets\[([0-9]+)\]", part.value)]
 
 
 
@@ -56,15 +61,13 @@ def test_real_tool_gate_and_invocation(tmp_path, arguments, rejected):
                 return
             result = await port.invoke(**{k: v for k, v in ids.items() if k != 'session_id'}, arguments=arguments, invocation_context=context)
             assert result.state == 'APPLICATION_ERROR'
-            text = "\n".join(part.value for part in result.content.content)
             if len(arguments['targets']) == 5:
                 assert result.result_facts["presentation_targets"] == (
                     {"target":{"kind":"PATH","path":str(tmp_path/'missing #?.md')}},)
-                assert "已接受 targets[1]" in text
-                assert all(f"targets[{index}] 未接受" in text for index in (0,2,3,4))
+                assert _reported_indexes(result.content.content) == [1, 0, 2, 3, 4]
             else:
                 assert result.result_facts == {}
-                assert all(f"targets[{index}] 未接受" in text for index in range(len(arguments['targets'])))
+                assert _reported_indexes(result.content.content) == list(range(len(arguments['targets'])))
         finally:
             borrow.close()
             await port.aclose(timeout_seconds=2)
@@ -125,8 +128,7 @@ def test_real_tool_rejects_removed_wrappers_without_aliases(tmp_path):
             result = await port.invoke(**{k: v for k, v in ids.items() if k != 'session_id'}, arguments=arguments, invocation_context=context)
             assert result.state == "APPLICATION_ERROR"
             assert result.result_facts == {}
-            text = "\n".join(part.value for part in result.content.content)
-            assert all(f"targets[{index}] 未接受" in text for index in range(6))
+            assert _reported_indexes(result.content.content) == list(range(6))
         finally:
             borrow.close()
             await port.aclose(timeout_seconds=2)
@@ -173,9 +175,7 @@ def test_object_requests_use_resolved_calling_context_and_keep_original_indexes(
     result = asyncio.run(tool.execute_async(ToolCall(id="call:test", name=tool.name, arguments=arguments), resolve_object=resolve))
     from pulsara_agent.message import ToolResultState
     assert result.status is ToolResultState.ERROR
-    text = "\n".join(part.value for part in result.business_value.content)
-    assert all(f"targets[{index}] 未接受" in text for index in range(1,8))
-    assert "已接受 targets[0]、targets[8]" in text
+    assert _reported_indexes(result.business_value.content) == [0, 8, *range(1, 8)]
     assert resolved == [("AGENT",agent_id),("AGENT",retired_id)]
     assert result.result_facts["presentation_targets"] == (
         {"target":arguments["targets"][0],"root_session_id":tool.root_session_id},
@@ -262,8 +262,7 @@ def test_real_dispatch_resolves_objects_through_common_read_owners(tmp_path):
                 {"kind": "CELL", "cell_id": cell}, {"kind": "PANEL", "name": "cells"},
             ]}, invocation_context=context)
             assert result.state == "APPLICATION_ERROR"
-            text = "\n".join(part.value for part in result.content.content)
-            assert all(f"targets[{index}] 未接受" in text for index in range(1,6))
+            assert _reported_indexes(result.content.content) == list(range(6))
             assert result.result_facts["presentation_targets"] == (
                 {"target":{"kind":"AGENT","agent_id":agent},"root_session_id":root},)
             assert [item["session_id"] for item in reads] == [agent,other]
@@ -278,14 +277,20 @@ def test_known_reader_outage_fails_one_target_and_programming_error_still_raises
     from types import SimpleNamespace
     from unittest.mock import Mock
     from psycopg import OperationalError
-    from pulsara_agent.conversation_kernel.presentation_targets import resolve_visible_agent
+    from pulsara_agent.conversation_kernel.presentation_targets import PresentationReadUnavailable, resolve_visible_agent
     from pulsara_agent.ports.tool_execution import ToolCall
     agent = "session:" + "a" * 26
-    reader = Mock(side_effect=OperationalError("connection closed"))
+    outage = OperationalError("connection closed")
+    reader = Mock(side_effect=outage)
     repository = SimpleNamespace(read_agent_runtime_state=reader)
     tool = OpenInPulsaraTool(tmp_path, root_session_id="session:ddddddddddddddddddddddddda", host_session_id="host:aaaaaaaaaaaaaaaaaaaaaaaaaa")
+    unavailable = []
     async def resolve(kind, identity):
-        return resolve_visible_agent(repository, root_session_id=tool.root_session_id, agent_session_id=identity, deadline_monotonic=123)
+        try:
+            return resolve_visible_agent(repository, root_session_id=tool.root_session_id, agent_session_id=identity, deadline_monotonic=123)
+        except PresentationReadUnavailable as error:
+            unavailable.append(error.__cause__)
+            raise
     call = ToolCall(id="call:test", name=tool.name, arguments={"targets": [
         {"kind": "URL", "url": "https://one.example.test"},
         {"kind": "AGENT", "agent_id": agent},
@@ -295,11 +300,14 @@ def test_known_reader_outage_fails_one_target_and_programming_error_still_raises
     from pulsara_agent.message import ToolResultState
     assert result.status is ToolResultState.ERROR
     assert result.result_facts["presentation_targets"] == ({"target":call.arguments["targets"][0]},{"target":call.arguments["targets"][2]})
-    text = "\n".join(part.value for part in result.business_value.content)
-    assert "targets[1] 未接受：Agent reader is temporarily unavailable" in text
-    reader.side_effect = TypeError("invalid repository row")
-    with pytest.raises(TypeError, match="invalid repository row"):
+    assert _reported_indexes(result.business_value.content) == [0, 2, 1]
+    assert unavailable == [outage]
+    reader.assert_called_once_with(session_id=agent, deadline_monotonic=123)
+    problem = TypeError("invalid repository row")
+    reader.side_effect = problem
+    with pytest.raises(TypeError) as caught:
         asyncio.run(tool.execute_async(call, resolve_object=resolve))
+    assert caught.value is problem
 
 
 def test_source_target_schema_is_structural_and_parser_checks_shared_identity():

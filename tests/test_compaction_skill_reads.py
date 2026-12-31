@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from time import monotonic
 import pytest
 
+from pulsara_agent.capability.local_skills import LooseSkillDefinitionProducer
+from pulsara_agent.capability.types import MinimalSkillRef
 from pulsara_agent.conversation_kernel.repository import (
     ConversationKernelRepository,
     AssistantToolCallBlock,
@@ -179,12 +181,8 @@ def test_successful_partial_native_and_unpublished_js_reads_reach_skill_handoff(
     )
     assert len(result) == (1 if source_kind == "native" else 0)
     assert canonical.successful_file_read_paths == (path,)
-    assert len(selection.ordered_items) == 1
-    assert selection.ordered_items[0].skill_path == str(
-        inspection.readable_skills[0].path
-    )
-    assert "read_file" in selection.rendered_body
-    assert inspection.readable_skills[0].body not in selection.rendered_body
+    skill = inspection.readable_skills[0]
+    assert selection.ordered_items == (MinimalSkillRef(skill.name, str(skill.path)),)
 
     # Repeated compaction carries the same identity even when its transcript
     # contains no result body, and a disabled/deleted source is filtered out.
@@ -205,14 +203,26 @@ def test_successful_partial_native_and_unpublished_js_reads_reach_skill_handoff(
         ),
     )
     inherited = replace(canonical, successful_file_read_paths=())
+    # Body edits must not change what the model inherits about a previously read Skill.
+    with skill.path.open("a", encoding="utf-8") as document:
+        document.write("\nRevised instructions.\n")
+    producer = LooseSkillDefinitionProducer(
+        user_product_skills_root=tmp_path / "user-skills",
+        user_agents_skills_root=tmp_path / "user-agents",
+    )
+    policy = producer.prepare_root_policy(tmp_path)
+    refreshed = producer.observe(policy).candidates
+    assert refreshed[0].body != skill.body
     assert (
         freeze_retained_skill_context(
             canonical_read=inherited,
             predecessor_epoch=predecessor,
-            inspection=inspection,
+            inspection=replace(
+                inspection, root_policy=policy, winners=refreshed, readable_skills=refreshed
+            ),
             estimator=PulsaraHeuristicTokenEstimatorV3(),
-        ).ordered_items
-        == selection.ordered_items
+        )
+        == selection
     )
     assert (
         freeze_retained_skill_context(
@@ -264,6 +274,20 @@ def test_skill_read_facts_obey_result_state_session_and_exact_cut(
             {**fields(paths[0]), "offset": 2, "limit": 1},
         )
     )
+    # A different tool may return arbitrary JSON, including a target. Neither
+    # its nested strings nor an apparent CELL can grant it a launch or read.
+    cell = random_id("cell")
+    for target in (fields(paths[1])["target"], {"kind": "CELL", "cell_id": cell}):
+        save(
+            repo, lease, intent.turn_id, tool_name="call_mcp_tool",
+            value=ToolBusinessValue(
+                {"target": target, "structuredContent": {"nested": "\0\ud800"}},
+                (ResultPart("text", "unrelated"),),
+            ),
+        )
+    assert repo.read_code_mode_cell_outcome(
+        session_id=lease.guard.session_id, cell_id=cell, deadline_monotonic=monotonic() + 30
+    ) is None
     save(
         repo,
         lease,
@@ -291,6 +315,7 @@ def test_skill_read_facts_obey_result_state_session_and_exact_cut(
         value=last.business_value,
         arguments=fields(paths[2]),
     )
+    save(repo, lease, intent.turn_id, value=first.business_value, arguments=fields(paths[0]))
     # A real read belonging to another session cannot join this source cut.
     other_lease, other_intent, _, _ = open_turn(repo)
     save(

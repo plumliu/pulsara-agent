@@ -151,6 +151,9 @@
     ]
   },
   "function_grants": {
+    "cell_target_id(json)": [
+      "EXECUTE"
+    ],
     "enforce_conversation_kernel_invariants()": [
       "EXECUTE"
     ],

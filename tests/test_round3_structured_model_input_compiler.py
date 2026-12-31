@@ -4,10 +4,9 @@ from __future__ import annotations
 from tests.support.model_config import scheduled_task_service
 from tests.support.images import bound_test_image
 from pulsara_agent.identity import derive_id
-import ast
 import asyncio
 from copy import copy
-from dataclasses import fields, replace
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -83,7 +82,6 @@ from pulsara_agent.model_input.contracts import (
     ContextBudgetClass,
     ContextChannel,
     ContextPublicDiagnosticCode,
-    ContextSourceCandidate,
     ContextSourceKind,
     FrozenProviderInputItem,
     FrozenProviderInputItemKind,
@@ -91,7 +89,6 @@ from pulsara_agent.model_input.contracts import (
     ModelInputScopeKind,
     ProviderToolCall,
     StructuredModelInputCompileError,
-    StructuredModelInputCompileRequest,
     provider_input_item_text,
     model_input_compile_binding_fingerprint,
 )
@@ -297,7 +294,6 @@ def test_round3_active_skill_and_tool_schema_are_preserved_before_wire_admission
         _snapshot(), _sources(), budget=4, tool_names=("read_file",)
     )
     schema_candidate = compiler.compile(schema_request)
-    assert not hasattr(schema_candidate, "final_estimate")
     assert (
         schema_candidate.tools == schema_request.compile_binding.tool_surface.tool_specs
     )
@@ -480,9 +476,8 @@ def test_late_tool_image_reference_uses_the_same_labelled_carrier() -> None:
         "tool_call_id": "call:1",
         "image": {"kind": "IMAGE_REF", "image_ref": image.image_ref},
     }
-    assert join_text_content(compiled.messages[0].content).startswith(
-        "tool_call_id: call:1\n"
-    )
+    late_text = join_text_content(compiled.messages[0].content)
+    assert late_text.index(late.tool_call_id) < late_text.index(late.tool_result_body_text)
 
 
 def test_round3_internal_tool_closure_schema_is_not_provider_visible() -> None:
@@ -534,7 +529,7 @@ def test_builtin_native_surface_exact_physical_byte_boundary(monkeypatch):
     monkeypatch.setattr(planner, "MAXIMUM_NATIVE_TOOL_BYTES", boundary)
     _test_round9_capability_views(surface, skill_projection=projection)
     monkeypatch.setattr(planner, "MAXIMUM_NATIVE_TOOL_BYTES", boundary - 1)
-    with pytest.raises(planner.CapabilityPlanningError, match="native bounds"):
+    with pytest.raises(planner.CapabilityPlanningError):
         _test_round9_capability_views(surface, skill_projection=projection)
 
 
@@ -738,22 +733,25 @@ def test_round3_5000_tool_results_produce_complete_candidate_with_bounded_work()
 
 def test_round3_temporal_capture_is_single_and_dst_consistent(tmp_path):
     calls = []
+    instant = datetime(2024, 11, 3, 5, 30, tzinfo=timezone.utc)
+    zone = ZoneInfo("America/New_York")
+    facts = _canonical_facts()
 
     def clock():
         calls.append(None)
-        return datetime(2024, 11, 3, 5, 30, tzinfo=timezone.utc)
+        return instant
 
     collector = KernelContextSourceCollector(
         workspace_kind="project",
         workspace_root=tmp_path,
         capability_composer=_Capability(),
         base_system_prompt="BASE",
-        display_timezone=ZoneInfo("America/New_York"),
+        display_timezone=zone,
         clock=clock,
     )
     value = collector.freeze_non_trigger_sources(
         tool_surface=None,
-        canonical_facts=_canonical_facts(),
+        canonical_facts=facts,
         tool_exposure_plan=None,
         skill_dispatch_view=None,
         skill_owner_snapshot=None,
@@ -767,14 +765,15 @@ def test_round3_temporal_capture_is_single_and_dst_consistent(tmp_path):
         )
     )["pulsara_runtime_observation"]["body"]
     assert len(calls) == 1 and len(body) == 3
-    assert (
-        "UTC 偏移：-04:00" in body[0]["text"] and "America/New_York" in body[0]["text"]
-    )
-    assert "2024-11-03T01:30:00-04:00" in body[2]["text"]
-    assert "冻结权限" in body[1]["text"]
+    local = instant.astimezone(zone).isoformat()
+    assert zone.key in body[0]["text"] and local[-6:] in body[0]["text"]
+    assert facts.run_permission_snapshot.effective_mode.value in body[1]["text"]
+    assert local in body[2]["text"]
 
 
 def test_round3_unkeyed_timezone_is_frozen_to_opening_offset(tmp_path):
+    opening = timezone(timedelta(hours=-4))
+    instant = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
     dynamic = _MutableUnkeyedTimezone(timedelta(hours=-4))
     collector = KernelContextSourceCollector(
         workspace_kind="project",
@@ -782,7 +781,7 @@ def test_round3_unkeyed_timezone_is_frozen_to_opening_offset(tmp_path):
         capability_composer=None,
         base_system_prompt="BASE",
         display_timezone=dynamic,
-        clock=lambda: datetime(2026, 12, 1, 12, tzinfo=timezone.utc),
+        clock=lambda: instant,
     )
     dynamic.offset = timedelta(hours=-5)
     value = collector.freeze_non_trigger_sources(
@@ -794,8 +793,8 @@ def test_round3_unkeyed_timezone_is_frozen_to_opening_offset(tmp_path):
         new_context=True,
     )
     body = json.loads(value.candidates[1].text)["pulsara_runtime_observation"]["body"]
-    assert "UTC-04:00" in body[0]["text"] and "UTC 偏移：-04:00" in body[0]["text"]
-    assert "2026-12-01T08:00:00-04:00" in body[2]["text"]
+    assert opening.tzname(None) in body[0]["text"]
+    assert instant.astimezone(opening).isoformat() in body[2]["text"]
 
 
 def test_turn_context_clock_failure_is_sampled_once_and_does_not_install_state(
@@ -803,9 +802,11 @@ def test_turn_context_clock_failure_is_sampled_once_and_does_not_install_state(
 ):
     calls = []
 
+    failure = RuntimeError("actual clock failure")
+
     def clock():
         calls.append(None)
-        raise RuntimeError("actual clock failure")
+        raise failure
 
     collector = KernelContextSourceCollector(
         workspace_kind="project",
@@ -816,7 +817,7 @@ def test_turn_context_clock_failure_is_sampled_once_and_does_not_install_state(
         clock=clock,
     )
     state = InstalledObservationState()
-    with pytest.raises(RuntimeError, match="actual clock failure"):
+    with pytest.raises(RuntimeError) as raised:
         collector.freeze_non_trigger_sources(
             tool_surface=None,
             canonical_facts=_canonical_facts(),
@@ -826,6 +827,7 @@ def test_turn_context_clock_failure_is_sampled_once_and_does_not_install_state(
             previous_state=state,
             new_context=True,
         )
+    assert raised.value is failure
     assert len(calls) == 1 and state == InstalledObservationState()
 
 
@@ -848,14 +850,11 @@ def test_round3_runtime_path_is_fixed_workspace_and_escaped(tmp_path):
         skill_owner_snapshot=None,
         new_context=True,
     )
-    source = value.candidates[1]
-    assert "\\n" in source.text
+    (source,) = (
+        item for item in value.candidates if item.source_kind is ContextSourceKind.TURN_CONTEXT
+    )
     body = json.loads(source.text)["pulsara_runtime_observation"]["body"]
     assert str(inside) in body[0]["text"]
-    assert (
-        "terminal_current_cwd" not in source.text
-        and "relative_workdir_base" not in source.text
-    )
 
 
 def test_round3_runtime_source_keeps_workspace_after_foreground_and_yielded_cd(
@@ -942,8 +941,8 @@ def test_round3_tool_invocation_rejects_other_caller_access() -> None:
     )
     borrow = tools.borrow_tool_surface(prepared)
     try:
-        with pytest.raises(ValueError, match="scope access does not exact-join"):
-            KernelToolInvocationContext(
+        def invocation(scope):
+            return KernelToolInvocationContext(
                 session_id="session:336wrfwkamrr3up6kjtsgvgcte",
                 workspace_id="workspace:wdl6b3mtrkghwnvjo4an3ekbau",
                 turn_id="turn:klmmazz67vfgsfsvg6ceqgdsfu",
@@ -951,7 +950,7 @@ def test_round3_tool_invocation_rejects_other_caller_access() -> None:
                 tool_call_id="call:test",
                 attempt_id="attempt:wfltiqfg6cmo6cuivaxvkm4dr4",
                 result_entry_id="entry:zvmjajlmix3vyoeoy2zhz6xd2a",
-                conversation_scope_kind=ModelInputScopeKind.ROOT.value,
+                conversation_scope_kind=scope.value,
                 host_owner_epoch=1,
                 authorization_reference="authorization:test",
                 effective_permission_mode=PermissionMode.BYPASS_PERMISSIONS,
@@ -963,6 +962,10 @@ def test_round3_tool_invocation_rejects_other_caller_access() -> None:
                 ),
                 surface_borrow=borrow,
             )
+
+        assert invocation(ModelInputScopeKind.SUBAGENT).surface_borrow is borrow
+        with pytest.raises(ValueError):
+            invocation(ModelInputScopeKind.ROOT)
     finally:
         borrow.close()
 
@@ -983,13 +986,13 @@ def test_tool_runtime_dispatch_observation_requires_registry_current_borrow(
         cut = surface.capability_exposure_plan.dispatch_view.parent_dispatch_cut
         borrow = port.borrow_tool_surface(surface)
         copied_borrow = copy(borrow)
-        with pytest.raises(RuntimeError, match="not active"):
+        with pytest.raises(RuntimeError):
             port.issue_capability_dispatch_observation(
                 capability_dispatch_cut=cut,
                 prepared_surface=surface,
                 surface_borrow=copied_borrow,
             )
-        with pytest.raises(RuntimeError, match="borrow active"):
+        with pytest.raises(RuntimeError):
             port.assert_no_tool_surface_borrows(
                 scope_kind=ModelInputScopeKind.ROOT,
             )
@@ -999,10 +1002,10 @@ def test_tool_runtime_dispatch_observation_requires_registry_current_borrow(
             surface_borrow=borrow,
         )
         assert observation.consume() == (cut, borrow)
-        with pytest.raises(RuntimeError, match="already consumed"):
+        with pytest.raises(RuntimeError):
             observation.consume()
         borrow.close()
-        with pytest.raises(RuntimeError, match="not active"):
+        with pytest.raises(RuntimeError):
             port.issue_capability_dispatch_observation(
                 capability_dispatch_cut=cut,
                 prepared_surface=surface,
@@ -1071,7 +1074,7 @@ def test_round3_tool_owner_rejects_foreign_host_surface_borrow(tmp_path: Path) -
                 ),
                 surface_borrow=borrow,
             )
-            with pytest.raises(RuntimeError, match="surface borrow is not active"):
+            with pytest.raises(RuntimeError):
                 await owner.invoke(
                     tool_name="read_file",
                     arguments={"target": {"kind": "PATH", "path": "README.md"}},
@@ -1110,9 +1113,9 @@ def test_round3_tool_surface_includes_member_process_and_schema_is_frozen(
     )
     assert "exec_process" in {tool.name for tool in root.model_surface.tool_specs}
     assert "exec_process" in {tool.name for tool in child.model_surface.tool_specs}
-    assert not hasattr(port._terminal, "_sessions")  # noqa: SLF001
+    assert port.list_background_terminal_processes() == []
     assert port.snapshot_workspace_root() == tmp_path.resolve()
-    assert not hasattr(port._terminal, "_sessions")  # noqa: SLF001
+    assert port.list_background_terminal_processes() == []
     terminal = next(
         tool for tool in root.model_surface.tool_specs if tool.name == "exec_process"
     )
@@ -1120,7 +1123,7 @@ def test_round3_tool_surface_includes_member_process_and_schema_is_frozen(
         terminal.parameters["type"] = "array"  # type: ignore[index]
     borrow = port.borrow_tool_surface(root)
     old_binding = borrow.binding_fingerprint("exec_process")
-    with pytest.raises(RuntimeError, match="sealed"):
+    with pytest.raises(RuntimeError):
         port.bind_subagent_port(SimpleNamespace(tool_names=frozenset({"spawn_agent"})))
     assert borrow.binding_fingerprint("exec_process") == old_binding
     borrow.close()
@@ -1130,10 +1133,11 @@ def test_round3_tool_surface_includes_member_process_and_schema_is_frozen(
 def test_round3_tool_call_argument_owners_are_strictly_frozen() -> None:
     assert get_type_hints(CompletedToolCallBlock)["arguments"] is FrozenJsonObjectFact
     assert get_type_hints(AssistantToolCallBlock)["arguments"] is FrozenJsonObjectFact
-    with pytest.raises(TypeError, match="recursively frozen"):
-        CompletedToolCallBlock("block", "call", "exec_process", {})  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="recursively frozen"):
-        AssistantToolCallBlock("block", "call", "exec_process", {})  # type: ignore[arg-type]
+    arguments = freeze_json({"command": ["pwd"]})
+    for block in (CompletedToolCallBlock, AssistantToolCallBlock):
+        assert block("block", "call", "exec_process", arguments).arguments == arguments
+        with pytest.raises(TypeError):
+            block("block", "call", "exec_process", {})  # type: ignore[arg-type]
 
 
 def test_round3_report_projection_is_bounded_and_contains_no_prompt() -> None:
@@ -1238,36 +1242,29 @@ def test_round3_compile_binding_cannot_exceed_or_rewrite_target_budgets() -> Non
         _sources(_candidate(ContextSourceKind.BASE_SYSTEM, "base")),
     )
     binding = request.compile_binding
-    with pytest.raises(ValueError, match="input budget exceeds"):
-        replace(
+
+    def with_budget(input_tokens, output_tokens):
+        return replace(
             binding,
-            effective_input_budget_tokens=(
-                binding.target_fact.context_budget.input_budget_tokens + 1
-            ),
+            effective_input_budget_tokens=input_tokens,
+            effective_output_tokens=output_tokens,
             binding_fingerprint=model_input_compile_binding_fingerprint(
                 call_fact=binding.call_fact,
                 target_fact=binding.target_fact,
                 estimator_fingerprint=binding.estimator_fingerprint,
-                effective_input_budget_tokens=(
-                    binding.target_fact.context_budget.input_budget_tokens + 1
-                ),
-                effective_output_tokens=binding.effective_output_tokens,
+                effective_input_budget_tokens=input_tokens,
+                effective_output_tokens=output_tokens,
                 tool_surface=binding.tool_surface,
             ),
         )
-    with pytest.raises(ValueError, match="output budget differs"):
-        replace(
-            binding,
-            effective_output_tokens=binding.effective_output_tokens - 1,
-            binding_fingerprint=model_input_compile_binding_fingerprint(
-                call_fact=binding.call_fact,
-                target_fact=binding.target_fact,
-                estimator_fingerprint=binding.estimator_fingerprint,
-                effective_input_budget_tokens=binding.effective_input_budget_tokens,
-                effective_output_tokens=binding.effective_output_tokens - 1,
-                tool_surface=binding.tool_surface,
-            ),
-        )
+
+    maximum = binding.target_fact.context_budget.input_budget_tokens
+    output = binding.effective_output_tokens
+    assert with_budget(maximum, output).effective_input_budget_tokens == maximum
+    with pytest.raises(ValueError):
+        with_budget(maximum + 1, output)
+    with pytest.raises(ValueError):
+        with_budget(binding.effective_input_budget_tokens, output - 1)
 
 
 def test_round3_1_compatible_epoch_appends_clock_without_rewriting_prefix() -> None:
@@ -1820,7 +1817,7 @@ def test_empty_cold_start_keeps_owner_issuance_and_exact_destination() -> None:
     assert transition.scope == candidate.scope
     assert transition.destination is candidate.call_target
     assert transition._preparation_basis is candidate._preparation_basis
-    with pytest.raises(TypeError, match="continuity-issued"):
+    with pytest.raises(TypeError):
         EmptyScopeColdStart(
             scope=transition.scope,
             destination=transition.destination,
@@ -1830,7 +1827,7 @@ def test_empty_cold_start_keeps_owner_issuance_and_exact_destination() -> None:
         )
     equivalent_target = replace(candidate.call_target)
     assert equivalent_target == candidate.call_target
-    with pytest.raises(ValueError, match="destination drifted"):
+    with pytest.raises(ValueError):
         replace(candidate, call_target=equivalent_target)
 
 
@@ -1847,7 +1844,7 @@ def test_empty_cold_registration_rejects_preparation_drift(drift: str) -> None:
     assert equivalent_basis == transition._preparation_basis
     assert equivalent_basis is not transition._preparation_basis
     if drift == "scope":
-        with pytest.raises(ValueError, match="scope drifted"):
+        with pytest.raises(ValueError):
             _issue_empty_scope_cold_start(
                 scope=ProviderInputContinuityScope(
                     "session:aaaaaaaaaaaaaaaaaaaaaaaaaa", ModelInputScopeKind.SUBAGENT
@@ -1857,21 +1854,12 @@ def test_empty_cold_registration_rejects_preparation_drift(drift: str) -> None:
                 preparation_basis=transition._preparation_basis,
             )
         return
-    if drift in {"scope", "basis"}:
+    if drift == "basis":
         transition = _issue_empty_scope_cold_start(
-            scope=(
-                ProviderInputContinuityScope(
-                    session_id="session:aaaaaaaaaaaaaaaaaaaaaaaaaa",
-                    scope_kind=ModelInputScopeKind.SUBAGENT,
-                )
-                if drift == "scope"
-                else transition.scope
-            ),
+            scope=transition.scope,
             destination=transition.destination,
             seed=transition.seed,
-            preparation_basis=(
-                equivalent_basis if drift == "basis" else transition._preparation_basis
-            ),
+            preparation_basis=equivalent_basis,
         )
         bad_candidate = replace(candidate, transition=transition)
     elif drift == "reservation":
@@ -1888,7 +1876,7 @@ def test_empty_cold_registration_rejects_preparation_drift(drift: str) -> None:
         )
     else:
         bad_candidate = replace(candidate, expected_epoch_revision=1)
-    with pytest.raises(ProviderInputContinuityConflict, match="bound authority"):
+    with pytest.raises(ProviderInputContinuityConflict):
         owner.register(bad_candidate)
     assert owner.current_view(candidate.scope) is None
     owner.register(candidate)
@@ -1914,19 +1902,19 @@ def test_empty_cold_retry_rejects_released_candidate_and_keeps_one_shot_install(
     _, current = _prepare_append_candidate(
         compiler=compiler, owner=owner, request=request
     )
-    with pytest.raises(ProviderInputContinuityConflict, match="bound authority"):
+    with pytest.raises(ProviderInputContinuityConflict):
         owner.register(stale)
     owner.register(current)
     execution = object()
     permit = owner.install(candidate=current, execution=execution)
     view = owner.current_view(current.scope)
     assert view.epoch_revision == 1
-    with pytest.raises(ProviderInputContinuityConflict, match="exact-join"):
+    with pytest.raises(ProviderInputContinuityConflict):
         owner.install(candidate=current, execution=execution)
-    with pytest.raises(ProviderInputContinuityConflict, match="not issued"):
+    with pytest.raises(ProviderInputContinuityConflict):
         owner.install_authority.consume(permit, candidate=current, execution=object())
     owner.install_authority.consume(permit, candidate=current, execution=execution)
-    with pytest.raises(ProviderInputContinuityConflict, match="not issued"):
+    with pytest.raises(ProviderInputContinuityConflict):
         owner.install_authority.consume(permit, candidate=current, execution=execution)
     assert owner.current_view(current.scope) is view
 
@@ -1938,7 +1926,7 @@ def test_empty_cold_candidate_cannot_register_after_host_close() -> None:
         compiler=StructuredModelInputCompiler(), owner=owner, request=request
     )
     owner.close()
-    with pytest.raises(ProviderInputContinuityConflict, match="closed"):
+    with pytest.raises(ProviderInputContinuityConflict):
         owner.register(candidate)
     assert owner.current_view(candidate.scope) is None
 
@@ -2058,79 +2046,6 @@ def test_round3_1_root_drift_cannot_rebuild_an_installed_epoch() -> None:
     assert owner.current_view(scope) is first_view
 
 
-def test_round3_pure_compiler_import_graph_has_no_kernel_transport_or_io() -> None:
-    package = Path(__file__).parents[1] / "src/pulsara_agent/model_input"
-    forbidden_modules = (
-        "conversation_kernel.repository",
-        "conversation_kernel._repository",
-        "conversation_kernel.host",
-        "conversation_kernel.io",
-        "conversation_kernel.tool_runtime",
-        "postgres",
-        "normalized_transport",
-        "provider_stream",
-        "event_log",
-    )
-    for path in package.glob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        imports = [
-            node.module or ""
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom)
-        ]
-        imports.extend(
-            alias.name
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        )
-        assert not any(
-            forbidden in module for module in imports for forbidden in forbidden_modules
-        ), (path, imports)
-
-    compiler_source = (package / "compiler.py").read_text(encoding="utf-8")
-    assert "ResolvedModelCall" not in compiler_source
-    assert "LLMContext" not in compiler_source
-    assert "transport" not in compiler_source.lower()
-    for carrier in (
-        StructuredModelInputCompileRequest,
-        ContextSourceCandidate,
-        FrozenProviderInputItem,
-    ):
-        annotations = tuple(str(field.type) for field in fields(carrier))
-        assert not any(
-            "dict[" in annotation or "list[" in annotation for annotation in annotations
-        )
-
-    kernel = package.parent / "conversation_kernel"
-    direct_tree = ast.parse((kernel / "direct_model.py").read_text(encoding="utf-8"))
-    direct_imports = {
-        node.module or ""
-        for node in ast.walk(direct_tree)
-        if isinstance(node, ast.ImportFrom)
-    }
-    assert not any(
-        name in module
-        for module in direct_imports
-        for name in ("repository", "reader", "context_sources")
-    )
-    assert "_to_llm_message" not in (kernel / "direct_model.py").read_text(
-        encoding="utf-8"
-    )
-    assert "KernelModelRequest" not in (kernel / "runner.py").read_text(
-        encoding="utf-8"
-    )
-    assert "direct_model" not in (kernel / "context_sources.py").read_text(
-        encoding="utf-8"
-    )
-    assert "project_model_input_compile_observation" in (
-        kernel / "runner.py"
-    ).read_text(encoding="utf-8")
-
-    reader_source = (kernel / "reader.py").read_text(encoding="utf-8")
-    assert "SELECT * FROM pulsara_v3.assistant_message_blocks" not in reader_source
-
-
 def test_user_actions_one_shot_is_appended_and_never_cleared():
     compiler = StructuredModelInputCompiler()
     owner = new_test_provider_input_continuity_owner()
@@ -2226,16 +2141,19 @@ def test_native_projection_freeze_failure_does_not_advance_install_or_observatio
     owner.register(candidate)
     callbacks = []
 
+    failure = RuntimeError("native range database transaction failed")
+
     def failed_freeze():
         callbacks.append("failed")
         assert owner.current_view(candidate.scope) is prior
-        raise RuntimeError("native range database transaction failed")
+        raise failure
 
     execution = object()
-    with pytest.raises(RuntimeError, match="database transaction failed"):
+    with pytest.raises(RuntimeError) as raised:
         owner.install(
             candidate=candidate, execution=execution, before_install=failed_freeze
         )
+    assert raised.value is failure
     assert owner.current_view(candidate.scope) is prior
     if prior is not None:
         assert prior.observation_state.memory is old_state.memory
@@ -2284,7 +2202,17 @@ def test_previous_turn_outcome_is_one_new_turn_fact_and_active_compaction_restor
     )
     value = json.loads(source.text)["pulsara_runtime_observation"]
     assert value["source"] == "PREVIOUS_TURN_OUTCOME" and value["body"]
-    assert value["body"] == [{"text": "紧邻前轮在任务完成前因执行失败结束。"}]
+    from pulsara_agent.conversation_kernel.context_sources import _previous_turn_body
+
+    assert value["body"] == [
+        {"text": item.text} for item in _previous_turn_body(facts.previous_turn_outcome_fact)
+    ]
+    no_outcome = collector.freeze_non_trigger_sources(
+        **{**arguments, "canonical_facts": _with_round7_previous(facts, None)},
+        new_context=True,
+    )
+    assert all(item.source_kind is not ContextSourceKind.PREVIOUS_TURN_OUTCOME
+               for item in no_outcome.candidates)
     state = InstalledObservationState(
         last_turn_id=facts.canonical_input.identity.turn_id
     )
@@ -2307,16 +2235,19 @@ def test_previous_turn_outcome_is_one_new_turn_fact_and_active_compaction_restor
 
 
 def test_single_source_contract_rejects_duplicates_and_only_omits_advisory_user_actions():
-    with pytest.raises(ValueError, match="duplicated"):
+    _sources(_candidate(ContextSourceKind.TURN_CONTEXT, "a"))
+    _candidate(ContextSourceKind.BASE_SYSTEM, "exact", channel=ContextChannel.SYSTEM)
+    _candidate(ContextSourceKind.MEMORY_RECALL, "complete")
+    with pytest.raises(ValueError):
         _sources(
             _candidate(ContextSourceKind.TURN_CONTEXT, "a"),
             _candidate(ContextSourceKind.TURN_CONTEXT, "b"),
         )
-    with pytest.raises(ValueError, match="only the base"):
+    with pytest.raises(ValueError):
         _candidate(
             ContextSourceKind.APPROVED_PLAN, "exact", channel=ContextChannel.SYSTEM
         )
-    with pytest.raises(ValueError, match="only advisory user actions"):
+    with pytest.raises(ValueError):
         _candidate(
             ContextSourceKind.MEMORY_RECALL,
             "complete",

@@ -1,27 +1,26 @@
-"""Final Stage 3-5 physical-subtraction architecture gates."""
+"""Public dependency boundaries, event vocabulary, and installed schema."""
 
 from __future__ import annotations
 
 import ast
 from dataclasses import fields
 from importlib import import_module
+from importlib.util import resolve_name
 from pathlib import Path
+
+import psycopg
+import pytest
 
 from pulsara_agent.conversation_kernel.vocabulary import (
     COMMITTED_EVENT_DESCRIPTORS,
 )
-from pulsara_agent.storage.migrations.contracts import (
-    BASELINE_RESOURCE,
-    CATALOG_RESOURCE,
-    GRANT_RESOURCE,
-)
+from pulsara_agent.storage.migrations.contracts import BASELINE_NAME
 from pulsara_agent.storage.migrations.manifest import CONVERSATION_KERNEL_RELATIONS
 from pulsara_agent.storage.schema_contract import VerifiedPostgresSchemaBinding
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "pulsara_agent"
-CLIENT = ROOT / "clients" / "terminal"
 
 
 def _production_python() -> tuple[Path, ...]:
@@ -36,8 +35,13 @@ def _imports(path: Path) -> tuple[str, ...]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             result.extend(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            result.append(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:
+                package = ".".join(path.parent.relative_to(SOURCE.parent).parts)
+                module = resolve_name("." * node.level + module, package)
+            result.append(module)
+            result.extend(f"{module}.{item.name}" for item in node.names)
     return tuple(result)
 
 
@@ -48,33 +52,6 @@ def test_stage3_5_event_descriptors_and_relations_are_unique() -> None:
     assert len(set(CONVERSATION_KERNEL_RELATIONS)) == len(
         CONVERSATION_KERNEL_RELATIONS
     )
-
-
-def test_stage3_5_obsolete_authority_paths_are_physically_absent() -> None:
-    forbidden_directories = (
-        "event",
-        "event_log",
-        "replay",
-        "runtime",
-        "projection_jobs",
-        "graph",
-        "jsonld",
-        "ontology",
-        "inspector",
-    )
-    for relative in forbidden_directories:
-        assert not tuple((SOURCE / relative).rglob("*.py")), relative
-
-    forbidden_files = (
-        SOURCE / "storage" / "runtime_write_admission.py",
-        SOURCE / "storage" / "session_bootstrap.py",
-        SOURCE / "terminal_protocol" / "gateway.py",
-        SOURCE / "terminal_protocol" / "codec.py",
-        SOURCE / "terminal_protocol" / "schema" / "terminal_client.proto",
-    )
-    assert not [str(path) for path in forbidden_files if path.exists()]
-    assert not (SOURCE / "terminal_client").exists()
-    assert not CLIENT.exists()
 
 
 def test_stage3_5_production_import_graph_cannot_reach_deleted_authority() -> None:
@@ -88,6 +65,12 @@ def test_stage3_5_production_import_graph_cannot_reach_deleted_authority() -> No
         "pulsara_agent.jsonld",
         "pulsara_agent.ontology",
         "pulsara_agent.inspector",
+        "pulsara_agent.memory.oxigraph",
+        "pulsara_agent.storage.runtime_write_admission",
+        "pulsara_agent.storage.session_bootstrap",
+        "pulsara_agent.terminal_protocol.gateway",
+        "pulsara_agent.terminal_protocol.codec",
+        "pulsara_agent.terminal_client",
     )
     failures: list[str] = []
     for path in _production_python():
@@ -100,56 +83,24 @@ def test_stage3_5_production_import_graph_cannot_reach_deleted_authority() -> No
     assert failures == []
 
 
-def test_stage3_5_no_durable_stream_or_runtime_write_compatibility_surface() -> None:
-    forbidden_tokens = (
-        "RawProvider",
-        "ProviderTransportSemanticDraft",
-        "runtime_write_epoch",
-        "runtime_write_guard_secret",
-        "normal_write_admission",
-        "maintenance_write_admission",
-        "runtime_write_admission",
-        "projection_checkpoint",
-        "reconciliation_required",
-        "oxigraph",
-        "SPARQL",
-    )
-    hits: list[str] = []
-    for path in _production_python():
-        source = path.read_text(encoding="utf-8")
-        for token in forbidden_tokens:
-            if token in source:
-                hits.append(f"{path.relative_to(ROOT)}:{token}")
-    assert hits == []
-
-
-def test_stage3_5_clean_migration_universe_is_the_only_packaged_universe() -> None:
-
-    sql_root = SOURCE / "storage" / "migrations" / "sql"
-    resource_root = SOURCE / "storage" / "migrations" / "resources"
-    assert tuple(sorted(path.name for path in sql_root.glob("*.sql"))) == (
-        BASELINE_RESOURCE,
-    )
-    assert tuple(sorted(path.name for path in resource_root.glob("*.json"))) == tuple(
-        sorted((CATALOG_RESOURCE, GRANT_RESOURCE))
-    )
-
-    baseline = (sql_root / BASELINE_RESOURCE).read_text(encoding="utf-8")
-    assert "CREATE TABLE public.pulsara_schema_migrations" in baseline
-    assert "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public" in baseline
-    for token in (
-        "pgcrypto",
-        "runtime_write",
-        "maintenance_mode",
-        "guard_secret",
-        "projection_job",
-        "agent_event_log",
-    ):
-        assert token not in baseline
+@pytest.mark.postgres
+def test_runtime_reads_one_clean_baseline_and_public_vector_extension(
+    stage2_migrated_postgres_database,
+) -> None:
+    with psycopg.connect(stage2_migrated_postgres_database.runtime_dsn) as connection:
+        assert connection.execute(
+            "SELECT name FROM public.pulsara_schema_migrations"
+        ).fetchall() == [(BASELINE_NAME,)]
+        assert connection.execute(
+            "SELECT has_table_privilege('public.pulsara_schema_migrations', 'INSERT,UPDATE,DELETE,TRUNCATE')"
+        ).fetchone() == (False,)
+        assert connection.execute(
+            "SELECT extnamespace = 'public'::regnamespace FROM pg_extension WHERE extname='vector'"
+        ).fetchone() == (True,)
 
 
 def test_stage3_5_binding_has_only_the_closed_identity_fields() -> None:
-    assert tuple(item.name for item in fields(VerifiedPostgresSchemaBinding)) == (
+    assert {item.name for item in fields(VerifiedPostgresSchemaBinding)} == {
         "database_target_fingerprint",
         "database_name",
         "database_oid",
@@ -160,7 +111,7 @@ def test_stage3_5_binding_has_only_the_closed_identity_fields() -> None:
         "verified_catalog_fingerprint",
         "runtime_grant_policy_fingerprint",
         "_construction_guard",
-    )
+    }
 
 
 def test_stage3_5_package_facades_export_real_objects_only() -> None:

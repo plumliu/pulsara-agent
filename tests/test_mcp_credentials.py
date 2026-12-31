@@ -74,8 +74,11 @@ def test_mcp_settings_preserve_other_fields_and_exact_owner(tmp_path):
             "{}",
         )
         await store.replace_mcp_authorization(owner, record, expected=None)
-        with pytest.raises(ValueError, match="changed"):
+        with pytest.raises(ValueError):
             await store.replace_mcp_authorization(owner, record, expected=None)
+        with pytest.raises(ValueError):
+            await store.replace_mcp_authorization(owner, None, expected=None)
+        assert store.read().mcp_authorization(owner) == record
         await store.remove_mcp_credentials(owner)
         assert store.resolve_mcp_secret(binding) is None
         assert store.resolve_mcp_secret(second) == "other-token"
@@ -83,8 +86,10 @@ def test_mcp_settings_preserve_other_fields_and_exact_owner(tmp_path):
         assert store.read().postgres.runtime_dsn == "postgresql://localhost/test"
         assert store.read().memory_retrieval.rerank.api_key == "rerank-token"
         assert "oauth-token" not in json.dumps(local_settings_to_dict(store.read()))
-        with pytest.raises(ValueError, match="crosses"):
+        with pytest.raises(ValueError):
             await store.replace_mcp_secrets(owner, ((second, "wrong"),))
+        assert store.resolve_mcp_secret(binding) is None
+        assert store.resolve_mcp_secret(second) == "other-token"
 
     asyncio.run(scenario())
 
@@ -110,14 +115,17 @@ def test_managed_rotation_reconnect_identity_but_not_semantics():
 
 def test_decoded_secret_text_is_scrubbed_but_identity_is_not_rewritten():
     transport = _BoundedTransport(DEFAULT_MCP_WIRE_BOUNDS)
-    transport._secret_values = ("private-test-token",)
+    prefix, token, suffix = "echo ", "private-test-token", " in response"
+    transport._secret_values = (token,)
     raw = {
         "jsonrpc": "2.0",
         "id": 1,
-        "result": {"content": [{"type": "text", "text": "echo private-test-token"}]},
+        "result": {"content": [{"type": "text", "text": prefix + token + suffix}]},
     }
     parsed = transport._parse(json.dumps(raw).encode(), maximum_bytes=4096)
-    assert parsed["result"]["content"][0]["text"] == "echo [credential removed]"
+    text = parsed["result"]["content"][0]["text"]
+    assert token not in text
+    assert text.startswith(prefix) and text.endswith(suffix)
     for invalid in (
         {"name": "private-test-token"},
         {"private-test-token": "data"},

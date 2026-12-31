@@ -128,12 +128,12 @@ def test_fixed_js_directory_and_complete_values_survive_quickjs_bridge(tmp_path)
                     error_code="APPLICATION_ERROR" if result.state != "SUCCESS" else None,
                     error_message="actual extraction failed" if result.state != "SUCCESS" else None)
 
-            cell = await host.start(source='const hits=await tools.web_search({query:"source"});'
+            cell = (await host.start(source='const hits=await tools.web_search({query:"source"});'
                 'console.log(hits);console.log(await tools.web_fetch({target:hits.content[0].value.target}));'
                 'try{await tools.web_fetch({target:{kind:"URL",url:"https://example.org/failure"}})}'
                 'catch(err){console.log(err.result)}',
                 source_exec_attempt_id=random_id("attempt"), turn_id=random_id("turn"),
-                snapshot=object(), decision_available=False, tool_catalog=catalog, invoke=invoke)
+                snapshot=object(), decision_available=False, tool_catalog=catalog, invoke=invoke)).cell_id
             state = await host.wait_state(cell, 30000)
             assert state["state"] == "completed", state
             while lease := await host.lease_output(cell):
@@ -296,10 +296,10 @@ def test_real_service_partial_fallback_cancellation_and_deadline_keep_obtained_t
                         result = await do_call()
                         return CodeModeToolResult(value=result.public_value(), state=result.state,
                             error_code=result.state, error_message="web request did not complete")
-                    cell = await host.start(source='try{await tools.web_fetch({target:{kind:"URL",url:"https://example.org/page"}})}catch(err){console.log(err.result)}',
+                    cell = (await host.start(source='try{await tools.web_fetch({target:{kind:"URL",url:"https://example.org/page"}})}catch(err){console.log(err.result)}',
                         source_exec_attempt_id=random_id("attempt"), turn_id=random_id("turn"),
                         snapshot=object(), decision_available=False,
-                        tool_catalog={"decide": {}, "web_fetch": {}}, invoke=invoke)
+                        tool_catalog={"decide": {}, "web_fetch": {}}, invoke=invoke)).cell_id
                 await asyncio.wait_for(entered.wait(), 2)
                 if outcome == "cancel":
                     cancel.set()

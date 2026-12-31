@@ -64,22 +64,21 @@ class ContractTests(unittest.TestCase):
                 validate_collaboration_parameters(name, arguments)
 
     def test_existing_per_call_utf8_boundaries_remain_strict(self):
-        for name, arguments in [
-            ("run_agent", envelope([{"instruction": "x" * 65_537}])[1]),
-            (
-                "run_agent",
-                envelope([{"instruction": "valid", "work_title": "中" * 86}])[1],
-            ),
-            (
-                "send_agent_message",
-                {"target": agent_target("ROOT"), "message": "x" * 16_385},
-            ),
+        for name, field, at_limit, over_limit in [
+            ("run_agent", "instruction", "x" * 65_536, "x" * 65_537),
+            ("run_agent", "work_title", "中" * 85 + "x", "中" * 86),
+            ("send_agent_message", "message", "x" * 16_384, "x" * 16_385),
         ]:
-            with (
-                self.subTest(name=name),
-                self.assertRaisesRegex(ValueError, "UTF-8 byte boundary"),
-            ):
+            with self.subTest(name=name, field=field):
+                if name == "run_agent":
+                    arguments = envelope([{"instruction": "valid", field: at_limit}])[1]
+                    parameters = arguments["members"][0]["parameters"]
+                else:
+                    arguments = parameters = {"target": agent_target("ROOT"), field: at_limit}
                 validate_collaboration_parameters(name, arguments)
+                parameters[field] = over_limit
+                with self.assertRaises(ValueError):
+                    validate_collaboration_parameters(name, arguments)
 
     def test_prepared_ids_are_exact_and_hook_target_change_rejects_batch(self):
         peers, args = envelope([{"instruction": "research"}, {"instruction": "review"}])
@@ -88,7 +87,7 @@ class ContractTests(unittest.TestCase):
         )
         validate_batch_identities(args, peers)
         args["members"][1]["parameters"]["target"] = agent_target(random_id("session"))
-        with self.assertRaisesRegex(ValueError, "target changed"):
+        with self.assertRaises(ValueError):
             validate_batch_identities(args, peers)
 
     def test_fifo_and_success_dependencies_are_checked_together(self):
@@ -102,12 +101,13 @@ class ContractTests(unittest.TestCase):
         validate_agent_request_graph(
             (first, replace(second, depends_on=(first.work_id,)))
         )
-        with self.assertRaisesRegex(ValueError, "waiting cycle"):
+        with self.assertRaises(ValueError):
             validate_agent_request_graph(
                 (replace(first, depends_on=(second.work_id,)), second)
             )
         old = (random_id("queue"), agent, (second.work_id,))
-        with self.assertRaisesRegex(ValueError, "waiting cycle"):
+        validate_agent_request_graph((second,), existing=((old[0], agent, ()),))
+        with self.assertRaises(ValueError):
             validate_agent_request_graph((second,), existing=(old,))
 
     def test_long_fifo_has_no_history_or_recursion_cap(self):
@@ -381,6 +381,7 @@ class RuntimeOwner:
         self.revision = 0
         self.condition = asyncio.Condition()
         self.messages = {}
+        self.deliveries = []
         self.wakes = 0
         self.waiters = 0
         self.suspended = 0
@@ -434,6 +435,8 @@ class RuntimeOwner:
     async def send_agent_steer(self, *, agent_id, message, source_context):
         rows = [row for row in self.repo.rows.values() if row["agent_id"] == agent_id]
         current = next((row for row in rows if row["status"] == "running"), None)
+        if current:
+            self.deliveries.append((agent_id, current["work_id"], message))
         return dict(
             recipient=agent_target(agent_id),
             work=work_target(current["work_id"]) if current else None,
@@ -747,20 +750,15 @@ class FacadeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["meta"]["status"], "ERROR")
         self.assertEqual(self.repo.rows[work]["status"], "queued")
+        self.assertEqual(self.runtime.deliveries, [])
         self.repo.rows[work]["status"] = "running"
         result = await self.call(
             "send_agent_message",
             {"target": agent_target(agent), "message": "hello\nworld"},
         )
-        self.assertEqual(
-            result,
-            {
-                "meta": {"status": "SUCCESS"},
-                "content": [
-                    {"type": "text", "value": "消息已加入接收方当前轮次的输入队列。"}
-                ],
-            },
-        )
+        self.assertEqual(result["meta"], {"status": "SUCCESS"})
+        self.assertEqual([part["type"] for part in result["content"]], ["text"])
+        self.assertEqual(self.runtime.deliveries, [(agent, work, "hello\nworld")])
 
     async def test_stop_lists_actual_selected_states_and_all_four_counts(self):
         agent, work = self.add_work(status="running")

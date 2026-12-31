@@ -1,5 +1,6 @@
 """Real PostgreSQL reproduction; no production mutation or user DB reset."""
 
+from base64 import b64encode
 from datetime import datetime, timezone
 import json
 from time import monotonic
@@ -355,11 +356,16 @@ def test_normal_reader_retains_late_image_after_request_snapshot(
     labels = [json.loads(part.text) for part in carrier.content if isinstance(part, LLMTextPart)]
     assert labels == [{"tool_call_id":late[0].tool_call_id,
         "image":{"kind":"IMAGE_REF","image_ref":image.image_ref}}]
-    for wire in (
-        chat_semantic_wire_group(carrier),
-        responses_semantic_wire_group(carrier),
-    ):
-        assert str(wire).count("base64,") == 1
+    encoded = b64encode(image.immutable_bytes).decode("ascii")
+    url = f"data:{image.media_type};base64,{encoded}"
+    assert [
+        part["image_url"]["url"] for item in chat_semantic_wire_group(carrier)
+        for part in item["content"] if part["type"] == "image_url"
+    ] == [url]
+    assert [
+        part["image_url"] for item in responses_semantic_wire_group(carrier)
+        for part in item["content"] if part["type"] == "input_image"
+    ] == [url]
 
 
 def test_new_compaction_can_keep_independent_late_image_in_tail(
@@ -481,7 +487,7 @@ def test_first_snapshot_still_rejects_splitting_an_ordinary_tool_result(
         # request; it must not be mistaken for the semantic materialization floor.
         assert candidate.predecessor.source_through_sequence > request_sequence
         assert candidate.predecessor.effective_materialization_lineage_floor == 0
-        with pytest.raises(ConversationKernelConflict, match="splits a tool group"):
+        with pytest.raises(ConversationKernelConflict):
             repository.adopt_context_snapshot(
                 lease.guard,
                 candidate=candidate,

@@ -45,8 +45,9 @@ def test_app_starts_without_a_workspace(tmp_path, monkeypatch):
     assert not hasattr(app, "workspace_input")
     assert not hasattr(app.sessions, "workspace_input")
     assert "workspace" not in app.sessions.bootstrap_payload()
-    with pytest.raises(ValueError, match="workspace_path is required"):
+    with pytest.raises(ValueError):
         app.sessions._workspace_input_for_create(workspace_kind="project", workspace_path=None)
+    assert app.sessions._by_session == {}
     selected = tmp_path / "selected"
     selected.mkdir()
     workspace = app.sessions._workspace_input_for_create(

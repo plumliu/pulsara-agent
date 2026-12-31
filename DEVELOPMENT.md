@@ -1,6 +1,6 @@
 # Build Pulsara
 
-[简体中文](DEVELOPMENT.zh-CN.md) · [Installation](INSTALL.md) · [Downloads: 0.2.0-alpha.4](https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.4)
+[简体中文](DEVELOPMENT.zh-CN.md) · [Installation](INSTALL.md) · [Downloads](https://github.com/plumliu/pulsara-agent/releases)
 
 Read [AGENTS.md](AGENTS.md) before changing code. Build native resources on the target OS; Windows uses a Linux payload built in WSL2 Ubuntu and an Electron shell built on Windows.
 
@@ -32,6 +32,8 @@ mise run --jobs 1 desktop:package
 
 The DMG is written to `desktop/release`. For an unpacked app, run `mise run --jobs 1 desktop:verify`, then `mise exec -- npm --prefix desktop run package:dir`. electron-builder owns recursive ad-hoc signing (`mac.identity: "-"`) and strict bundle verification; do not set the identity to `null`, which skips signing and can leave Electron's linker signature without a resource seal. The preview retains its existing non-hardened runtime behavior. Developer ID signing and notarization require separate configuration.
 
+For local Computer Use development, run `npm --prefix desktop run prepare:computer` after installing the desktop dependencies. `npm --prefix desktop start` includes this step. The script builds the Swift helper and verifies the project-local Electron app. On a fresh install it ad-hoc signs the linker-only app under `desktop/node_modules`. It leaves valid signatures and the cached Electron ZIP unchanged. Run `desktop/native/computer-use/build.sh test` for isolated Swift tests. See the [macOS fixture guide](computer_use/rig/README.zh.md) for desktop integration tests.
+
 Before uploading a DMG, run `hdiutil verify`, mount it read-only, copy the app out with `ditto`, and run `codesign --verify --deep --strict --verbose=2` on the copied app. Also verify `Contents/_CodeSignature/CodeResources` exists. Do not modify the app after signing. Gatekeeper trust is a separate check; ad-hoc signing does not provide Developer ID identity or notarization.
 
 For an isolated first-launch check, use a private data home with its real, canonical path and keep it short enough for the Unix socket. macOS `/var` and `/tmp` aliases resolve to `/private/var` and `/private/tmp`; the backend rejects aliased runtime paths. Run the bundled Python/CLI entry for `--version`; `--pulsara-cli` is the Linux executable wrapper's flag, not a macOS GUI option.
@@ -61,7 +63,7 @@ The EXE is written to `desktop/release/Pulsara-<version>-windows-x64.exe`. The b
 
 ## Native Ubuntu
 
-No Ubuntu deb is published for 0.2.0-alpha.4. Native x64/arm64 desktop acceptance remains deferred. To build locally, install mise and run as a normal user:
+Native Ubuntu x64/arm64 desktop acceptance remains deferred. To build locally, install mise and run as a normal user:
 
 ```sh
 sudo apt update
@@ -72,7 +74,7 @@ mise install
 mise run desktop:bootstrap
 mise exec -- .venv/bin/python -m playwright install-deps chromium
 mise run --jobs 1 desktop:package
-sudo apt install ./desktop/release/Pulsara-0.2.0-alpha.4-linux-amd64.deb
+sudo apt install ./desktop/release/Pulsara-0.3.0-linux-amd64.deb
 ```
 
 Use the arm64 filename on ARM64. A container build uses the same task graph:
@@ -86,6 +88,16 @@ docker buildx build --platform linux/arm64 --target installer \
 For amd64, use `linux/amd64` and a separate output directory. Docker is a build option, not a runtime requirement.
 
 ## Incremental builds and checks
+
+On macOS quit the installed app and run `mise run desktop:dev` for daily development. It rebuilds resources and reuses the project-local signed Electron host. Frontend, Python and Swift edits leave that host signature intact. Its grants are separate from the installed app. Recheck after reinstalling dependencies or updating Electron. Only grant permissions in a trusted development environment because the host loads project code.
+
+For repeated installation tests with a stable signing identity, select the same certificate from `security find-identity -v -p codesigning` each time. With resources ready and `SIGNING_IDENTITY` set to that identity, run `npm --prefix desktop run package:dir -- --mac --arm64 --publish never --config.mac.identity="$SIGNING_IDENTITY" --config.forceCodeSigning=true`. Compare designated requirements using `codesign -d -r-` on both app bundles. Default ad-hoc preview builds may need fresh grants after a rebuild. See [Apple TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+
+If the signature changed and Pulsara still reports missing capture access after a restart despite an enabled macOS switch, open Privacy & Security → Screen & System Audio Recording. Remove the stale Pulsara entry, use the plus button to add the current `/Applications/Pulsara.app`, then reopen as prompted and check Settings → General → System permissions in Pulsara. Toggling the switch alone can preserve the old signing requirement.
+
+Verify capture with a real test window. Even after a successful preflight, macOS may display a reminder about bypassing the system window picker during direct capture. Pulsara requests a still image by window ID without recording audio. macOS manages the reminder.
+
+After `npm --prefix frontend ci`, run `.venv/bin/python tools/generate_code_mode_sdk.py` to rebuild the [Code Mode reference](src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/index.md). Edit the desktop examples and prose on their topic pages. The generator refreshes their TypeScript blocks from [computer.d.ts](computer_use/computer.d.ts), checks method coverage against the runtime schema and builds the navigation. Run `.venv/bin/python -m pytest -q tests/test_computer_use_docs.py` to type-check the Cell examples and verify provider prefix continuity across permission changes offline. Desktop installation, native input and real-model checks are separate [acceptance tasks](PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md#12-覆盖与验收).
 
 `src/pulsara_agent/desktop_app/static/` is generated by Vite and is not tracked by Git or included in source archives. The `desktop:application` task depends on `desktop:renderer`, so desktop packages build it before creating the application wheel. Hatch explicitly includes the generated directory in the wheel; it reports a missing renderer instead of silently producing a package without the UI. Editable installs can precede renderer generation. For a standalone wheel, prepare the native dependencies as usual, run `npm --prefix frontend ci` and `npm --prefix frontend run build:desktop`, then build the wheel with uv.
 
@@ -120,10 +132,10 @@ The Electron archive includes only startup fonts (Inter, Noto Sans SC and Gelasi
 
 ## Releases
 
-The 0.2.0-alpha.4 release ships a locally built macOS ARM64 DMG. Python and the CLI use `0.2.0a4`. Desktop and npm metadata use `0.2.0-alpha.4`, and Settings derives its display version, `0.2.0`, from the Python runtime version. Keep the Python package, runtime constant, npm packages and lockfiles consistent.
+The current source version is `0.3.0`. Keep the Python package, CLI, Electron, frontend and lockfiles aligned. Stable versions use the same number throughout. For prereleases, npm suffixes `-alpha.N`, `-beta.N` and `-rc.N` correspond to Python `aN`, `bN` and `rcN`.
 
-GitHub Actions are manual. The Native Desktop Packages workflow and `release_artifacts.py assemble/draft` require all four platform installers, so this macOS-only release uses a local electron-builder build and GitHub CLI. Commit version metadata and documentation, push the matching tag, and create a draft with `--verify-tag`. Upload only `Pulsara-0.2.0-alpha.4-macos-arm64.dmg` and verify its remote name and size. Publish with `--prerelease=false --latest` to mark it Latest. Keep published tags and assets fixed.
+Check versions with `mise exec -- uv run --no-sync python desktop/scripts/release_artifacts.py check --tag v0.3.0`. Add `--resources desktop/resources` to verify the bundled Python runtime.
 
-Check version consistency with `mise exec -- uv run --no-sync python desktop/scripts/release_artifacts.py check --tag v0.2.0-alpha.4`.
+The manual Native Desktop Packages workflow and `release_artifacts.py assemble/draft` require all four installers. The tag determines the draft’s release channel. Publication is a separate action. For local macOS installation, build with electron-builder’s `--mac --arm64 --dir --publish never` and verify the app signature.
 
 Desktop reset and explicit uninstall follow the [current maintenance contract](archived_docs/DESKTOP_DATA_RESET_IMPLEMENTATION.zh.md). Startup notifications reuse the workbench toast component; `npm --prefix frontend run build:startup` builds that shell entry, including in the Windows resource task. Run `mise exec -- .venv/bin/python desktop/scripts/smoke_reset.py` to verify incompatible-baseline reset and fresh initialization with a temporary home and bundled PostgreSQL, without reading personal settings.

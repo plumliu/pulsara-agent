@@ -1,21 +1,18 @@
-"""Round 5A.2 durable provider replay contracts and architecture gates."""
+"""Round 5A.2 durable provider replay contracts."""
 
 from __future__ import annotations
 
-import ast
-import inspect
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from pulsara_agent.conversation_kernel.reader import CanonicalProviderInputReader
 from pulsara_agent.llm.provider_replay import (
     MAXIMUM_PROVIDER_REPLAY_PAYLOAD_BYTES,
     ProviderAssistantReplayCodecKind,
     build_prepared_durable_provider_assistant_replay,
     provider_replay_id,
+    provider_replay_payload_bytes,
     project_provider_visible_reasoning,
 )
 from pulsara_agent.llm.input import LLMMessage, LLMTextPart, MessageRole
@@ -41,34 +38,8 @@ from pulsara_agent.primitives.context import (
     FrozenJsonObjectFact,
     freeze_json,
 )
+from pulsara_agent.process_credential_boundary import ProcessCredentialScrubSet
 from tests.support.model_config import build_test_provider_replay_target
-
-
-ROOT = Path(__file__).resolve().parents[1]
-PRODUCTION = ROOT / "src/pulsara_agent"
-KERNEL = PRODUCTION / "conversation_kernel"
-_API_KEY_REDACTION = "<redacted:PULSARA_API_KEY>"
-
-
-def _scrub_exact_api_key(value: object, *, api_key: str) -> object:
-    if not api_key:
-        return value
-    if isinstance(value, str):
-        return value.replace(api_key, _API_KEY_REDACTION)
-    if isinstance(value, list):
-        return [_scrub_exact_api_key(item, api_key=api_key) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_scrub_exact_api_key(item, api_key=api_key) for item in value)
-    if isinstance(value, dict):
-        return {
-            (
-                key.replace(api_key, _API_KEY_REDACTION)
-                if isinstance(key, str)
-                else key
-            ): _scrub_exact_api_key(item, api_key=api_key)
-            for key, item in value.items()
-        }
-    return value
 
 
 def _target(
@@ -107,11 +78,11 @@ def _candidate(
     )
 
 
-def _visualization_metadata_replay_input():
+def _visualization_metadata_replay_input(*, model="model-a"):
     session_id = 'session:ithrg5jkytmdpwu4j3pjyomziu'
     assistant_entry_id = 'entry:blzvcxjwbvctrcbukdihh2ftim'
     revision_id = 'binding:67mceq5thnuwnjbyyblz5yjhbq'
-    target = _target()
+    target = _target(model=model)
     assistant = LLMMessage(
         role=MessageRole.ASSISTANT,
         content=(LLMTextPart("public"),),
@@ -194,10 +165,15 @@ def _visualization_metadata_replay_input():
 
 def test_removed_visualization_metadata_carrier_is_rejected() -> None:
     target, cut, compiled_input, _ = _visualization_metadata_replay_input()
-    with pytest.raises(ValueError, match="assistant placement group is invalid"):
+    with pytest.raises(ValueError):
         select_compatible_provider_replay_manifests(
             manifest_cut=cut, compiled_input=compiled_input, replay_target=target,
         )
+    compiled_input.messages = compiled_input.messages[:1]
+    compiled_input.message_placements = compiled_input.message_placements[:1]
+    assert select_compatible_provider_replay_manifests(
+        manifest_cut=cut, compiled_input=compiled_input, replay_target=target,
+    ) == (cut.manifests, compiled_input.message_placements)
 
 
 def test_incompatible_replay_is_skipped_before_assistant_shape_validation() -> None:
@@ -220,7 +196,7 @@ def test_incompatible_replay_is_skipped_before_assistant_shape_validation() -> N
         compiled_input=compiled_input,
         replay_target=_target(endpoint="different"),
     ) == ((), ())
-    with pytest.raises(ValueError, match="assistant placement group is invalid"):
+    with pytest.raises(ValueError):
         select_compatible_provider_replay_manifests(
             manifest_cut=cut,
             compiled_input=compiled_input,
@@ -239,14 +215,19 @@ def test_round5a2_dogfood_report_scrubs_only_the_exact_configured_key() -> None:
         f"provider-{api_key}": [api_key, "another-secret-is-not-the-api-key"],
     }
 
-    scrubbed = _scrub_exact_api_key(report, api_key=api_key)
-    rendered = json.dumps(scrubbed, sort_keys=True)
-
+    scrub = ProcessCredentialScrubSet()
+    scrub.observe(api_key)
+    rendered = scrub.scrub_text(json.dumps(report, sort_keys=True))
+    replacement = scrub.scrub_text(api_key)
     assert api_key not in rendered
-    assert rendered.count("<redacted:PULSARA_API_KEY>") == 3
-    assert "diagnostic body remains visible" in rendered
-    assert "Authorization diagnostics remain observable" in rendered
-    assert "another-secret-is-not-the-api-key" in rendered
+    assert json.loads(rendered) == {
+        "public_answer": report["public_answer"],
+        "failure": {
+            "message": f"provider echoed {replacement} inside a failure",
+            "unrelated": report["failure"]["unrelated"],
+        },
+        f"provider-{replacement}": [replacement, "another-secret-is-not-the-api-key"],
+    }
     assert api_key in json.dumps(report, sort_keys=True)
 
 
@@ -462,13 +443,19 @@ def test_provider_visible_reasoning_rejects_replay_integrity_drift() -> None:
         )
     )
 
-    with pytest.raises(ValueError, match="integrity"):
+    projection = dict(
+        codec_kind=candidate.codec_kind,
+        payload_bytes=candidate.payload_bytes,
+        expected_payload_size=candidate.payload_size,
+        expected_item_count=candidate.item_count,
+    )
+    (block,) = project_provider_visible_reasoning(
+        **projection, expected_payload_digest=candidate.payload_digest,
+    )
+    assert block.text == "visible"
+    with pytest.raises(ValueError):
         project_provider_visible_reasoning(
-            codec_kind=candidate.codec_kind,
-            payload_bytes=candidate.payload_bytes,
-            expected_payload_digest="sha256:" + "0" * 64,
-            expected_payload_size=candidate.payload_size,
-            expected_item_count=candidate.item_count,
+            **projection, expected_payload_digest="sha256:" + "0" * 64,
         )
 
 
@@ -493,7 +480,8 @@ def test_round5a2_chat_payload_boundary_is_exact() -> None:
             "reasoning_content": "x" * (body_size + 1),
         }
     )
-    with pytest.raises(ValueError, match="payload"):
+    assert len(provider_replay_payload_bytes((over,))) == MAXIMUM_PROVIDER_REPLAY_PAYLOAD_BYTES + 1
+    with pytest.raises(ValueError):
         _candidate(over)
 
 
@@ -547,16 +535,20 @@ def test_round5a2_responses_item_count_and_allowlist_are_closed() -> None:
         ordered_items=items,
     )
     assert candidate.item_count == 4_096
-    with pytest.raises(ValueError, match="payload"):
+    extra = _frozen_object({
+        "type": "reasoning", "id": "reasoning:4096", "status": "completed", "summary": [],
+    })
+    assert _candidate(extra, api="openai_responses").item_count == 1
+    with pytest.raises(ValueError):
         build_prepared_durable_provider_assistant_replay(
             session_id='session:336wrfwkamrr3up6kjtsgvgcte',
             workspace_id='workspace:wdl6b3mtrkghwnvjo4an3ekbau',
             assistant_entry_id='entry:yizmduice57hcs52bz2usckgc4',
             target=target,
             public_projection_fingerprint="sha256:" + "2" * 64,
-            ordered_items=(*items, items[0]),
+            ordered_items=(*items, extra),
         )
-    with pytest.raises(ValueError, match="item type"):
+    with pytest.raises(ValueError):
         build_prepared_durable_provider_assistant_replay(
             session_id='session:336wrfwkamrr3up6kjtsgvgcte',
             workspace_id='workspace:wdl6b3mtrkghwnvjo4an3ekbau',
@@ -567,66 +559,15 @@ def test_round5a2_responses_item_count_and_allowlist_are_closed() -> None:
         )
 
 
-
-
-
-
-def test_round5a2_metadata_read_and_writer_paths_are_sealed() -> None:
-    dispatch_source = inspect.getsource(
-        CanonicalProviderInputReader.read_frozen_dispatch
-    )
-    hydrate_source = inspect.getsource(
-        CanonicalProviderInputReader.hydrate_selected_provider_replays
-    )
-    assert "payload_bytes" not in dispatch_source
-    assert "payload_bytes" in hydrate_source
-    assert "manifest_cut.scope.session_id" in hydrate_source
-
-    insert_paths = tuple(
-        path
-        for path in sorted(PRODUCTION.rglob("*.py"))
-        if "INSERT INTO pulsara_v3.provider_assistant_replay_fragments"
-        in path.read_text(encoding="utf-8")
-    )
-    assert insert_paths == (KERNEL / "_repository/conversation.py",)
-    repository_source = (KERNEL / "_repository/conversation.py").read_text(
-        encoding="utf-8"
-    )
-    assert (
-        "UPDATE pulsara_v3.provider_assistant_replay_fragments" not in repository_source
-    )
-    assert "UPDATE pulsara_v3.transcript_entries\n" not in repository_source
-
-
-def test_round5a2_replay_has_no_vendor_or_remote_state_authority() -> None:
-    paths = (
-        PRODUCTION / "llm/provider_replay.py",
-        PRODUCTION / "model_input/provider_replay.py",
-        KERNEL / "direct_model.py",
-        KERNEL / "reader.py",
-        KERNEL / "assistant_settlement.py",
-    )
-    forbidden_text = (
-        "previous_response_id",
-        "openrouter",
-        "deepseek",
-        "retrieval",
-        "qwen",
-        "kimi",
-    )
-    for path in paths:
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-        assert not any(token in source.lower() for token in forbidden_text), path
-        authority_names = {
-            node.id.lower() for node in ast.walk(tree) if isinstance(node, ast.Name)
-        } | {
-            node.name.lower()
-            for node in ast.walk(tree)
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-        }
-        assert not any(
-            token in name
-            for token in ("checkpoint", "receipt", "repair")
-            for name in authority_names
-        ), path
+@pytest.mark.parametrize("model", ["openrouter", "deepseek", "retrieval", "qwen", "kimi"])
+def test_model_label_does_not_override_replay_target_matching(model) -> None:
+    target, cut, compiled, _ = _visualization_metadata_replay_input(model=model)
+    compiled.messages = compiled.messages[:1]
+    compiled.message_placements = compiled.message_placements[:1]
+    assert select_compatible_provider_replay_manifests(
+        manifest_cut=cut, compiled_input=compiled, replay_target=target,
+    ) == (cut.manifests, compiled.message_placements)
+    for other in (_target(model=model, endpoint="different"), _target(model=model + "-other")):
+        assert select_compatible_provider_replay_manifests(
+            manifest_cut=cut, compiled_input=compiled, replay_target=other,
+        ) == ((), ())

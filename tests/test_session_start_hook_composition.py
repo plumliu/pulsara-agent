@@ -265,16 +265,18 @@ def test_subagent_start_is_context_only_and_requires_child_identity(tmp_path):
         ),
         InvalidHandlerOutput,
     )
-    with pytest.raises(ValueError, match="delegated session"):
-        SubagentStartInput(
-            session_id="root",
-            session_kind="ROOT",
-            input_origin=None,
-            cwd=str(tmp_path),
-            model="test",
-            source="startup",
-            permission_mode="default",
-        )
+    child = SubagentStartInput(
+        session_id="child",
+        session_kind="SUBAGENT",
+        input_origin=None,
+        cwd=str(tmp_path),
+        model="test",
+        source="startup",
+        permission_mode="default",
+    )
+    assert child.to_wire()["session_kind"] == "SUBAGENT"
+    with pytest.raises(ValueError):
+        replace(child, session_kind="ROOT")
 
 
 def test_async_start_contexts_use_existing_child_scope_owner(tmp_path):

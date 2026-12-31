@@ -355,6 +355,8 @@ def test_catalog_errors_keep_json_close_projection_order(monkeypatch, stage):
     async def exercise():
         events = []
         failure = ModelCatalogInvalid("original projection failure")
+        invalid_json = ValueError("invalid JSON")
+        close_error = ValueError("HTTP close failed")
 
         class Response:
             def raise_for_status(self):
@@ -363,7 +365,7 @@ def test_catalog_errors_keep_json_close_projection_order(monkeypatch, stage):
             def json(self):
                 events.append("json")
                 if stage == "json":
-                    raise ValueError("invalid JSON")
+                    raise invalid_json
                 return {}
 
         class Client:
@@ -376,7 +378,7 @@ def test_catalog_errors_keep_json_close_projection_order(monkeypatch, stage):
             async def __aexit__(self, *args):
                 events.append("http_closed")
                 if stage == "http_close":
-                    raise ValueError("HTTP close failed")
+                    raise close_error
 
             async def get(self, *args, **kwargs):
                 return Response()
@@ -393,7 +395,7 @@ def test_catalog_errors_keep_json_close_projection_order(monkeypatch, stage):
             assert observed.value is failure
             assert events == ["json", "http_closed", "projection"]
         else:
-            assert str(observed.value) == "models.dev catalog is invalid"
+            assert observed.value.__cause__ is (invalid_json if stage == "json" else close_error)
             assert events == ["json", "http_closed"]
 
     asyncio.run(exercise())

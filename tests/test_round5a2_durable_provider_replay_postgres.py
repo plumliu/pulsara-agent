@@ -4,17 +4,18 @@ from __future__ import annotations
 
 from pulsara_agent.identity import random_id
 
-from pulsara_agent.llm.input import FrozenPromptContent
+from pulsara_agent.llm.input import FrozenPromptContent, LLMMessage, LLMTextPart, MessageRole
 
 from datetime import datetime, timezone
 from time import monotonic
-from uuid import uuid4
+from types import SimpleNamespace
 
 import psycopg
 from psycopg.rows import dict_row
 import pytest
 
 from pulsara_agent.conversation_kernel.contracts import InlineContent
+from pulsara_agent.conversation_kernel.reader import CanonicalProviderInputReader
 from pulsara_agent.conversation_kernel.repository import (
     AssistantTextBlock,
     ConversationKernelConflict,
@@ -28,7 +29,10 @@ from pulsara_agent.llm.request import (
 )
 from pulsara_agent.primitives.context import FrozenJsonObjectFact, freeze_json
 from pulsara_agent.primitives.permission import DEFAULT_PERMISSION_MODE
+from pulsara_agent.model_input.contracts import FrozenCompiledMessagePlacement
 from pulsara_agent.model_input.provider_replay import (
+    ProviderReplayHydrationError,
+    ProviderReplayHydrationFailureKind,
     decode_provider_replay_fragment,
     freeze_provider_replay_manifest,
 )
@@ -286,6 +290,11 @@ def test_round5a2_native_composite_confirms_exact_and_is_runtime_immutable(
 
     for statement, values in (
         (
+            "UPDATE pulsara_v3.transcript_entries SET id = id "
+            "WHERE session_id = %s AND id = %s",
+            (session_id, arguments["entry_id"]),
+        ),
+        (
             "UPDATE pulsara_v3.provider_assistant_replay_fragments "
             "SET payload_digest = %s WHERE session_id = %s",
             ("sha256:" + "0" * 64, session_id),
@@ -296,6 +305,86 @@ def test_round5a2_native_composite_confirms_exact_and_is_runtime_immutable(
                 stage2_migrated_postgres_database.runtime_dsn
             ) as connection:
                 connection.execute(statement, values)
+
+
+def test_dispatch_reads_metadata_then_hydrates_only_selected_session_replay(
+    stage2_migrated_postgres_database, monkeypatch,
+) -> None:
+    provider = verified_postgres_provider(stage2_migrated_postgres_database.runtime_dsn)
+    repository = ConversationKernelRepository(provider)
+    workspace_id = _name("workspace")
+    lease = acquire_bound_test_writer(
+        repository,
+        session_id=_name("session"),
+        workspace_id=workspace_id,
+        writer_owner_id=_name("host"),
+        lease_seconds=30,
+        deadline_monotonic=monotonic() + 30,
+    )
+    arguments = _commit_arguments(repository, lease, workspace_id=workspace_id)
+    repository.commit_assistant_message(
+        lease.guard, **arguments, deadline_monotonic=monotonic() + 30,
+    )
+    _, cut = _open_turn(repository, lease)
+    reader = CanonicalProviderInputReader(provider)
+    # Observe columns actually returned by PostgreSQL, including unused columns.
+    execute = psycopg.Cursor.execute
+    payload_reads = []
+
+    def observe(cursor, *args, **kwargs):
+        result = execute(cursor, *args, **kwargs)
+        if any(field.name == "payload_bytes" for field in cursor.description or ()):
+            payload_reads.append(cursor.rowcount)
+        return result
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", observe)
+    dispatch = reader.read_frozen_dispatch(cut, deadline_monotonic=monotonic() + 30)
+    (manifest,) = dispatch.replay_manifest_cut.manifests
+    assert manifest.replay_id == arguments["provider_replay"].replay_id
+    assert not payload_reads
+    compiled = SimpleNamespace(
+        canonical_input_identity=dispatch.compile_snapshot.canonical_input.identity,
+        messages=(LLMMessage(role=MessageRole.ASSISTANT, content=(LLMTextPart("answer"),)),),
+        message_placements=(FrozenCompiledMessagePlacement(
+            message_ordinal=0, origin_entry_id=arguments["entry_id"],
+            origin_item_fingerprint="sha256:" + "a" * 64,
+            within_origin_ordinal=0, role=MessageRole.ASSISTANT,
+        ),),
+    )
+
+    def hydrate(endpoint="1"):
+        return reader.hydrate_selected_provider_replays(
+            dispatch_read=dispatch, compiled_input=compiled,
+            replay_target=build_test_provider_replay_target(
+                endpoint=endpoint, transport_binding_id="openai_chat_completions",
+            ),
+            deadline_monotonic=monotonic() + 30,
+        )
+
+    assert hydrate("different") is None
+    assert not payload_reads
+    hydration = hydrate()
+    assert hydration.scope.session_id == lease.guard.session_id
+    assert hydration.fragments == (arguments["provider_replay"].fragment(),)
+    assert payload_reads == [1]
+    other = acquire_bound_test_writer(
+        repository,
+        session_id=_name("session"),
+        workspace_id=workspace_id,
+        writer_owner_id=_name("host"),
+        lease_seconds=30,
+        deadline_monotonic=monotonic() + 30,
+    )
+    _, other_cut = _open_turn(repository, other)
+    other_dispatch = reader.read_frozen_dispatch(
+        other_cut, deadline_monotonic=monotonic() + 30,
+    )
+    assert other_dispatch.replay_manifest_cut.manifests == ()
+    compiled.canonical_input_identity = other_dispatch.compile_snapshot.canonical_input.identity
+    with pytest.raises(ProviderReplayHydrationError) as raised:
+        hydrate()
+    assert raised.value.kind is ProviderReplayHydrationFailureKind.CANONICAL_CORRUPTION
+    assert payload_reads == [1]
 
 
 def test_round5a2_deferred_fk_rejects_replay_without_assistant(
@@ -316,7 +405,7 @@ def test_round5a2_deferred_fk_rejects_replay_without_assistant(
     candidate = _native_candidate(
         session_id=session_id,
         workspace_id=workspace_id,
-        entry_id=f"missing-assistant:{uuid4().hex}",
+        entry_id=_name("entry"),
     )
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         with psycopg.connect(
@@ -354,11 +443,11 @@ def test_round5a2_deferred_fk_rejects_replay_without_assistant(
 
 
 class _FailAfterReplayRepository(ConversationKernelRepository):
-    fail_events = False
+    failure = None
 
     def _append_events(self, *args, **kwargs):
-        if self.fail_events:
-            raise RuntimeError("injected post-replay transaction failure")
+        if self.failure is not None:
+            raise self.failure
         return super()._append_events(*args, **kwargs)
 
 
@@ -378,13 +467,14 @@ def test_round5a2_transaction_failure_rolls_back_assistant_blocks_and_replay(
         deadline_monotonic=monotonic() + 30,
     )
     arguments = _commit_arguments(repository, lease, workspace_id=workspace_id)
-    repository.fail_events = True
-    with pytest.raises(RuntimeError, match="post-replay"):
+    repository.failure = RuntimeError()
+    with pytest.raises(RuntimeError) as raised:
         repository.commit_assistant_message(
             lease.guard,
             **arguments,
             deadline_monotonic=monotonic() + 30,
         )
+    assert raised.value is repository.failure
     with provider.connection(
         lane=PostgresConnectionLane.INSPECTOR,
         deadline_monotonic=monotonic() + 30,

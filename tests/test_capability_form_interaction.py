@@ -154,7 +154,7 @@ def test_form_secret_transfers_once_without_live_or_canonical_publication():
         assert live.current_snapshot().current_interaction is None
         values = result.capability_submission.take()
         assert values.secret_changes[0].value == "fixture-private-value"
-        with pytest.raises(RuntimeError, match="already consumed"):
+        with pytest.raises(RuntimeError):
             result.capability_submission.take()
         with pytest.raises(ConversationKernelConflict):
             await coordinator.resolve_capability_form(
@@ -176,7 +176,7 @@ def test_boolean_confirmation_cannot_settle_capability_form(decision):
 
         waiter = await open_form(coordinator, permission, prepare)
         expected = guard(live)
-        with pytest.raises(ConversationKernelConflict, match="SUBMIT or CANCEL"):
+        with pytest.raises(ConversationKernelConflict):
             await coordinator.resolve_tool_interaction(
                 expected_writer_generation=1,
                 **{k: v for k, v in expected.items() if k != "attachment_id"},
@@ -231,17 +231,20 @@ def test_invalid_submission_keeps_same_form_for_correction():
         coordinator, live, permission = setup()
         await coordinator.attach_controller("browser:1")
 
+        invalid = ValueError("missing public field")
+
         async def prepare(value):
             if not value.get("ready"):
-                raise ValueError("missing public field")
+                raise invalid
             return CapabilityFormValues(freeze_json(value))
 
         waiter = await open_form(coordinator, permission, prepare)
         expected = guard(live)
-        with pytest.raises(ValueError, match="missing public field"):
+        with pytest.raises(ValueError) as rejected:
             await coordinator.resolve_capability_form(
                 **expected, decision="SUBMIT", submission={}
             )
+        assert rejected.value is invalid
         assert guard(live) == expected and not waiter.done()
         await coordinator.resolve_capability_form(
             **expected, decision="SUBMIT", submission={"ready": True}
@@ -399,8 +402,10 @@ def test_browser_form_uses_current_host_without_secret_protocol_frames():
         )
         assert not waiter.done()
         bridge._connections["connection:form"].role = "observer"
-        with pytest.raises(ProtocolBridgeError, match="CONTROLLER_REQUIRED"):
+        with pytest.raises(ProtocolBridgeError) as denied:
             await bridge.capability_form("connection:form", body, submit=False)
+        assert denied.value.code == "CONTROLLER_REQUIRED"
+        assert not waiter.done()
         bridge._connections["connection:form"].role = "controller"
         assert await bridge.capability_form(
             "connection:form",

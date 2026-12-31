@@ -7,10 +7,12 @@ function workspaceOpenKey(key: string): boolean {
   return key.startsWith(prefix) && isCanonicalIdentity(key.slice(prefix.length), 'session');
 }
 function knownKey(key: string): boolean {
+  if (key === 'pulsara-permission-guide-seen') return true;
   return ['pulsara-theme', 'pulsara-active-session', 'pulsara-show-builtin-tool-results', 'pulsara-sidebar-open', 'pulsara-workspace-width'].includes(key)
     || workspaceOpenKey(key);
 }
 function valid(key: string, value: unknown): value is string {
+  if (key === 'pulsara-permission-guide-seen') return value === 'true';
   if (key === 'pulsara-theme') return value === 'light' || value === 'dark';
   if (key === 'pulsara-active-session') return value === '' || isCanonicalIdentity(value, 'session');
   if (key === 'pulsara-workspace-width') return typeof value === 'string' && Number.isFinite(Number(value)) && Number(value) >= 350;

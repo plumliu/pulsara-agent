@@ -831,6 +831,14 @@ class CompactionCoordinator(CompactionAdmissionOperations, CompactionContextOper
     def _canonical_deadline(self) -> float:
         return self._deadlines.deadline(KernelWatchdogOwner.FOREGROUND_CANONICAL)
 
+    def _offer_notice(self, message: str | None) -> None:
+        if message and self._presentation_notice_sink is not None:
+            try:
+                self._presentation_notice_sink(message)
+            except Exception:
+                # A disconnected recipient cannot interrupt canonical settlement.
+                pass
+
     async def _resolved_workspace_id(self, *, deadline: float | None = None) -> str:
         return await self._workspace_resolver.resolve(
             deadline=self._canonical_deadline() if deadline is None else deadline
@@ -2641,15 +2649,18 @@ class CompactionCoordinator(CompactionAdmissionOperations, CompactionContextOper
                     confirmation=confirmation,
                 )
                 dry_dispatch = None
-            if source_projected and self._presentation_notice_sink is not None:
+            if expected_scope.scope_kind is ModelInputScopeKind.ROOT:
+                # Only confirmed adoption invalidates the live desktop baseline.
+                # This runs inside the shielded settlement, before any successor.
                 try:
-                    self._presentation_notice_sink(
-                        "为适配当前模型的输入限制，本次摘要省略了部分较早历史或工具正文；原始记录仍保留。"
-                    )
+                    notice = await self._tools.computer_compacted()
                 except Exception:
-                    # Presentation is advisory; FULL and physical settlement
-                    # remain owned by this operation if its UI sink is gone.
-                    pass
+                    notice = "上下文压缩后无法确认桌面输入已释放，请检查按键和鼠标按钮。"
+                self._offer_notice(notice)
+            if source_projected:
+                self._offer_notice(
+                    "为适配当前模型的输入限制，本次摘要省略了部分较早历史或工具正文；原始记录仍保留。"
+                )
             post_hook_deadline = monotonic() + owner.policy.planning_attempt_seconds
             if session_start_boundary_port is not None:
                 await session_start_boundary_port.arm_compact_boundary(

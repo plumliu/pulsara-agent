@@ -71,7 +71,8 @@ def test_twenty_complete_memory_inputs_remain_exact_on_each_sdk_wire(monkeypatch
     if candidate_names:
         assert candidate_names==list(names)
     assert wire_documents==list(documents)
-    assert all(text=='title: 标题\nstatement: '+'汉'*8000 for text in wire_documents)
+    assert wire_documents == [fact.retrieval_text for fact in facts]
+    assert all("标题" in text and "汉" * 8000 in text for text in wire_documents)
 
 
 
@@ -379,10 +380,15 @@ def test_embedding_rejects_invalid_vectors_and_indices(monkeypatch, data):
         )
 
 
-def test_compressed_response_is_bounded_after_httpx2_decompression(monkeypatch):
+@pytest.mark.parametrize("decoded_bytes", [256 * 1024, 256 * 1024 + 1])
+def test_compressed_response_is_bounded_after_httpx2_decompression(
+    monkeypatch, decoded_bytes
+):
     import gzip
 
-    compressed = gzip.compress(json.dumps({"padding": "x" * (256 * 1024 + 1)}).encode())
+    payload = {"results": [{"index": 0, "relevance_score": 0.5}], "padding": ""}
+    payload["padding"] = "x" * (decoded_bytes - len(json.dumps(payload).encode()))
+    compressed = gzip.compress(json.dumps(payload).encode())
     assert len(compressed) < 1024
 
     class Stream(httpx2.AsyncByteStream):
@@ -392,15 +398,20 @@ def test_compressed_response_is_bounded_after_httpx2_decompression(monkeypatch):
     observed = install_transport(
         monkeypatch,
         lambda request: httpx2.Response(
-            200, headers={"content-encoding": "gzip"}, stream=Stream()
+            200,
+            headers={"content-encoding": "gzip", "content-type": "application/json"},
+            stream=Stream(),
         ),
     )
-    with pytest.raises(RerankServiceError, match="byte bound"):
-        asyncio.run(
-            build_rerank_provider(
-                RetrievalConnection(
-                    "https://provider.example/rerank", "fixture", "flat_rerank", "none"
-                )
-            ).rerank("q", ["a"])
+    provider = build_rerank_provider(
+        RetrievalConnection(
+            "https://provider.example/rerank", "fixture", "flat_rerank", "none"
         )
+    )
+    if decoded_bytes > 256 * 1024:
+        with pytest.raises(RerankServiceError):
+            asyncio.run(provider.rerank("q", ["a"]))
+    else:
+        result = asyncio.run(provider.rerank("q", ["a"]))
+        assert [(item.index, item.score) for item in result] == [(0, 0.5)]
     assert len(observed) == 1

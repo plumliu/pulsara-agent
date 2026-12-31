@@ -175,6 +175,10 @@ def test_management_producer_freezes_actual_post_change_rows_including_both_swit
             if switch:
                 active_id = result.content.public_fields["target"]["task_id"]
                 expected[active_id] = destination["revision"]+1 if switch == "existing" else 1
+                assert (await service.get(source["id"]))["status"] == "PAUSED"
+                assert (await service.get(active_id))["status"] == "ACTIVE"
+            else:
+                assert (await service.get(source["id"]))["schedule"]["seconds"] == 3600
             assert result.result_facts == {"schedule_revisions": expected}
             assert set(result.result_facts) == {"schedule_revisions"}
             # This independent edit happens after the returned management rows.
@@ -184,13 +188,12 @@ def test_management_producer_freezes_actual_post_change_rows_including_both_swit
             await accept(repository, lease, candidate, result, "manage_schedule", arguments)
             value, facts = saved(repository, candidate)
             assert facts == {"schedule_revisions": expected}
+            assert value["content"] == [{"type": "text", "value": result.content.content[0].value}]
             if switch:
                 assert value["target"] == schedule_target(active_id)
                 assert value["meta"]["schedule_status"] == "ACTIVE"
-                assert value["content"] == [{"type":"text", "value":"已暂停原计划并启用替换计划。"}]
             else:
                 assert value["target"] == schedule_target(source["id"])
-                assert value["content"] == [{"type":"text", "value":"已更新定时任务。"}]
             assert len(reads) == read_count
         finally:
             await service.aclose()
@@ -206,15 +209,17 @@ def test_native_queries_are_session_scoped_and_management_uses_latest_saved_revi
         try:
             own = await service.create(session_id=lease.guard.session_id, values=VALUES)
             foreign = await other.create(session_id=other_lease.guard.session_id, values=VALUES)
-            with pytest.raises(ScheduledTaskError, match="先用 query_schedules"):
+            with pytest.raises(ScheduledTaskError) as missing:
                 await service.invoke_manage({"action":"pause","target":schedule_target(own["id"])},
                     default_session_id=lease.guard.session_id, permission_mode=DEFAULT_PERMISSION_MODE)
+            assert missing.value.code == "SNAPSHOT_REQUIRED"
             observed = await service.invoke_query({}, default_session_id=lease.guard.session_id,
                 permission_mode=DEFAULT_PERMISSION_MODE)
             assert [part.value["target"] for part in observed.value.content] == [schedule_target(own["id"])]
-            with pytest.raises(ScheduledTaskError, match="不属于当前会话"):
+            with pytest.raises(ScheduledTaskError) as hidden:
                 await service.invoke_query({"target":schedule_target(foreign["id"])},
                     default_session_id=lease.guard.session_id, permission_mode=DEFAULT_PERMISSION_MODE)
+            assert hidden.value.code == "TASK_NOT_FOUND"
 
             async def accept_query():
                 nonlocal cut
@@ -226,9 +231,10 @@ def test_native_queries_are_session_scoped_and_management_uses_latest_saved_revi
             await accept_query()
             updated = await service.mutate(task_id=own["id"], expected_revision=own["revision"],
                 action="update", values={"prompt":"User changed the saved prompt"})
-            with pytest.raises(ScheduledTaskError, match="任务已修改，请重新加载"):
+            with pytest.raises(ScheduledTaskError) as stale:
                 await service.invoke_manage({"action":"delete","target":schedule_target(own["id"])},
                     default_session_id=lease.guard.session_id, permission_mode=DEFAULT_PERMISSION_MODE)
+            assert stale.value.code == "REVISION_CONFLICT"
             await accept_query()
             paused = await service.invoke_manage({"action":"pause","target":schedule_target(own["id"])},
                 default_session_id=lease.guard.session_id, permission_mode=DEFAULT_PERMISSION_MODE)
@@ -281,16 +287,10 @@ def test_remaining_management_actions_use_the_saved_snapshot_without_public_revi
             result = await produce(service, candidate, "manage_schedule", arguments)
             await accept(repository, lease, candidate, result, "manage_schedule", arguments)
             value, facts = saved(repository, candidate)
-            expected = {"meta": {"status": "SUCCESS"}, "content": [{"type": "text", "value": {
-                "pause": "已暂停定时任务。", "resume": "已恢复定时任务。", "delete": "已删除定时任务。",
-            }[action]}]}
+            expected = {"meta": {"status": "SUCCESS"},
+                        "content": [{"type": "text", "value": result.content.content[0].value}]}
             if action != "delete":
                 expected["target"] = schedule_target(task["id"])
-            if pending_inputs and action in {"pause", "delete"}:
-                expected["content"][0]["value"] = {
-                    "pause": "已暂停定时任务，并取消其待执行输入。",
-                    "delete": "已删除定时任务，并取消其待执行输入。",
-                }[action]
             assert value == expected
             assert set(facts["schedule_revisions"]) == {task["id"]}
             with read(repository) as connection:

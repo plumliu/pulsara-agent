@@ -294,8 +294,8 @@ function projection(body = '我已经开始检查。'): RuntimeProjection {
     todo: {
       id: 'todo-root',
       items: [
-        { id: 'todo-root:0', label: '检查实现', status: 'completed' },
-        { id: 'todo-root:1', label: '运行验证', status: 'in-progress' },
+        { ordinal: 0, label: '检查实现', status: 'completed' },
+        { ordinal: 1, label: '运行验证', status: 'in-progress' },
       ],
     },
     eventSequence: 1,

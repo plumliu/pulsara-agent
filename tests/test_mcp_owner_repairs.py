@@ -114,7 +114,7 @@ def test_http_parallel_gate_preserves_both_host_choices(
 
 
 def test_old_stateless_configuration_key_is_rejected():
-    with pytest.raises(ValueError, match="unknown"):
+    with pytest.raises(ValueError):
         _parse_server(
             "http",
             {
@@ -125,6 +125,11 @@ def test_old_stateless_configuration_key_is_rejected():
                 }
             },
         )
+    config = _parse_server("http", {"transport": {
+        "type": "streamable_http", "endpoint": "https://example.invalid/mcp",
+        "stateless_http_asserted": True,
+    }})
+    assert config.transport.stateless_http_asserted
 
 
 def test_periodic_refresh_reuses_connection_and_keeps_old_lease_stale(

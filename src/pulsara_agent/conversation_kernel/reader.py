@@ -679,9 +679,12 @@ class CanonicalProviderInputReader:
             # Successful reads are execution facts, including unpublished JS
             # calls. Keep only their resolved paths in this repeatable-read cut;
             # private tool results never become provider transcript items.
+            # PostgreSQL can push JSON extraction below the tool-name join.
+            # Decode only the selected read_file metadata with the same JSON
+            # loader as other tool results. Other tools can emit any UTF-16.
             file_reads = connection.execute(
                 """
-                SELECT r.public_fields->'target'->>'path' AS path
+                SELECT r.public_fields
                 FROM pulsara_v3.tool_results AS r
                 JOIN pulsara_v3.transcript_entries AS e
                   ON e.session_id = r.session_id AND e.id = r.result_entry_id
@@ -694,13 +697,16 @@ class CanonicalProviderInputReader:
                 WHERE r.session_id = %s AND e.entry_sequence <= %s
                   AND r.result_state = 'SUCCESS'
                   AND COALESCE(call.tool_name, i.tool_name) = 'read_file'
-                  AND r.public_fields->'target'->>'kind' = 'PATH'
-                  AND json_typeof(r.public_fields->'target'->'path') = 'string'
-                GROUP BY r.public_fields->'target'->>'path'
-                ORDER BY min(e.entry_sequence), path
+                ORDER BY e.entry_sequence
                 """,
                 (cut.session_id, cut.provider_input_through_sequence),
-            ).fetchall()
+            )
+            paths: dict[str, None] = {}
+            for read in file_reads:
+                target = read["public_fields"].get("target")
+                if (isinstance(target, dict) and target.get("kind") == "PATH"
+                        and isinstance(target.get("path"), str)):
+                    paths[target["path"]] = None
             return freeze_compaction_canonical_read(
                 scope=scope,
                 turn_status=str(row["status"]),
@@ -715,7 +721,7 @@ class CanonicalProviderInputReader:
                     if ending.owner_id != cut.turn_id
                 ),
                 latest_assistant_input_through_sequence=None if consumed is None else int(consumed),
-                successful_file_read_paths=tuple(item["path"] for item in file_reads),
+                successful_file_read_paths=tuple(paths),
             )
 
 

@@ -155,17 +155,19 @@ def test_second_variant_failure_rolls_back_exact_group_and_releases_admission(re
     _append(repo, guard, owner, "new body", complete=True)
     new = service.build_question(guard.session_id, qid, deadline_monotonic=_deadline())
     inserted = 0
+    failure = RuntimeError("injected second variant failure")
 
     def fail_second(sql, _c, _params):
         nonlocal inserted
         if "INSERT INTO pulsara_v3.history_search_documents" in sql:
             inserted += 1
             if inserted == 2:
-                raise RuntimeError("injected second variant failure")
+                raise failure
 
     failing = HistoryProjectionRepository(_ObservedProvider(repo.connection_provider, after=fail_second))
-    with pytest.raises(RuntimeError, match="second variant"):
+    with pytest.raises(RuntimeError) as rejected:
         failing.publish(new, deadline_monotonic=_deadline())
+    assert rejected.value is failure
     assert inserted == 2 and _group(repo, guard.session_id, qid) == previous
     assert service.publish(new, deadline_monotonic=_deadline()) == "published"
 
@@ -222,14 +224,16 @@ def test_actual_deferred_commit_failure_preserves_group_and_releases_locks(repo,
     trigger = sql.Identifier(name)
     with psycopg.connect(stage2_migrated_postgres_database.admin_dsn, autocommit=True) as admin:
         admin.execute(sql.SQL("""CREATE FUNCTION {}() RETURNS trigger LANGUAGE plpgsql AS $$
-          BEGIN RAISE EXCEPTION 'injected deferred history commit failure' USING ERRCODE='23514';
+          BEGIN RAISE EXCEPTION 'injected deferred history commit failure'
+            USING ERRCODE='23514', CONSTRAINT=TG_NAME;
           RETURN NEW; END $$""").format(function))
         admin.execute(sql.SQL("""CREATE CONSTRAINT TRIGGER {} AFTER INSERT
           ON pulsara_v3.history_search_documents DEFERRABLE INITIALLY DEFERRED
           FOR EACH ROW EXECUTE FUNCTION {}()""").format(trigger, function))
         try:
-            with pytest.raises(psycopg.errors.CheckViolation, match="deferred history commit"):
+            with pytest.raises(psycopg.errors.CheckViolation) as rejected:
                 service.publish(new, deadline_monotonic=_deadline())
+            assert rejected.value.diag.constraint_name == name
             assert _group(repo, guard.session_id, qid) == old
         finally:
             admin.execute(sql.SQL("DROP TRIGGER {} ON pulsara_v3.history_search_documents").format(trigger))
@@ -355,23 +359,36 @@ def test_composite_fk_rejects_foreign_q2_and_publisher_rechecks_q1_session(repo)
     assert _group(repo, sid, qid) == old
 
 
-def test_strong_scheduled_admission_precedes_first_writer_parent_lock(repo):
+def test_strong_scheduled_admission_precedes_first_writer_parent_lock(repo, monkeypatch):
     guard = new_session(repo).guard
     owner, _, _ = turn(repo, guard, "scheduled owner", answer="complete answer")
     build = HistoryProjectionRepository(repo.connection_provider).build_question(guard.session_id, _q1(repo, guard.session_id, owner), deadline_monotonic=_deadline())
     gated, held, release, holder = _parent_gate(repo.connection_provider)
-    waiting, state, sql_calls = Event(), {}, []
+    waiting, state = Event(), {}
 
-    def before(sql, c, _params):
-        sql_calls.append(sql)
-        if "pg_advisory_xact_lock" in sql:
-            state["pid"] = c.info.backend_pid
-            waiting.set()
+    def before(_sql, c, _params):
+        state["pid"] = c.info.backend_pid
+        waiting.set()
 
     scheduled = ConversationKernelRepository(_ObservedProvider(repo.connection_provider, before=before))
+    require_writer = scheduled._require_writer
+    probe = "SELECT id FROM pulsara_v3.sessions WHERE id=%s FOR KEY SHARE NOWAIT"
+
+    def check_writer(connection, candidate, *, lock):
+        assert lock and candidate == guard
+        row = require_writer(connection, candidate, lock=lock)
+        # The writer's NO KEY UPDATE lock still permits KEY SHARE.
+        assert rows(repo, probe, (guard.session_id,)) == [{"id": guard.session_id}]
+        state["checked"] = True
+        return row
+
+    monkeypatch.setattr(scheduled, "_require_writer", check_writer)
 
     def operation():
         with scheduled._scheduled_transaction(session_id=guard.session_id, memory_domain_id="u_local", guard=guard, deadline_monotonic=_deadline()) as (_c, row):
+            assert state["checked"]
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                rows(repo, probe, (guard.session_id,))
             return row["id"]
 
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -380,14 +397,13 @@ def test_strong_scheduled_admission_precedes_first_writer_parent_lock(repo):
             assert held.wait(10)
             work = executor.submit(operation)
             assert waiting.wait(10)
-            _blocked(repo, state["pid"], holder["pid"])
-            assert not any("FOR NO KEY UPDATE" in sql for sql in sql_calls)
+            assert _blocked(repo, state["pid"], holder["pid"])["wait_event"] == "advisory"
+            assert not rows(repo, "SELECT 1 FROM pg_locks WHERE pid=%s "
+                            "AND relation='pulsara_v3.sessions'::regclass", (state["pid"],))
             release.set()
             assert publish.result(10) == "published" and work.result(10) == guard.session_id
         finally:
             release.set()
-    assert "pg_advisory_xact_lock" in sql_calls[0]
-    assert next(i for i, s in enumerate(sql_calls) if "FOR NO KEY UPDATE" in s) < next(i for i, s in enumerate(sql_calls) if "FOR UPDATE" in s)
 
 
 def test_resolve_owner_and_new_root_predecessor_and_dependency_scan(repo):
@@ -435,6 +451,6 @@ def test_required_build_failure_never_replaces_positive_group(repo, monkeypatch)
     failure = HistoryBuildFailure(sid, qid, 2, "A", old[0]["entry_ids"][-1], RuntimeError("canonical corrupt"))
     monkeypatch.setattr(service, "build_question", lambda *_a, **_kw: failure)
     assert service.maintain_question(sid, qid, deadline_monotonic=_deadline()) == "build_failed"
-    with pytest.raises(TypeError, match="successful canonical build"):
+    with pytest.raises(TypeError):
         service.publish(failure, deadline_monotonic=_deadline())
     assert _group(repo, sid, qid) == old

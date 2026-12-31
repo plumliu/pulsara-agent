@@ -9,6 +9,7 @@ from pulsara_agent.conversation_kernel.repository import ConversationKernelRepos
 from pulsara_agent.conversation_kernel.tool_outputs import PostgresToolOutputReadPort, project_tool_result_export
 from pulsara_agent.ports.tool_execution import thaw_tool_json_object
 from tests.support.postgres import verified_postgres_provider
+from tests.support.tool_outputs import reassemble_split_object
 from tests.test_hardcut_entry_parts import open_turn
 from tests.test_native_tool_delivery_postgres import save, admit_page, stored
 from tests.test_web_runtime import TARGET, FETCH, SEARCH, MockWebService, port_for, dispatch, dispatch_read_file
@@ -55,6 +56,7 @@ def test_web_complete_acceptance_next_history_and_export_never_reexecute(stage2_
     pages = asyncio.run(next_pages())
     complete = thaw_tool_json_object(reader.read_result({"kind": "SESSION_ENTRY", "entry_id": source.result_entry_id}).value)
     assert complete == expected
-    assert "".join(page.body.replace("[JSON 正文片段]\n", "") for page in pages).encode() == project_tool_result_export(expected)
+    body = reassemble_split_object(pages) if name == "web_search" else "".join(page.body for page in pages)
+    assert body.encode() == project_tool_result_export(expected)
     assert all(page.estimated_tokens <= 12000 for page in pages)
     assert len(service.calls) == 1

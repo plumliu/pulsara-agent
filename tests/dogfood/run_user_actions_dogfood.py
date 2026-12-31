@@ -37,6 +37,7 @@ from tests.dogfood.credentials import secret_scrubber
 from tests.dogfood.run_model_switch_handover_dogfood import (
     _ReadOnlySettingsStore, _RecordingModelRuntime, _binding,
 )
+from tests.support.sdk_transport import user_action_batches
 from tests.support.postgres_database import (
     create_migrated_postgres_test_database, drop_postgres_test_database,
 )
@@ -64,24 +65,6 @@ def _saved_settings():
     return saved
 
 
-def _observations(value):
-    if isinstance(value, str):
-        if value.startswith('{"pulsara_runtime_observation":'):
-            yield json.loads(value)["pulsara_runtime_observation"]
-    elif isinstance(value, list):
-        for item in value:
-            yield from _observations(item)
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _observations(item)
-
-
-def _actions(call):
-    return [json.loads(item["body"])["actions"]
-            for item in _observations(call["provider_input"])
-            if item["source"] == "USER_ACTIONS" and item["presence"] == "VALUE"]
-
-
 def _rows(session):
     with session.repository.connection_provider.connection(
         lane=PostgresConnectionLane.INSPECTOR, deadline_monotonic=monotonic() + 30,
@@ -105,11 +88,6 @@ def _assert_prefix(calls):
         assert {k: v for k, v in old.items() if k != key} == {
             k: v for k, v in new.items() if k != key
         }
-    for call in calls:
-        assert all(item["source"] not in {"CAPABILITY_CHANGE", "TOOL_OBSERVATION_FRESHNESS"}
-                   for item in _observations(call["provider_input"]))
-        assert all(item["presence"] == "VALUE" for item in _observations(call["provider_input"])
-                   if item["source"] == "USER_ACTIONS")
 
 
 async def _run(saved, database, temporary: Path, wires, report):
@@ -159,10 +137,12 @@ async def _run(saved, database, temporary: Path, wires, report):
                 '没有相关观察则两项均返回 null。只输出原始 JSON，不要 Markdown 或代码围栏。')
             observed = json.loads(result.final_text)
             assert observed == {"directory_recreated": True, "original_files_restored": False}
-            received = _actions(all_calls[call_count])
-            assert len(received) == 1 and received[0][0]["kind"] == "workspace_recreated"
+            received = user_action_batches(all_calls[call_count]["provider_input"])
+            [[notice]] = received
+            assert set(notice) == {"text"}
+            assert not (root / "original.txt").exists()
             await turn(host, "不要调用工具，只回复 NEXT。")
-            assert _actions(all_calls[-1]) == received
+            assert user_action_batches(all_calls[-1]["provider_input"]) == received
             _assert_prefix(all_calls[start:])
             report["cases"].append({"wire": api, "kind": "workspace_recreated",
                 "session_id": host.session_id, "reply": result.final_text,
@@ -205,15 +185,15 @@ async def _run(saved, database, temporary: Path, wires, report):
             assert _rows(host) == before and len(all_calls) == call_count
             result = await turn(host,
                 '不要调用工具。仅依据实际收到的 runtime observation 报告用户控制的进程。'
-                '只输出 JSON 对象，字段 process_id、disposition、status，保持观察原值；'
+                '只输出 JSON 对象，process_id 取观察目标中的进程 ID，stopped 表示是否确认已停止。'
                 '没有相关观察则字段均为 null。只输出原始 JSON，不要 Markdown 或代码围栏。')
             observed = json.loads(result.final_text)
-            assert observed == {"process_id": process.process_id,
-                "disposition": actual.disposition, "status": actual.status}
-            received = _actions(all_calls[call_count])
-            assert len(received) == 1 and received[0][0]["kind"] == "process_control"
+            assert observed == {"process_id": process.process_id, "stopped": True}
+            received = user_action_batches(all_calls[call_count]["provider_input"])
+            [[notice]] = received
+            assert notice["target"] == {"kind": "PROCESS", "process_id": process.process_id}
             await turn(host, "不要调用工具，只回复 NEXT。")
-            assert _actions(all_calls[-1]) == received
+            assert user_action_batches(all_calls[-1]["provider_input"]) == received
             _assert_prefix(all_calls[start:])
             report["cases"].append({"wire": api, "kind": "process_control",
                 "session_id": host.session_id, "process_id": process.process_id,

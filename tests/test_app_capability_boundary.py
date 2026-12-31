@@ -21,6 +21,7 @@ from pulsara_agent.capability.mcp_management import McpManagementConflict
 from pulsara_agent.conversation_kernel.capability_management_execution import (
     CapabilityManagementCall,
 )
+from pulsara_agent.capability.local_skill_management import LocalSkillInstallScope
 from pulsara_agent.primitives.context import thaw_json
 
 
@@ -96,6 +97,7 @@ def test_skill_lifecycle_keeps_source_and_uses_frozen_target(
         assert inspected["meta"]["status"] == "SUCCESS"
         assert records(inspected)[0]["target"]["skill_path"] == str(skill)
         assert result.business_value.public_fields["target"]["skill_path"] == str(skill)
+        original_status = records(inspected)[0]["status"]
         enabled = await invoke(
             service,
             action="SET_LOOSE_SKILL_ENABLED",
@@ -106,7 +108,12 @@ def test_skill_lifecycle_keeps_source_and_uses_frozen_target(
         inspected = await query_sources(
             service, kind="SKILL", target={"kind": "SKILL", "skill_path": str(skill)}
         )
-        assert "已禁用" in records(inspected)[0]["status"]
+        _, _, config = service.skills.inspect_loose_skills(
+            scope=LocalSkillInstallScope[scope],
+            workspace_root=service.workspace_root if scope == "WORKSPACE" else None,
+        )
+        assert config.available and not config.enabled_for(skill)
+        assert records(inspected)[0]["status"] != original_status
         removed = await invoke(
             service,
             action="REMOVE_LOOSE_SKILL",
@@ -126,7 +133,7 @@ def test_skill_install_uses_source_metadata_and_does_not_fill_missing_fields(tmp
             "---\nname: boundary-example\n---\nInstructions.\n"
         )
         original = (source / "SKILL.md").read_bytes()
-        with pytest.raises(ValueError, match="description"):
+        with pytest.raises(ValueError):
             await invoke(
                 service,
                 action="INSTALL_LOOSE_SKILL",
@@ -159,13 +166,22 @@ def test_inventory_preserves_shadowed_invalid_and_distinct_removal_eligibility(
         (invalid / "SKILL.md").write_text("invalid")
         observed = await query_sources(service, kind="SKILL", scope="WORKSPACE")
         items = [row for row in records(observed) if row.get("name") == "same-name"]
-        assert len(items) == 2 and {"当前已选择。", "当前未选择。"} <= {
-            row["status"] for row in items
-        }
-        agent = next(row for row in items if ".agents" in row["target"]["skill_path"])
+        assert len(items) == 2
+        inventory, _, _ = service.skills.inspect_loose_skills(
+            scope=LocalSkillInstallScope.WORKSPACE,
+            workspace_root=service.workspace_root,
+            plugin_definitions=service.inspect_plugin_skill_definitions(service.workspace_root),
+        )
+        selected, = [item for item in inventory["items"] if item["effective"]]
+        shadowed, = [item for item in inventory["items"] if item["shadowed"]]
+        by_path = {row["target"]["skill_path"]: row for row in items}
+        assert by_path[selected["path"]]["status"] != by_path[shadowed["path"]]["status"]
+        agent = by_path[next(item["path"] for item in inventory["items"] if item["root"] == "agents")]
+        issue, = inventory["issues"]
+        assert issue["kind"] == "invalid" and issue["remove_eligible"]
         assert any(
             row["target"]["skill_path"] == str(invalid / "SKILL.md")
-            and row["status"] == "定义无效。"
+            and "name" not in row and "description" not in row
             for row in records(observed)
         )
         assert (
@@ -352,7 +368,7 @@ def test_transient_workspace_rejects_project_capability_scope(tmp_path, action):
             if action == "TRUST_HOOK_SOURCE"
             else {}
         )
-        with pytest.raises(ValueError, match="GUI project"):
+        with pytest.raises(ValueError):
             await service.prepare(dict(action=action, **fields))
         assert not (service.workspace_root / ".pulsara").exists()
         await service.mcp.aclose()
@@ -396,7 +412,9 @@ def test_disabled_plugin_hook_full_inspection_trust_and_enable_are_separate(tmp_
             plugin_id="example",
         )
         source = observed
-        assert "尚未信任" in source["status"]
+        plugin = await service._plugin(None, "example")
+        assert not plugin.enabled
+        assert service._plugin_hook_snapshot(plugin).trust.disposition.value == "UNTRUSTED"
         assert source["definitions"][0]["event"] == "PreToolUse"
         assert source["definitions"][0]["command"]
         assert (
@@ -427,8 +445,10 @@ def test_disabled_plugin_hook_full_inspection_trust_and_enable_are_separate(tmp_
             source_kind="PLUGIN",
             plugin_id="example",
         )
-        source = observed
-        assert "已信任" in source["status"]
+        assert service._plugin_hook_snapshot(plugin).trust.disposition.value == "TRUSTED"
+        assert observed["definitions"] == source["definitions"]
+        assert observed["status"] != source["status"]
+        trusted = observed
         enable = CapabilityManagementCall(
             service,
             await service.prepare(
@@ -452,8 +472,11 @@ def test_disabled_plugin_hook_full_inspection_trust_and_enable_are_separate(tmp_
             source_kind="PLUGIN",
             plugin_id="example",
         )
-        assert "已信任" in observed["status"]
-        assert (await service._plugin(None, "example")).enabled
+        plugin = await service._plugin(None, "example")
+        assert plugin.enabled
+        assert service._plugin_hook_snapshot(plugin).trust.disposition.value == "TRUSTED"
+        # Enabling the plugin does not change the hook source's own trust or switch.
+        assert observed == trusted
         await service.mcp.aclose()
 
     asyncio.run(run())
@@ -711,14 +734,18 @@ def test_hook_definition_query_is_independent_of_runtime_composition(
         def unavailable(**kwargs):
             raise OSError("composition unavailable fixture")
 
+        expected = await inspect_hook(
+            service, scope="USER", source_kind="PLUGIN", plugin_id="example"
+        )
+        assert (await service._plugin(None, "example")).enabled
         monkeypatch.setattr(inspection, "compose_hook_definition_view", unavailable)
         result = await query_sources(service, kind="HOOK")
         assert result["meta"]["status"] == "SUCCESS"
-        assert records(result) and "来源已禁用" not in records(result)[0]["status"]
+        assert expected in records(result)
         source = await inspect_hook(
             service, scope="USER", source_kind="PLUGIN", plugin_id="example"
         )
-        assert source["definitions"] and "已停用" not in source["status"]
+        assert source["definitions"] and source == expected
         await service.mcp.aclose()
 
     asyncio.run(run())

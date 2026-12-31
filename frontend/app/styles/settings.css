@@ -10,6 +10,32 @@
 .settings-content > * + * { margin-top: 16px; }
 .settings-content > .settings-group + .settings-group { margin-top: 30px; }
 .settings-group { min-width: 0; }
+.permission-guide { --dialog-width: 526px; }
+.permission-guide .settings-dialog-panel > p, .permission-help, .permission-error {
+  margin: 12px 0 0; font-size: var(--type-small); line-height: 1.7; color: var(--muted);
+}
+.permission-guide .settings-dialog-panel > p:first-of-type { margin: 0 0 18px; font-size: var(--type-control); }
+.permission-rows .setting-row { gap: 12px; padding-block: 15px; }
+.permission-rows .setting-row > svg { flex: none; color: var(--muted); }
+.permission-detail { flex: 1; min-width: 120px; }
+.permission-detail strong { font-weight: 570; font-size: var(--type-control); color: var(--ink); }
+.permission-detail small { display: block; margin-top: 4px; color: var(--muted); font-size: var(--type-small); line-height: 1.5; }
+.permission-granted, button.permission-link, button.permission-dismiss {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  background: transparent; border: 0; color: var(--blue); font-size: var(--type-small);
+}
+button.permission-link, button.permission-dismiss { min-height: 30px; border-radius: 6px; padding: 4px 6px; }
+.settings-group > header > .permission-link { margin-left: auto; }
+.permission-rows .permission-granted { color: var(--green); padding-right: 6px; }
+button.permission-link:hover, button.permission-dismiss:hover { background: var(--blue-soft); }
+.permission-notice {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 10px; margin-bottom: 8px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--paper-solid);
+  font-size: var(--type-small); color: var(--ink-soft);
+}
+.permission-notice > span { margin-right: auto; }
+button.permission-dismiss { color: var(--muted); }
+.permission-guide .settings-dialog-panel > .permission-error, .permission-error { color: var(--red); }
 .settings-group > header { display: flex; align-items: center; gap: 10px; min-height: 34px; margin-bottom: 10px; }
 .settings-group h2 { margin: 0; font: 650 19px/1.4 var(--sans); letter-spacing: -.03em; }
 .model-settings-group h2 { margin-right: auto; }

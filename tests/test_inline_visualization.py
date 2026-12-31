@@ -64,13 +64,13 @@ def test_one_shot_preview_is_killable_and_recovers() -> None:
     async def run() -> None:
         owner = VisualizationScreenshotOwner()
         try:
-            with pytest.raises(
-                VisualizationScreenshotError, match="PREVIEW_DEADLINE_EXPIRED"
-            ):
+            with pytest.raises(VisualizationScreenshotError) as raised:
                 await owner.render(
                     b"<html><script>while(true){}</script></html>",
                     deadline_monotonic=monotonic() + 1.5,
                 )
+            assert isinstance(raised.value.__cause__, TimeoutError)
+            assert not owner._processes
             screenshot = await owner.render(
                 b"<!doctype html><html><body><h1>Chart</h1></body></html>",
                 deadline_monotonic=monotonic() + 20,
@@ -346,8 +346,7 @@ def test_visualization_publication_fork_and_reference(
     assert tuple(item.item_kind for item in owner_items) == (
         FrozenProviderInputItemKind.ASSISTANT,
     )
-    assert "```pulsara-viz" in provider_input_item_text(owner_items[0])
-    assert "pulsara_visualizations" not in provider_input_item_text(owner_items[0])
+    assert provider_input_item_text(owner_items[0]) == f"```pulsara-viz\n{filename}\n```"
     child = fork(repo, lease.guard.session_id, final_id)
     assert child.created, child.public_code
     copied = rows(

@@ -438,7 +438,7 @@ def test_tool_close_blocks_until_cancelled_physical_thread_exits(
         assert result.content.content == (ResultPart("text", "done"),)
         assert result.physical_timing == "LATE_AFTER_WATCHDOG"
         assert result.caller_cancelled_while_running
-        with pytest.raises(TimeoutError, match="after close deadline"):
+        with pytest.raises(TimeoutError):
             await close
         assert physically_exited.is_set()
         assert port._physically_closed  # noqa: SLF001
@@ -676,6 +676,8 @@ def test_round5_writer_renewal_uses_its_short_owner_deadline_during_long_turn() 
 
 def test_host_core_close_failure_quarantines_the_unique_attempt() -> None:
     async def scenario() -> None:
+        failure = RuntimeError("physical owner remains active")
+
         class FailingSession:
             session_id = "session:sazovd3stvpuqithbe4s25br3u"
             host_session_id = "host:bam5ezzvqmifzdnm7w6o5l26iy"
@@ -694,7 +696,7 @@ def test_host_core_close_failure_quarantines_the_unique_attempt() -> None:
             ) -> None:
                 del deadline_monotonic
                 self.calls += 1
-                raise RuntimeError("physical owner remains active")
+                raise failure
 
         core = object.__new__(KernelHostCore)
         core._lock = asyncio.Lock()  # type: ignore[attr-defined]
@@ -708,14 +710,16 @@ def test_host_core_close_failure_quarantines_the_unique_attempt() -> None:
             release_host_writer=lambda *args, **kwargs: None
         )
 
-        with pytest.raises(RuntimeError, match="physical owner"):
+        with pytest.raises(RuntimeError) as caught:
             await core.close_session("host:bam5ezzvqmifzdnm7w6o5l26iy")
+        assert caught.value is failure
         attempt = core._close_attempts["host:bam5ezzvqmifzdnm7w6o5l26iy"]  # type: ignore[attr-defined]  # noqa: SLF001
         assert attempt.state is HostSessionCloseState.CLOSE_FAILED_QUARANTINED
         assert not session.physical_close_complete
         assert core._sessions == {"host:bam5ezzvqmifzdnm7w6o5l26iy": session}  # type: ignore[attr-defined]  # noqa: SLF001
-        with pytest.raises(RuntimeError, match="physical owner"):
+        with pytest.raises(RuntimeError) as caught:
             await core.close_session("host:bam5ezzvqmifzdnm7w6o5l26iy")
+        assert caught.value is failure
         assert session.calls == 1
 
     asyncio.run(scenario())

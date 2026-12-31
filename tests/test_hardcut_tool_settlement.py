@@ -121,19 +121,19 @@ def test_save_failure_produces_no_accepted_target_or_code_value(repository, monk
     from pulsara_agent.conversation_kernel._repository import tools
     lease, candidate = prepare(repository)
     execution = executor(repository, lease)
+    cause = RuntimeError("result storage failed after known effect")
     def fail(*args, **kwargs):
-        raise RuntimeError("result storage failed after known effect")
+        raise cause
     monkeypatch.setattr(tools, "write_content_parts", fail)
     captured = []
     token = _code_result.set(captured)
     try:
-        with pytest.raises(ToolResultSaveError, match="保存失败") as failure:
+        with pytest.raises(ToolResultSaveError) as failure:
             asyncio.run(settle(execution, candidate, KernelToolResult("SUCCESS", ToolBusinessValue(content=(ResultPart("text","effect already happened"),)))))
         assert failure.value.reason is ToolOutputUnavailableReason.BODY_PUBLICATION_FAILED
         assert failure.value.result_state == "SUCCESS"
         assert failure.value.known_value["content"] == ({"type": "text", "value": "effect already happened"},)
-        assert isinstance(failure.value.cause, RuntimeError)
-        assert "不应重做" in str(failure.value)
+        assert failure.value.cause is cause and failure.value.__cause__ is cause
     finally:
         _code_result.reset(token)
     assert captured == [] and execution._live_bus.settlements == []
@@ -178,7 +178,7 @@ def test_confirmation_failure_retains_known_value_and_cause_without_readable_tar
     captured = []
     token = _code_result.set(captured)
     try:
-        with pytest.raises(ToolResultSaveError, match="保存状态未确认") as failure:
+        with pytest.raises(ToolResultSaveError) as failure:
             asyncio.run(settle(execution, candidate, KernelToolResult("APPLICATION_ERROR", value)))
     finally:
         _code_result.reset(token)
@@ -266,7 +266,7 @@ def test_projection_failure_preserves_accepted_value_identity_and_live_commit(re
     result = KernelToolResult("SUCCESS", ToolBusinessValue(
         {"structuredContent": None}, (ResultPart("text", "physical write complete"),)),
         delivery_succeeded=lambda: delivered.append(True))
-    with pytest.raises(AcceptedToolResultProjectionError, match="完整结果已保存") as caught:
+    with pytest.raises(AcceptedToolResultProjectionError) as caught:
         asyncio.run(settle(execution, candidate, result))
     error = caught.value
     assert error.cause is cause and error.__cause__ is cause
@@ -274,7 +274,7 @@ def test_projection_failure_preserves_accepted_value_identity_and_live_commit(re
     assert error.result_state == "SUCCESS" and error.known_value == read_value(repository, candidate)
     assert len(accept_calls) == 1 and len(execution._live_bus.settlements) == 1
     assert execution._live_bus.settlements[0]["committed_entry_id"] == candidate.result_entry_id
-    assert "injected display failure" in execution._live_bus.events[-1]["payload"].final_text
+    assert str(cause) in execution._live_bus.events[-1]["payload"].final_text
     code_result = invoke_code_mode_failure(monkeypatch, error)
     assert code_result.value == thaw_tool_json_object(error.known_value)
     assert code_result.result_id == candidate.result_id and code_result.result_entry_id == candidate.result_entry_id

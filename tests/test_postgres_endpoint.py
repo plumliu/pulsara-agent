@@ -57,13 +57,16 @@ def test_deadline_restores_transaction_mode_after_setting_failure(monkeypatch):
     connection.autocommit = False
     monkeypatch.setattr(postgres_endpoint, "monotonic", lambda: 100.0)
 
+    failure = RuntimeError("setting failed")
+
     def failed(*_args):
         assert connection.autocommit is True
-        raise RuntimeError("setting failed")
+        raise failure
 
     monkeypatch.setattr(connection, "execute", failed)
-    with pytest.raises(RuntimeError, match="setting failed"):
+    with pytest.raises(RuntimeError) as caught:
         postgres_endpoint.apply_connection_deadline(connection, 130.0)
+    assert caught.value is failure
     assert connection.autocommit is False
 
 

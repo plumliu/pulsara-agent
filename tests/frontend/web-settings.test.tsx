@@ -31,8 +31,9 @@ function setup(value: WebSettingsStatus = free) {
 
 it('uses free mode quietly without reading or adopting available model credentials', () => {
   const { read, auto, save, notify } = setup();
-  expect(screen.getByText('自动免费')).toBeTruthy();
-  expect(screen.getByText('无需配置即可搜索和读取网页')).toBeTruthy();
+  expect(document.querySelector('.credential-state')).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name:/搜索服务/}));
+  expect(screen.getByRole('button', {name:'配置账户'})).toHaveProperty('disabled', false);
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(read).not.toHaveBeenCalled(); expect(auto).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled(); expect(notify).not.toHaveBeenCalled();
@@ -41,7 +42,7 @@ it('uses free mode quietly without reading or adopting available model credentia
 it.each(['deepseek', 'firecrawl', 'tavily', 'exa'])('saves an explicitly entered %s account with a write-only key', async provider => {
   const { open, save, changed, auto } = setup();
   const dialog = await open();
-  expect(dialog.getAllByRole('option').map(item => item.textContent)).toEqual(['DeepSeek', 'Firecrawl', 'Tavily', 'Exa']);
+  expect(dialog.getAllByRole('option').map(item => (item as HTMLOptionElement).value)).toEqual(['deepseek', 'firecrawl', 'tavily', 'exa']);
   const input = dialog.getByLabelText('API key') as HTMLInputElement;
   expect(input.type).toBe('password'); expect(input.value).toBe('');
   fireEvent.change(dialog.getByLabelText('供应商'), { target: { value: provider } });
@@ -141,10 +142,12 @@ it('can retry a failed settings read without opening an uninitialized account fo
 it('explains an unavailable saved reference truthfully and can select another available candidate', async () => {
   const missing: WebSettingsStatus = { ...free, connection: { provider: 'deepseek', has_api_key: false, credential_source: 'model_connection', model_connection_id: randomIdentity('connection'), model_connection_label: null } };
   const { open, auto, changed } = setup(missing);
-  expect(screen.getByText('自动免费')).toBeTruthy();
-  expect(screen.getByText('账户密钥不可用 · 当前免费使用')).toBeTruthy();
+  expect(document.querySelector('.credential-state--missing')).toBeTruthy();
+  expect(document.querySelector('.credential-state--present')).toBeNull();
   const dialog = await open();
-  expect(dialog.getByText('已保存的模型连接不可用，当前使用自动免费。可自动配置其他连接，或填写独立密钥。')).toBeTruthy();
+  expect(screen.getByRole('dialog').querySelector('.web-settings-reference')).toBeTruthy();
+  expect(dialog.getByRole('button', {name:'保存'})).toHaveProperty('disabled', true);
+  expect(dialog.getByLabelText('API key')).toHaveProperty('value', '');
   fireEvent.click(dialog.getByRole('button', { name: '自动配置 DeepSeek' }));
   await waitFor(() => expect(auto).toHaveBeenCalledOnce());
   await waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({ mode: 'account' })));

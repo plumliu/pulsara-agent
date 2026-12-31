@@ -1,5 +1,6 @@
 import {createHash, webcrypto} from 'node:crypto';
 import {afterEach, expect, it, vi} from 'vitest';
+import {isCanonicalIdentity} from '../../frontend/lib/identity';
 import {CanonicalHistoryView, LocalHttpRuntimeAdapter, type RuntimeConnection} from '../../frontend/lib/runtime-adapter';
 const inline=(text:string)=>({inline_content:Buffer.from(text).toString('base64')});
 const blob=(text:string)=>({digest:`sha256:${createHash('sha256').update(text).digest('hex')}`,size:String(Buffer.byteLength(text)),media_type:'text/plain',codec:'utf-8'});
@@ -648,7 +649,7 @@ it('reuses a page identity and redraws a collision for a newly admitted page', a
   const reader = await connect(); await flush();
   const owner = reader as unknown as {pages: {id:string}[]};
   const first = owner.pages[0].id;
-  expect(first).toMatch(/^page:[a-z2-7]{25}[aeimquy4]$/);
+  expect(isCanonicalIdentity(first, 'page')).toBe(true);
   await reader.snapshot(); await flush();
   expect(owner.pages[0].id).toBe(first);
   expect(draws).toBe(2);
@@ -794,8 +795,11 @@ it.each(['ready', 'failed'] as const)('jumps to the advanced retained tail only 
   }
   const before = calls.length;
   pending.resolve();
-  if (outcome === 'failed') await expect(jump).rejects.toThrow('最新消息暂时无法读取');
-  else {
+  if (outcome === 'failed') {
+    await expect(jump).rejects.toMatchObject({name: 'Error'});
+    expect(calls.some(call => call.url.endsWith('/context') && call.body.entry_ids.includes(`tail:${end}`))).toBe(true);
+    expect(reader.current().history?.windows.find(window => window.entryIds.includes(`tail:${end}`))?.contextState).toBe('error');
+  } else {
     const latest = await jump;
     expect(latest.history?.atLatest).toBe(true);
     expect(latest.messages.at(-1)?.id).toBe(`tail:${end}`);

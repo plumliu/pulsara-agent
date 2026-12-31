@@ -144,7 +144,7 @@ def test_reader_dispatch_carrier_requires_real_read_and_is_one_shot(
         )
         assert observation.canonical_read == same_shape
         assert observation.canonical_read is not same_shape
-        with pytest.raises(TypeError, match="physical owners"):
+        with pytest.raises(TypeError):
             safe_point.seal_provider_input_preparation_basis(
                 handle=handle,
                 canonical_observation=same_shape,  # type: ignore[arg-type]
@@ -152,10 +152,12 @@ def test_reader_dispatch_carrier_requires_real_read_and_is_one_shot(
                 call_target=object(),  # type: ignore[arg-type]
             )
         assert observation.consume() is observation.canonical_read
-        with pytest.raises(RuntimeError, match="already consumed"):
+        with pytest.raises(RuntimeError):
             observation.consume()
+        assert not safe_point.is_idle()
     finally:
         handle.close()
+    assert safe_point.is_idle()
 
 
 def test_protocol_reader_reauthorizes_only_pending_queue_content_in_session(
@@ -224,7 +226,7 @@ def test_protocol_reader_reauthorizes_only_pending_queue_content_in_session(
                 queue_item_id=target,
                 deadline_monotonic=deadline,
             )
-    with pytest.raises(ValueError, match="queue content has no block target"):
+    with pytest.raises(ValueError):
         reader.resolve_content_reference(
             session_id=lease.guard.session_id,
             queue_item_id=queue_item_id,

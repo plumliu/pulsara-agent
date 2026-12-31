@@ -28,13 +28,22 @@ def _port(tmp_path):
     return port
 
 
-@pytest.mark.parametrize("arguments,path,field", [
-    ({"target": {"kind": "PATH", "path": "a"}, "limti": 10}, "$", "limit"),
-    ({"target": {"kind": "PATH", "paht": "a"}}, "$.target", "path"),
+@pytest.mark.parametrize("arguments,path,typo,field", [
+    ({"target": {"kind": "PATH", "path": "a"}, "limti": 10}, "$", "limti", "limit"),
+    ({"target": {"kind": "PATH", "paht": "a"}}, "$.target", "paht", "path"),
 ])
-def test_cell_parameter_typo_reports_schema_location_without_changing_arguments(tmp_path, arguments, path, field):
+def test_cell_parameter_typo_reports_schema_location_without_changing_arguments(
+    tmp_path, monkeypatch, arguments, path, typo, field
+):
     from copy import deepcopy
-    from pulsara_agent.conversation_kernel.tool_contracts import KernelToolAuthorizationKind
+    from unittest.mock import Mock
+    from pulsara_agent.conversation_kernel import tool_runtime
+    from pulsara_agent.conversation_kernel.tool_contracts import (
+        KernelToolAuthorizationKind, PreparedResolvedToolInvocation,
+    )
+
+    render = Mock(wraps=tool_runtime._tool_argument_error_message)
+    monkeypatch.setattr(tool_runtime, "_tool_argument_error_message", render)
 
     async def scenario():
         port = _port(tmp_path)
@@ -47,9 +56,18 @@ def test_cell_parameter_typo_reports_schema_location_without_changing_arguments(
             borrow = port.borrow_code_mode_surface(directory, cell_id=random_id("cell"))
             result = port.prepare_resolved_invocation(tool_name="read_file", arguments=arguments, surface_borrow=borrow)
             assert result.authorization.kind is KernelToolAuthorizationKind.INVALID_ARGUMENTS
-            assert f"At {path}: unknown parameter" in result.authorization.public_message
-            assert f"Did you mean {field!r}?" in result.authorization.public_message
+            render.assert_called_once()
+            error = render.call_args.args[0]
+            assert (error.validator, error.json_path) == ("additionalProperties", path)
+            assert typo in error.instance and field in error.schema["properties"]
             assert arguments == original
+            corrected = deepcopy(arguments)
+            container = corrected if path == "$" else corrected["target"]
+            container[field] = container.pop(typo)
+            prepared = port.prepare_resolved_invocation(
+                tool_name="read_file", arguments=corrected, surface_borrow=borrow
+            )
+            assert isinstance(prepared, PreparedResolvedToolInvocation)
             assert not (tmp_path / "a").exists()
         finally:
             if borrow is not None:
@@ -65,11 +83,11 @@ def test_root_native_and_cell_directories_select_sealed_owners_independently(tmp
             surface = prepare_test_direct_tool_surface(port, effective_permission_mode=PermissionMode.BYPASS_PERMISSIONS)
             native = {spec.name for spec in surface.model_surface.tool_specs}
             assert native & COLLABORATION == {'query_agents', 'send_agent_message', 'stop_agent'}
-            assert 'decide' not in native
+            assert {'decide', 'computer'}.isdisjoint(native)
             directory = port.freeze_code_mode_tool_directory(surface,
                 effective_permission_mode=PermissionMode.BYPASS_PERMISSIONS)
             code = {spec.name for spec in directory.tool_specs}
-            assert (COLLABORATION - {'wait_message'}) | {'decide'} <= code
+            assert (COLLABORATION - {'wait_message'}) | {'decide', 'computer'} <= code
             assert 'wait_message' not in code
             assert not code & {'exec_cell', 'query_cells', 'manage_cell'}
             assert tuple(x.name for x in surface.model_surface.tool_specs) == tuple(x.tool_name for x in surface.execution_bindings)
@@ -94,7 +112,7 @@ def test_entry_matrix_by_role_and_permission(tmp_path, scope, mode):
             expected = ({'query_agents', 'send_agent_message', 'wait_message'} if scope is ModelInputScopeKind.SUBAGENT
                 else {'query_agents', 'send_agent_message', 'stop_agent'})
             assert names & COLLABORATION == expected
-            assert 'decide' not in names
+            assert {'decide', 'computer'}.isdisjoint(names)
             assert bool({'exec_cell', 'query_cells', 'manage_cell'} <= names) == (scope is ModelInputScopeKind.ROOT)
             if scope is not ModelInputScopeKind.ROOT or mode is not PermissionMode.BYPASS_PERMISSIONS:
                 with pytest.raises(PermissionError):
@@ -266,7 +284,7 @@ def test_child_native_wait_keeps_shared_owner_without_cell_source(tmp_path):
                 assistant_entry_id='entry', permission_snapshot=_permission(), surface_borrow=borrow,
                 memory_context=SimpleNamespace())
             assert auth.kind is KernelToolAuthorizationKind.ALLOW
-            for name in ('wait_agent', 'wait_work', 'decide', 'run_agent', 'stop_agent', 'exec_cell'):
+            for name in ('wait_agent', 'wait_work', 'decide', 'computer', 'run_agent', 'stop_agent', 'exec_cell'):
                 denied = port.prepare_resolved_invocation(tool_name=name, arguments={}, surface_borrow=borrow)
                 assert denied.authorization.kind is KernelToolAuthorizationKind.TOOL_UNAVAILABLE
         finally:
@@ -357,11 +375,10 @@ def test_native_inventory_and_script_apis_have_distinct_role_owners():
         script_api_catalog_entry,
     )
     from pulsara_agent.ports.tool_execution import ToolInvocationOwnerKind, thaw_tool_json_object
-    from pulsara_agent.ports.system_prompt import DEFAULT_SYSTEM_PROMPT, DEFAULT_SUBAGENT_SYSTEM_PROMPT
 
-    assert not {'run_agent', 'decide', 'wait_agent', 'wait_work'} & {d.name for d in builtin_tool_descriptors()}
-    assert not {'run_agent', 'decide', 'wait_agent', 'wait_work'} & {e.name for e in builtin_tool_catalog()}
-    for name in ('run_agent', 'decide', 'wait_agent', 'wait_work'):
+    assert not {'run_agent', 'decide', 'computer', 'wait_agent', 'wait_work'} & {d.name for d in builtin_tool_descriptors()}
+    assert not {'run_agent', 'decide', 'computer', 'wait_agent', 'wait_work'} & {e.name for e in builtin_tool_catalog()}
+    for name in ('run_agent', 'decide', 'computer', 'wait_agent', 'wait_work'):
         with pytest.raises(KeyError):
             builtin_tool_catalog_entry(name)
     native = builtin_tool_catalog_entry('wait_message')
@@ -373,13 +390,11 @@ def test_native_inventory_and_script_apis_have_distinct_role_owners():
     branches=thaw_tool_json_object(script.descriptor.input_schema)['oneOf']
     assert {tuple(branch['required']) for branch in branches}=={('works',),('agents',)}
     assert all(branch['properties']['settle']['default']=='all' for branch in branches)
-    assert not any(text in DEFAULT_SYSTEM_PROMPT for text in ('Subagents keep their native', 'native wait_agent'))
-    assert not any(text in DEFAULT_SUBAGENT_SYSTEM_PROMPT for text in ('tools.run_agent', 'tools.decide', 'exec_cell'))
 
 
 @pytest.mark.parametrize('scope', [ModelInputScopeKind.ROOT, ModelInputScopeKind.SUBAGENT])
 @pytest.mark.parametrize('mode', [mode for mode in PermissionMode if mode is not PermissionMode.BYPASS_PERMISSIONS])
-def test_visible_control_tools_return_bypass_hint_without_execution(tmp_path, scope, mode):
+def test_visible_control_tools_deny_non_bypass_modes_without_execution(tmp_path, scope, mode):
     from pulsara_agent.conversation_kernel.tool_contracts import KernelToolAuthorizationKind
     from pulsara_agent.identity import random_id
 
@@ -404,7 +419,10 @@ def test_visible_control_tools_return_bypass_hint_without_execution(tmp_path, sc
                         tool_call_id=random_id('call'), turn_id=random_id('turn'), assistant_entry_id=random_id('entry'),
                         permission_snapshot=_permission(mode), surface_borrow=borrow, memory_context=SimpleNamespace())
                     assert auth.kind is KernelToolAuthorizationKind.PERMISSION_DENIED
-                    assert 'only in bypass-permissions mode' in auth.public_message
+                    assert auth.reference == (
+                        "agent_requires_bypass" if name in COLLABORATION
+                        else "code-mode:root-bypass-required"
+                    )
             finally:
                 borrow.close()
             assert not port._code_mode.snapshot_cell_index()

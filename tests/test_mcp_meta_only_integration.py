@@ -14,7 +14,7 @@ from pulsara_agent.identity import random_id
 from pulsara_agent.model_input.contracts import ModelInputScopeKind
 from pulsara_agent.primitives.permission import PermissionMode
 from pulsara_agent.primitives.run_permission import build_run_permission_snapshot, RunPermissionAdmissionSource
-from tests.support.round3 import prepare_test_direct_tool_surface, _UnavailableTestDecisionPort
+from tests.support.round3 import prepare_test_direct_tool_surface, bind_offline_computer, _UnavailableTestDecisionPort
 from tests.test_mcp_rpc_errors_and_pagination import _config
 from pulsara_agent.conversation_kernel.tool_runtime import DirectKernelToolPort
 from pulsara_agent.conversation_kernel.live import LiveAgentEventBus
@@ -74,6 +74,7 @@ def test_native_ref_calls_from_multiple_cells_and_resource_directory_does_not_re
         port.bind_subagent_port(type('EmptySubagent', (), {'tool_names': ()})())
         port.bind_memory_port(type('EmptyMemory', (), {'tool_names': ()})())
         port.bind_decision_port(_UnavailableTestDecisionPort())
+        bind_offline_computer(port)
         port.bind_capability_reload_port(object())
         port.seal_builtin_composition()
         child_workspace = tmp_path / 'child'

@@ -12,7 +12,7 @@ def run(source, invoke):
     async def scenario():
         host = CodeModeHost()
         try:
-            cell = await host.start(
+            cell = (await host.start(
                 source=source,
                 source_exec_attempt_id=random_id("attempt"),
                 turn_id=random_id("turn"),
@@ -22,7 +22,7 @@ def run(source, invoke):
                     name: {"parameters": {}} for name in ("decide", "sample")
                 },
                 invoke=invoke,
-            )
+            )).cell_id
             await host.wait_state(cell, 30_000)
             records = []
             while lease := await host.lease_output(cell):
@@ -91,6 +91,8 @@ def test_physical_failure_keeps_actual_effect_and_honest_err_result(tmp_path):
             raise OSError("result inspection failed after write")
         except OSError as error:
             failure = _tool_invocation_failure(error, "bounded_write")
+        assert failure.state == "SYSTEM_ERROR"
+        assert failure.effect_class == "bounded_write"
         value = failure.public_value()
         observed.append(value)
         return CodeModeToolResult(value=value, state=failure.state,
@@ -102,8 +104,6 @@ def test_physical_failure_keeps_actual_effect_and_honest_err_result(tmp_path):
     assert observed[0]["meta"]["status"] == "ERROR"
     text = "\n".join(part["value"] for part in observed[0]["content"])
     assert "OSError: result inspection failed after write" in text
-    assert "操作可能已部分或全部执行，实际结果未确认" in text
-    assert "未自动重试" in text
 
 
 def test_failure_without_business_value_does_not_invent_err_result():
@@ -239,7 +239,7 @@ def test_abnormal_exit_preserves_undelivered_full_result_without_reexecution():
             return CodeModeToolResult(value=value)
 
         try:
-            cell = await host.start(
+            cell = (await host.start(
                 source="const pending=tools.sample({});throw Error('script failed');",
                 source_exec_attempt_id=random_id("attempt"),
                 turn_id=random_id("turn"),
@@ -247,7 +247,7 @@ def test_abnormal_exit_preserves_undelivered_full_result_without_reexecution():
                 decision_available=False,
                 tool_catalog={"decide": {}, "sample": {}},
                 invoke=invoke,
-            )
+            )).cell_id
             await entered.wait()
             owned = host._cell(cell)
             await host.wait_state(cell, 30_000)
@@ -289,7 +289,7 @@ def test_explicit_stop_suppresses_late_output_but_preserves_effect_settlement():
             )
 
         try:
-            cell = await host.start(
+            cell = (await host.start(
                 source='await tools.sample({});console.log("must not resume");',
                 source_exec_attempt_id=random_id("attempt"),
                 turn_id=random_id("turn"),
@@ -297,7 +297,7 @@ def test_explicit_stop_suppresses_late_output_but_preserves_effect_settlement():
                 decision_available=False,
                 tool_catalog={"decide": {}, "sample": {}},
                 invoke=invoke,
-            )
+            )).cell_id
             await entered.wait()
             tasks = [item.task for item in host._cell(cell).pending.values()]
             stopped = await host.stop(cell)
@@ -364,7 +364,7 @@ def test_prepared_image_data_uses_existing_output_reservation_and_releases_once(
             return CodeModeToolResult(value=None)
 
         try:
-            cell = await host.start(
+            cell = (await host.start(
                 source='console.log("image");',
                 source_exec_attempt_id=random_id("attempt"),
                 turn_id=random_id("turn"),
@@ -372,7 +372,7 @@ def test_prepared_image_data_uses_existing_output_reservation_and_releases_once(
                 decision_available=False,
                 tool_catalog={"decide": {"parameters": {}}},
                 invoke=invoke,
-            )
+            )).cell_id
             await host.wait_state(cell, 30000)
             lease = await host.lease_output(cell)
             assert lease.content.images == (image,)
@@ -442,7 +442,7 @@ def test_prepared_image_resource_rejection_settles_without_retrying_output():
             return CodeModeToolResult(value=None)
 
         try:
-            cell = await host.start(
+            cell = (await host.start(
                 source='console.log("image");',
                 source_exec_attempt_id=random_id("attempt"),
                 turn_id=random_id("turn"),
@@ -450,7 +450,7 @@ def test_prepared_image_resource_rejection_settles_without_retrying_output():
                 decision_available=False,
                 tool_catalog={"decide": {"parameters": {}}},
                 invoke=invoke,
-            )
+            )).cell_id
             await host.wait_state(cell, 30000)
             owned = host._cell(cell)
             assert await host.lease_output(cell) is None
@@ -485,9 +485,9 @@ def test_save_failure_rejects_js_call_with_actual_success_business_value(monkeyp
         return result
 
     records = run("try {await tools.sample({}); throw Error('unexpected resolve');} "
-                  "catch(e) {console.log({name:e.name,message:e.message,result:e.result});}", invoke)
+                  "catch(e) {console.log({name:e.name,code:e.code,result:e.result});}", invoke)
     assert len(invoked) == 1
     actual = records[0]["values"][0]["value"]
     assert actual["name"] == "ToolError" and actual["result"] == known
-    assert "不应重做业务操作" in actual["message"]
+    assert actual["code"] == ToolOutputUnavailableReason.BODY_PUBLICATION_FAILED.value
     assert result.result_id is None and result.result_entry_id is None

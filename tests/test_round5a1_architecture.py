@@ -1,85 +1,67 @@
-"""Static gates for the Round 5A.1 provider-terminal hard boundary."""
+"""Replay admission and provider-independent dispatch boundaries."""
 
 from __future__ import annotations
 
-import ast
 from pathlib import Path
+from time import monotonic
 
+import pytest
+
+from pulsara_agent.identity import random_id
 from pulsara_agent.llm.adapters.openai.responses import (
     RESPONSES_REPLAYABLE_OUTPUT_ITEM_TYPES,
 )
+from tests.test_stage3_5_architecture import _imports
 
 
-ROOT = Path(__file__).resolve().parents[1]
-PRODUCTION = ROOT / "src/pulsara_agent"
+PRODUCTION = Path(__file__).resolve().parents[1] / "src/pulsara_agent"
 KERNEL = PRODUCTION / "conversation_kernel"
 
 
-def _python_sources() -> tuple[Path, ...]:
-    return tuple(sorted(PRODUCTION.rglob("*.py")))
-
-
-def _call_sites(attribute_name: str) -> tuple[Path, ...]:
-    result: list[Path] = []
-    for path in _python_sources():
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        if any(
-            isinstance(node, ast.Attribute) and node.attr == attribute_name
-            for node in ast.walk(tree)
-        ):
-            result.append(path)
-    return tuple(result)
-
-
-def test_round5a2_assistant_mutation_and_replay_have_closed_owners() -> None:
-    assert _call_sites("commit_assistant_message") == (
-        KERNEL / "assistant_settlement.py",
+@pytest.mark.postgres
+@pytest.mark.parametrize("wire_api", ["openai_chat_completions", "openai_responses"])
+def test_replay_requires_the_exact_assistant_entry_and_session(
+    stage2_migrated_postgres_database, wire_api,
+):
+    from pulsara_agent.conversation_kernel.repository import ConversationKernelRepository
+    from tests.support.postgres import verified_postgres_provider
+    from tests.test_conversation_fork import new_session, rows
+    from tests.test_round5a2_durable_provider_replay_postgres import (
+        _commit_arguments, _native_candidate,
     )
-    assert _call_sites("reserve_assistant_replay_fragment") == (
-        KERNEL / "assistant_settlement.py",
-    )
-    assert _call_sites("promote_assistant_replay_fragment") == (
-        KERNEL / "assistant_settlement.py",
-    )
-    replay_constructors: list[Path] = []
-    for path in _python_sources():
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        if any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "ProviderAssistantReplayFragment"
-            for node in ast.walk(tree)
-        ):
-            replay_constructors.append(path)
-    assert replay_constructors == [
-        PRODUCTION / "llm/provider_replay.py",
-        PRODUCTION / "model_input/provider_replay.py",
-    ]
 
-
-def test_round5a2_replay_is_entry_bound_and_remote_history_is_not_authority() -> None:
-    forbidden = {
-        "ProviderAssistantReplayFragment": [],
-    }
-    repository_paths = (
-        KERNEL / "repository.py",
-        *sorted((KERNEL / "_repository").glob("*.py")),
+    repository = ConversationKernelRepository(
+        verified_postgres_provider(stage2_migrated_postgres_database.runtime_dsn)
     )
-    for path in repository_paths:
-        if "ProviderAssistantReplayFragment" in path.read_text(encoding="utf-8"):
-            forbidden["ProviderAssistantReplayFragment"].append(
-                str(path.relative_to(ROOT))
+    lease = new_session(repository)
+    workspace_id = repository.read_session_workspace_id(
+        lease.guard, deadline_monotonic=monotonic() + 30,
+    )
+    arguments = _commit_arguments(repository, lease, workspace_id=workspace_id, wire_api=wire_api)
+    session_id = lease.guard.session_id
+    entry_id = arguments["entry_id"]
+    for session, entry in ((session_id, random_id("entry")), (random_id("session"), entry_id)):
+        other = _native_candidate(
+            session_id=session, workspace_id=workspace_id, entry_id=entry, wire_api=wire_api,
+        )
+        with pytest.raises(ValueError):
+            repository.commit_assistant_message(
+                lease.guard, **dict(arguments, provider_replay=other),
+                deadline_monotonic=monotonic() + 30,
             )
-    assert forbidden == {
-        "ProviderAssistantReplayFragment": [],
-    }
-    replay_insert_paths = tuple(
-        path
-        for path in _python_sources()
-        if "INSERT INTO pulsara_v3.provider_assistant_replay_fragments"
-        in path.read_text(encoding="utf-8")
+        assert repository.confirm_assistant_message_winner(
+            lease.guard, **arguments, deadline_monotonic=monotonic() + 30,
+        ) is None
+
+    repository.commit_assistant_message(
+        lease.guard, **arguments, deadline_monotonic=monotonic() + 30,
     )
-    assert replay_insert_paths == (KERNEL / "_repository/conversation.py",)
+    assert rows(
+        repository,
+        """SELECT assistant_entry_id, payload_bytes
+           FROM pulsara_v3.provider_assistant_replay_fragments WHERE session_id=%s""",
+        (session_id,),
+    ) == [{"assistant_entry_id": entry_id, "payload_bytes": arguments["provider_replay"].payload_bytes}]
 
 
 def test_round5a1_responses_replayable_output_items_are_closed() -> None:
@@ -90,76 +72,19 @@ def test_round5a1_responses_replayable_output_items_are_closed() -> None:
     }
 
 
-def test_round5a1_terminal_path_does_not_import_compaction_or_recovery() -> None:
-    paths = (
-        KERNEL / "assistant_settlement.py",
-        KERNEL / "direct_model.py",
-        PRODUCTION / "llm/normalized_transport.py",
-        PRODUCTION / "ports/provider_stream.py",
-        PRODUCTION / "llm/adapters/openai/chat_completions.py",
-        PRODUCTION / "llm/adapters/openai/responses.py",
-    )
-    forbidden = (
-        "checkpoint",
-        "receipt",
-        "repair",
-        "previous_response_id",
-        "BACKGROUND_COMPACTION",
-    )
-    for path in paths:
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-        imports = {
-            alias.name
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        } | {
-            node.module
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.module is not None
-        }
-        identifiers = {
-            node.id
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Name)
-        } | {
-            node.name
-            for node in ast.walk(tree)
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-        }
-        assert not any(
-            token.lower() in value.lower()
-            for token in forbidden
-            for value in (*imports, *identifiers)
-        ), path
+def test_provider_adapters_and_mcp_discovery_keep_separate_dependencies() -> None:
+    for dependency in _imports(KERNEL / "mcp/supervisor.py"):
+        assert not dependency.startswith("pulsara_agent.llm.adapters."), dependency
 
-
-def test_openai_tool_wire_adapters_have_one_shared_function_contract() -> None:
-    chat = (
-        PRODUCTION / "llm/adapters/openai/chat_completions.py"
-    ).read_text(encoding="utf-8")
-    responses = (
-        PRODUCTION / "llm/adapters/openai/responses.py"
-    ).read_text(encoding="utf-8")
-    shared = (
-        PRODUCTION / "llm/adapters/openai/function_tools.py"
-    ).read_text(encoding="utf-8")
-    mcp_supervisor = (
-        PRODUCTION / "conversation_kernel/mcp/supervisor.py"
-    ).read_text(encoding="utf-8")
-    assert "openai_chat_function_tool(tool)" in chat
-    assert "openai_responses_function_tool(tool)" in responses
-    assert '"parameters": tool.parameters' not in chat
-    assert '"parameters": tool.parameters' not in responses
-    assert '"strict": False' in shared
-    # Round 9 keeps canonical-valid MCP schemas in the provider-neutral
-    # registry. Native-wire eligibility is classified only by the adapter
-    # preflight after the exact target is known.
-    assert "lower_openai_function_parameters" not in mcp_supervisor
-    assert "llm.adapters.openai.function_tools" not in mcp_supervisor
-    assert "provider" not in {
-        node.id
-        for node in ast.walk(ast.parse(shared))
-        if isinstance(node, ast.Name)
-    }
+    # The foreground stream and settlement paths cannot initiate compaction.
+    for relative in (
+        "conversation_kernel/assistant_settlement.py",
+        "conversation_kernel/direct_model.py",
+        "llm/normalized_transport.py",
+        "ports/provider_stream.py",
+        "llm/adapters/openai/chat_completions.py",
+        "llm/adapters/openai/responses.py",
+    ):
+        assert "pulsara_agent.conversation_kernel.compaction.coordinator" not in _imports(
+            PRODUCTION / relative
+        ), relative

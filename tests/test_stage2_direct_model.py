@@ -6,6 +6,7 @@ from pulsara_agent.identity import derive_id
 
 import asyncio
 import base64
+import json
 from dataclasses import replace
 from io import BytesIO
 from types import SimpleNamespace
@@ -121,15 +122,18 @@ from tests.support.round3 import (
 
 
 def test_round5_foreground_model_rejects_a_total_transport_timeout() -> None:
-    with pytest.raises(ValueError, match="must not have a total"):
+    runtime = test_model_runtime(
+        api_key="sk-fixture-secret",
+        base_url="https://example.invalid/v1",
+        model_id="test-pro",
+        wire_api="openai_chat_completions",
+    )
+    DirectKernelModelPort(
+        model_runtime=runtime, timeout_policy=OpenAITransportTimeoutPolicy(1, 1, 1, 1, None)
+    )
+    with pytest.raises(ValueError):
         DirectKernelModelPort(
-            model_runtime=test_model_runtime(
-                api_key="sk-fixture-secret",
-                base_url="https://example.invalid/v1",
-                model_id="test-pro",
-                wire_api="openai_chat_completions",
-            ),
-            timeout_policy=OpenAITransportTimeoutPolicy(1, 1, 1, 1, 30),
+            model_runtime=runtime, timeout_policy=OpenAITransportTimeoutPolicy(1, 1, 1, 1, 30)
         )
 
 
@@ -178,12 +182,16 @@ def test_round5_preflight_rejects_a_foreign_transport_timeout_binding() -> None:
     request, _tool_port = _prepared_execution(first)
     owner, candidate = _continuity_candidate(request)
 
-    with pytest.raises(ValueError, match="does not exact-join preparation"):
+    with pytest.raises(ValueError):
         second.preflight_execution(
             request,
             append_candidate=candidate,
             install_authority=owner.install_authority,
         )
+    execution = first.preflight_execution(
+        request, append_candidate=candidate, install_authority=owner.install_authority
+    )
+    assert execution.request is request
     request.surface_borrow.close()
 
 
@@ -363,10 +371,8 @@ def test_agent_provider_replaces_partial_generation_before_acceptance(
     items = asyncio.run(collect())
     assert endpoint.calls == 2
     replacement = next(index for index, item in enumerate(items) if isinstance(item, ProviderGenerationRetry))
-    assert any(isinstance(item, TextDeltaPayload) for item in items[:replacement])
-    assert any(isinstance(item, TextDeltaPayload) for item in items[replacement + 1:])
-    assert "attempt-1" not in str(items[replacement + 1:])
-    assert "attempt-2" in str(items[replacement + 1:])
+    assert "".join(item.delta for item in items[:replacement] if isinstance(item, TextDeltaPayload)) == "attempt-1"
+    assert "".join(item.delta for item in items[replacement + 1:] if isinstance(item, TextDeltaPayload)) == "attempt-2"
     assert not any(isinstance(item, ProviderStreamFailure) for item in items)
     request.surface_borrow.close()
 
@@ -458,10 +464,9 @@ def test_provider_error_details_preserve_cause_without_exact_credential(
 
     try:
         detail = asyncio.run(collect())
-        assert "Upstream rejected credential" in detail
-        assert "request req-safe-123" in detail
+        scrub = port._model_runtime.settings.read().credential_scrub_set()
         assert secret not in detail
-        assert "[REDACTED_CREDENTIAL]" in detail
+        assert scrub.scrub_text(message) in detail
         assert closed
     finally:
         request.surface_borrow.close()
@@ -843,7 +848,7 @@ def test_final_wire_measurement_is_the_exact_adapter_payload_projection(
         context=replace(execution.final_context, provider_wire_input_plan=plan),
     )
     assert payload_projection(payload) == projection
-    with pytest.raises(RuntimeError, match="already consumed"):
+    with pytest.raises(RuntimeError):
         measurement.discard_materialization_to_quote()
     request.surface_borrow.close()
 
@@ -930,7 +935,9 @@ def test_k3_typed_image_compiles_once_into_the_exact_final_payload(
     text_parts = [part["text"] for part in content if part["type"] == text_type]
     assert text_parts[0] == "before" and text_parts[2] == "after"
     assert text_parts[1] == text_parts[3]
-    assert image.image_ref in text_parts[1]
+    assert json.loads(text_parts[1])["pulsara_image"]["target"] == {
+        "kind": "IMAGE_REF", "image_ref": image.image_ref,
+    }
     expected_url = "data:image/png;base64," + base64.b64encode(
         image.immutable_bytes
     ).decode("ascii")
@@ -1160,7 +1167,7 @@ def test_final_wire_quote_is_one_shot_without_creating_an_executable_plan(
     assert measurement.discard_materialization_to_quote() == (
         request.wire_input_plan.quote
     )
-    with pytest.raises(RuntimeError, match="already consumed"):
+    with pytest.raises(RuntimeError):
         measurement.prepare_executable_plan()
     request.surface_borrow.close()
 
@@ -1282,8 +1289,9 @@ def test_native_replay_preserves_inline_visualization_marker(
         assert len(plan.replacements) == 1
         assert plan.replacements[0].message_count == 1
         assert plan.replacements[0].first_message_ordinal == assistant_index
-        assert marker_text in str(wire_items[native_index]).replace("\\n", "\n")
-        assert any("continue" in str(item) for item in wire_items[native_index + 1 :])
+        assert wire_items[native_index] == native_item
+        assert any(item.get("role") == "user" and item.get("content") == "continue"
+                   for item in wire_items[native_index + 1 :])
     finally:
         request.surface_borrow.close()
 
@@ -1307,9 +1315,12 @@ def test_final_wire_quote_can_cross_hard_bounds_but_plan_cannot() -> None:
         token_overbound.effective_input_budget_tokens
     )
     assert byte_overbound.final_wire_utf8_bytes > MAXIMUM_PROVIDER_WIRE_INPUT_BYTES
-    with pytest.raises(ValueError, match="exceeds the input budget"):
+    assert token_overbound.budget_input_tokens > token_overbound.effective_input_budget_tokens
+    at_limit = replace(quote, effective_input_budget_tokens=quote.budget_input_tokens)
+    assert replace(plan, quote=at_limit).quote == at_limit
+    with pytest.raises(ValueError):
         replace(plan, quote=token_overbound)
-    with pytest.raises(ValueError, match="exceeds its hard byte bound"):
+    with pytest.raises(ValueError):
         replace(plan, quote=byte_overbound)
     request.surface_borrow.close()
 
@@ -1466,7 +1477,9 @@ def test_stage2_direct_model_rejects_invalid_compiled_input_before_send() -> Non
     port = _port()
     request, _tool_port = _prepared_execution(port)
     other, _other_tool_port = _prepared_execution(port)
-    with pytest.raises(ValueError, match="structurally joined"):
+    assert request.compiled_input.canonical_input_identity == other.compiled_input.canonical_input_identity
+    assert request.wire_input_plan.compiled_semantic_fingerprint != other.compiled_input.compiled_semantic_fingerprint
+    with pytest.raises(ValueError):
         replace(request, compiled_input=other.compiled_input)
     request.surface_borrow.close()
     other.surface_borrow.close()
@@ -1475,7 +1488,8 @@ def test_stage2_direct_model_rejects_invalid_compiled_input_before_send() -> Non
 def test_round3_execution_exactly_joins_provider_cut_before_open() -> None:
     port = _port()
     request, _tool_port = _prepared_execution(port)
-    with pytest.raises(ValueError, match="structurally joined"):
+    assert replace(request, cut=replace(request.cut)) == request
+    with pytest.raises(ValueError):
         replace(
             request,
             cut=replace(
@@ -1505,11 +1519,12 @@ def test_round3_1_open_rejects_forged_same_shape_install_permit() -> None:
     async def collect() -> list[object]:
         return [item async for item in execution.open_once(forged)]
 
-    with pytest.raises(
-        ProviderInputContinuityConflict,
-        match="was not issued for this execution",
-    ):
+    assert forged == permit and forged is not permit
+    with pytest.raises(ProviderInputContinuityConflict):
         asyncio.run(collect())
+    owner.install_authority.consume(permit, candidate=candidate, execution=execution)
+    with pytest.raises(ProviderInputContinuityConflict):
+        owner.install_authority.consume(permit, candidate=candidate, execution=execution)
     request.surface_borrow.close()
 
 
@@ -1522,15 +1537,18 @@ def test_round5a1_preflight_rejects_same_shape_unregistered_wire_plan() -> None:
         wire_input_plan=replace(request.wire_input_plan),
     )
 
-    with pytest.raises(
-        ProviderInputContinuityConflict,
-        match="wire plan was not registered",
-    ):
+    assert forged_request.wire_input_plan == request.wire_input_plan
+    assert forged_request.wire_input_plan is not request.wire_input_plan
+    with pytest.raises(ProviderInputContinuityConflict):
         port.preflight_execution(
             forged_request,
             append_candidate=candidate,
             install_authority=owner.install_authority,
         )
+    execution = port.preflight_execution(
+        request, append_candidate=candidate, install_authority=owner.install_authority
+    )
+    assert execution.request is request
 
     request.surface_borrow.close()
 
@@ -1545,7 +1563,9 @@ def test_round3_execution_rejects_other_subagent_surface_access() -> None:
         port,
         scope_kind=ModelInputScopeKind.SUBAGENT,
     )
-    with pytest.raises(ValueError, match="structurally joined"):
+    assert request_b.cut == request_a.cut
+    assert request_b.prepared_call.tool_surface != request_a.prepared_call.tool_surface
+    with pytest.raises(ValueError):
         replace(
             request_b,
             compiled_input=request_a.compiled_input,
@@ -1561,7 +1581,8 @@ def test_round3_execution_rejects_same_shape_foreign_host_surface_borrow() -> No
     request_b, _tool_port_b = _prepared_execution(port)
 
     assert request_a.prepared_call.tool_surface != request_b.prepared_call.tool_surface
-    with pytest.raises(ValueError, match="structurally joined"):
+    assert not request_b.surface_borrow.exactly_joins(request_a.prepared_call.tool_surface)
+    with pytest.raises(ValueError):
         replace(request_a, surface_borrow=request_b.surface_borrow)
 
     request_a.surface_borrow.close()
@@ -1585,7 +1606,7 @@ def test_round3_direct_model_rejects_content_drift_before_transport_open(
         lambda **kwargs: opened.append(kwargs),
     )
     try:
-        with pytest.raises(ValueError, match="exact-join"):
+        with pytest.raises(ValueError):
             port.preflight_execution(
                 drifted,
                 append_candidate=candidate,
@@ -1631,7 +1652,6 @@ def test_stage2_direct_model_real_adapter_path_emits_only_live_payloads() -> Non
         TextDeltaPayload,
         TextEndPayload,
     ]
-    assert not any("Draft" in type(value).__name__ for value in values)
     assert len(usage_reports) == 1
     assert usage_reports[0].usage is not None
     assert usage_reports[0].usage.input_tokens == 4

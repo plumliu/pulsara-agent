@@ -1,6 +1,7 @@
 """Observable boundaries of the shared ordered-content adapter."""
 
 from hashlib import sha256
+from json import JSONDecodeError
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,7 @@ from pulsara_agent.conversation_kernel.content_parts import (
 )
 from pulsara_agent.conversation_kernel.contracts import BlobContent, InlineContent
 from pulsara_agent.conversation_kernel.repository_errors import ConversationKernelConflict
-from pulsara_agent.identity import random_id
+from pulsara_agent.identity import is_valid_id, random_id
 
 
 class Connection:
@@ -29,10 +30,9 @@ class Connection:
 
     def execute(self, statement, parameters):
         self.calls.append((statement, parameters))
-        if statement.lstrip().startswith("SELECT"):
-            row = next(self.rows)
-            return SimpleNamespace(fetchone=lambda: row, fetchall=lambda: row)
-        return SimpleNamespace(rowcount=2)
+        return SimpleNamespace(
+            fetchone=lambda: next(self.rows), fetchall=lambda: next(self.rows), rowcount=2,
+        )
 
 
 class Publisher:
@@ -105,7 +105,7 @@ def test_publication_preserves_a_single_complete_large_item():
     assert len(accepted) == 1 and accepted[0].value == text
     assert publisher.calls[0]["content"] == text.encode()
     assert connection.calls[0][1][7] is None
-    assert connection.calls[0][1][8].startswith("blob:")
+    assert is_valid_id(connection.calls[0][1][8], "blob")
 
 
 def test_inline_and_blob_decode_agree_and_check_external_byte_integrity():
@@ -119,10 +119,10 @@ def test_inline_and_blob_decode_agree_and_check_external_byte_integrity():
     external = decode_content_part(Connection(rows=[blob, blob]), external_row)
     assert external.value == inline.value
     tampered = dict(blob, body=content.replace(b"text", b"fake"))
-    with pytest.raises(ConversationKernelConflict, match="integrity"):
+    with pytest.raises(ConversationKernelConflict):
         decode_content_part(Connection(rows=[blob, tampered]), external_row)
     foreign = dict(blob, workspace_id=random_id("workspace"))
-    with pytest.raises(ConversationKernelConflict, match="integrity"):
+    with pytest.raises(ConversationKernelConflict):
         decode_content_part(Connection(rows=[blob, foreign]), external_row)
 
 
@@ -131,8 +131,10 @@ def test_data_is_bytes_and_retains_its_actual_media_type():
     part = decode_content_part(Connection(), row("data", value, data_media_type="application/octet-stream", data_codec="binary"))
     assert part.value == value
     assert part.data_media_type == "application/octet-stream"
-    with pytest.raises(ValueError, match="media type"):
+    with pytest.raises(ValueError):
         ContentPart(random_id("block"), 0, "data", value)
+    with pytest.raises(ValueError):
+        ContentPart(random_id("block"), 0, "data", value, data_codec="binary")
 
 
 def test_image_content_reads_the_reference_without_eagerly_loading_asset_bytes():
@@ -143,10 +145,13 @@ def test_image_content_reads_the_reference_without_eagerly_loading_asset_bytes()
     assert connection.calls == []
 
 
-@pytest.mark.parametrize(("kind", "payload"), [("text", b"\xff"), ("object", b"{invalid"), ("object", b"[]")])
-def test_invalid_stored_payload_raises_a_typed_integrity_failure(kind, payload):
-    with pytest.raises(ConversationKernelConflict, match="payload is invalid"):
+@pytest.mark.parametrize(("kind", "payload", "cause"), [
+    ("text", b"\xff", UnicodeDecodeError), ("object", b"{invalid", JSONDecodeError), ("object", b"[]", TypeError),
+])
+def test_invalid_stored_payload_raises_a_typed_integrity_failure(kind, payload, cause):
+    with pytest.raises(ConversationKernelConflict) as failure:
         decode_content_part(Connection(), row(kind, payload))
+    assert isinstance(failure.value.__cause__, cause)
 
 
 def test_read_preserves_gaps_and_tool_order_with_explicit_material_range():
@@ -155,9 +160,8 @@ def test_read_preserves_gaps_and_tool_order_with_explicit_material_range():
     connection = Connection(rows=[rows])
     parts = read_content_parts(connection, queue_item_id=random_id("queue"), ordinal_start=5, ordinal_stop=13)
     assert [part.ordinal for part in parts] == [5, 9, 12]
-    statement, parameters = connection.calls[0]
-    assert "ORDER BY ordinal" in statement
-    assert "LIMIT" not in statement
+    _, parameters = connection.calls[0]
+    assert [part.type for part in parts] == ["text", "tool_call", "text"]
     assert parameters[1:] == (5, 13)
 
 
@@ -166,8 +170,7 @@ def test_queue_transfer_changes_only_its_owner_in_half_open_range():
     connection = Connection()
     assert move_queue_content_parts(connection, queue_item_id=source, entry_id=target,
                                     ordinal_start=2, ordinal_stop=4) == 2
-    statement, parameters = connection.calls[0]
-    assert statement.split("SET", 1)[1].split("WHERE", 1)[0].strip() == "entry_id = %s, queue_item_id = %s"
+    _, parameters = connection.calls[0]
     assert parameters == (target, None, source, 2, 4)
     replacement = random_id("queue")
     move_queue_content_parts(connection, queue_item_id=source, replacement_queue_item_id=replacement)
@@ -175,13 +178,15 @@ def test_queue_transfer_changes_only_its_owner_in_half_open_range():
 
 
 def test_owner_and_ordinal_admission_does_not_allow_ambiguous_or_reverse_moves():
-    with pytest.raises(ValueError, match="exactly one"):
-        read_content_parts(Connection(), entry_id=random_id("entry"), queue_item_id=random_id("queue"))
-    with pytest.raises(ValueError, match="precedes"):
-        move_queue_content_parts(Connection(), queue_item_id=random_id("queue"),
+    connection = Connection()
+    with pytest.raises(ValueError):
+        read_content_parts(connection, entry_id=random_id("entry"), queue_item_id=random_id("queue"))
+    with pytest.raises(ValueError):
+        move_queue_content_parts(connection, queue_item_id=random_id("queue"),
                                  entry_id=random_id("entry"), ordinal_start=4, ordinal_stop=2)
-    with pytest.raises(ValueError, match="assistant entry"):
-        write_content_parts(Connection(), session_id=random_id("session"), workspace_id=random_id("workspace"),
+    with pytest.raises(ValueError):
+        write_content_parts(connection, session_id=random_id("session"), workspace_id=random_id("workspace"),
                             queue_item_id=random_id("queue"), start_ordinal=0, publisher=Publisher(),
                             parts=[ContentPartDraft("tool_call", ToolCallValue("provider-id", "test", {}))])
+    assert not connection.calls
     assert next_content_ordinal(Connection(rows=[{"next_ordinal": 100001}]), entry_id=random_id("entry")) == 100001

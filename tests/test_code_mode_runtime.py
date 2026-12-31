@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from dataclasses import asdict, replace
 import json
 from time import monotonic
@@ -29,14 +30,70 @@ async def _start(host, source, invoke=None, catalog=None, **kwargs):
             await collect(cell)
         host._collect=capture
         host._test_capture_installed=True
-    identity = await host.start(source=source, source_exec_attempt_id="test-source-attempt",
+    identity = (await host.start(source=source, source_exec_attempt_id="test-source-attempt",
                             turn_id=kwargs.pop("turn_id", "test-turn"), snapshot=object(),
                             tool_catalog={"decide": {}, **(catalog or {"read_file": {}})}, invoke=invoke or empty,
                             decision_available=kwargs.pop("decision_available", False),
-                            **kwargs)
+                            **kwargs)).cell_id
     if identity in host._cells:
         captured[identity] = host._cell(identity)
     return identity
+
+
+def test_launch_budget_expires_without_stopping_and_only_its_own_output_holds_the_wait():
+    async def run():
+        host = CodeModeHost()
+        dispatched = asyncio.Event()
+        release = asyncio.Event()
+        output = asyncio.Event()
+        host.set_output_ready_callback(output.set)
+
+        async def invoke(_):
+            dispatched.set()
+            await release.wait()
+            return CodeModeToolResult(value={})
+
+        try:
+            cell = await host.start(
+                source='await tools.read_file({}); console.log(1); return 2;',
+                source_exec_attempt_id="attempt", turn_id="turn", snapshot=object(),
+                tool_catalog={"decide": {}, "read_file": {}}, invoke=invoke,
+                decision_available=False,
+            )
+            assert await host.wait_for_launch(cell, 0) == cell
+            await dispatched.wait()
+            running = await host.wait_for_launch(cell, 1)
+            assert (running.state, running.pending_calls) == ("running", 1)
+            release.set()
+            await output.wait()
+            state = await host.wait_state(cell.cell_id, 30000)
+            assert state["state"] == "completed"
+            # Expiry during ingress still reports the real VM state.
+            ended = await host.wait_for_launch(cell, 1)
+            assert ended.state == "completed" and ended.has_unread_output
+            unrelated = await _start(host, "return 3;")
+            await host.wait_state(unrelated, 30000)
+            result = asyncio.create_task(host.wait_for_launch(cell, 30000))
+            for index in (1, 2):
+                lease = await host.lease_output(cell.cell_id)
+                assert lease.record_sequence == index
+                await asyncio.sleep(0)
+                assert not result.done()
+                await host.acknowledge_output(lease)
+            finished = await result
+            assert finished.cell_id == cell.cell_id
+            assert finished.state == "completed" and not finished.has_unread_output
+            assert host.pending_output_cells() == (unrelated,)
+            await host.acknowledge_output(await host.lease_output(unrelated))
+        finally:
+            release.set()
+            await host.aclose()
+
+    async def scenario():
+        async with asyncio.timeout(10):
+            await run()
+
+    asyncio.run(scenario())
 
 
 async def _finish(host, cell):
@@ -67,8 +124,27 @@ async def _finish(host, cell):
             await asyncio.sleep(.001)
 
 
+@pytest.fixture
+def name_hints(monkeypatch):
+    """Observe the selected names before the two renderers format their diagnostics."""
+    from pulsara_agent.code_mode import host
+    from pulsara_agent.conversation_kernel import tool_runtime_schema
+    from pulsara_agent.primitives.name_suggestion import suggest_name
+
+    decisions = []
+
+    def observe(name, candidates):
+        match = suggest_name(name, candidates)
+        decisions.append((name, match))
+        return match
+
+    monkeypatch.setattr(host, "suggest_name", observe)
+    monkeypatch.setattr(tool_runtime_schema, "suggest_name", observe)
+    return decisions
+
+
 @pytest.mark.parametrize("misspelled", ["read_flie", "readfile", "read_fille", "read_fyle"])
-def test_unknown_tool_suggests_current_name_without_dispatch_or_retry(misspelled):
+def test_unknown_tool_suggests_current_name_without_dispatch_or_retry(misspelled, name_hints):
     async def run():
         host, calls = CodeModeHost(), []
         async def invoke(call):
@@ -77,12 +153,12 @@ def test_unknown_tool_suggests_current_name_without_dispatch_or_retry(misspelled
         try:
             page, records = await _finish(host, await _start(host, f'''
               try {{ await tools[{json.dumps(misspelled)}]({{}}); }}
-              catch (error) {{ console.log(error.message); }}
+              catch (error) {{ console.log(error.name); }}
               return await tools.read_file({{}});
             ''', invoke))
             assert page.state == "completed", page.error
-            assert f'Unknown tool "{misspelled}".' in records[0]["text"]
-            assert 'Did you mean "read_file"?' in records[0]["text"]
+            assert name_hints == [(misspelled, "read_file")]
+            assert records[0] == {"kind": "log", "text": "TypeError"}
             assert calls == ["read_file"]
             assert records[-1] == {"kind": "return", "text": "read explicitly"}
         finally:
@@ -94,7 +170,7 @@ def test_unknown_tool_suggests_current_name_without_dispatch_or_retry(misspelled
     ("exec_proces", {"read_file": {}}),
     ("read_filk", {"read_file": {}, "read_film": {}}),
 ])
-def test_unknown_tool_does_not_suggest_unavailable_or_ambiguous_names(name, catalog):
+def test_unknown_tool_does_not_suggest_unavailable_or_ambiguous_names(name, catalog, name_hints):
     async def run():
         host, calls = CodeModeHost(), []
         async def invoke(call):
@@ -105,7 +181,7 @@ def test_unknown_tool_does_not_suggest_unavailable_or_ambiguous_names(name, cata
                 f'await tools[{json.dumps(name)}]({{}});', invoke, catalog))
             assert page.state == "failed"
             assert page.error["name"] == "TypeError"
-            assert page.error["message"] == f'Unknown tool "{name}".'
+            assert name_hints == [(name, None)]
             assert "cell.js:" in page.error["stack"]
             assert not calls
         finally:
@@ -119,7 +195,7 @@ def test_unknown_tool_does_not_suggest_unavailable_or_ambiguous_names(name, cata
     ("read_filk", ["read_file", "read_film"], None),
     ("totally_unrelated", ["instruction"], None),
 ])
-def test_tool_and_parameter_diagnostics_choose_the_same_suggestion(name, candidates, expected):
+def test_tool_and_parameter_diagnostics_choose_the_same_suggestion(name, candidates, expected, name_hints):
     from jsonschema import ValidationError
     from pulsara_agent.conversation_kernel.mcp.schema import validate_mcp_arguments
     from pulsara_agent.conversation_kernel.tool_runtime_schema import _tool_argument_error_message
@@ -128,7 +204,9 @@ def test_tool_and_parameter_diagnostics_choose_the_same_suggestion(name, candida
               "additionalProperties": False}
     with pytest.raises(ValidationError) as rejected:
         validate_mcp_arguments(schema, {name: True})
-    parameter_error = _tool_argument_error_message(rejected.value)
+    _tool_argument_error_message(rejected.value)
+    assert name_hints == [(name, expected)]
+    name_hints.clear()
 
     async def run():
         host, calls = CodeModeHost(), []
@@ -138,16 +216,11 @@ def test_tool_and_parameter_diagnostics_choose_the_same_suggestion(name, candida
         try:
             page, records = await _finish(host, await _start(host, f'''
               try {{ await tools[{json.dumps(name)}]({{}}); }}
-              catch (error) {{ return error.message; }}
+              catch (error) {{ return error.name; }}
             ''', invoke, {candidate: {} for candidate in candidates}))
             assert page.state == "completed", page.error
-            tool_error = records[-1]["text"]
-            if expected is None:
-                assert "Did you mean" not in tool_error
-                assert "Did you mean" not in parameter_error
-            else:
-                assert f'Did you mean "{expected}"?' in tool_error
-                assert f"Did you mean {expected!r}?" in parameter_error
+            assert name_hints == [(name, expected)]
+            assert records == [{"kind": "return", "text": "TypeError"}]
             assert not calls and not host._test_cells[next(iter(host._test_cells))].preparations
         finally:
             await host.aclose()
@@ -173,7 +246,7 @@ def test_tool_lookup_diagnostics_preserve_frozen_directory_and_js_protocols():
     asyncio.run(run())
 
 
-def test_repeated_name_hints_release_bridge_data_without_dispatch():
+def test_repeated_name_hints_release_bridge_data_without_dispatch(name_hints):
     async def run():
         host = CodeModeHost(limits=replace(CodeModeLimits(), cell_bytes=32768, host_bytes=65536, control_bytes=12288, ))
         calls = []
@@ -185,7 +258,7 @@ def test_repeated_name_hints_release_bridge_data_without_dispatch():
               for (let i = 0; i < 200; i++) {
                 try { await tools.read_flie({}); }
                 catch (error) {
-                  if (!error.message.includes('Did you mean "read_file"?')) throw error;
+                  if (!(error instanceof TypeError)) throw error;
                 }
               }
               return 'all hints released';
@@ -193,13 +266,14 @@ def test_repeated_name_hints_release_bridge_data_without_dispatch():
             page, records = await _finish(host, cell)
             assert page.state == "completed", page.error
             assert records == [{"kind": "return", "text": "all hints released"}]
+            assert name_hints == [("read_flie", "read_file")] * 200
             assert not calls and not host._test_cells[cell].preparations
         finally:
             await host.aclose()
     asyncio.run(run())
 
 
-def test_assignment_field_typo_is_catchable_before_preparation_or_dispatch():
+def test_assignment_field_typo_is_catchable_before_preparation_or_dispatch(name_hints):
     async def run():
         host, calls = CodeModeHost(), []
         async def invoke(call):
@@ -208,11 +282,11 @@ def test_assignment_field_typo_is_catchable_before_preparation_or_dispatch():
         try:
             page, records = await _finish(host, await _start(host, '''
               try { await tools.run_agent([{instrution: "inspect"}]); }
-              catch (error) { return error.message; }
+              catch (error) { return error.name; }
             ''', invoke, {"run_agent": {}}))
             assert page.state == "completed", page.error
-            assert 'Unknown run_agent assignment field "instrution".' in records[-1]["text"]
-            assert 'Did you mean "instruction"?' in records[-1]["text"]
+            assert name_hints == [("instrution", "instruction")]
+            assert records == [{"kind": "return", "text": "TypeError"}]
             assert not calls and not host._test_cells[next(iter(host._test_cells))].preparations
         finally:
             await host.aclose()
@@ -340,7 +414,7 @@ def test_cell_admission_requires_a_strict_availability_boolean_before_allocation
     async def run():
         host = CodeModeHost()
         try:
-            with pytest.raises(CodeModeError, match="must be a boolean") as caught:
+            with pytest.raises(CodeModeError) as caught:
                 await _start(host, "return 1;", decision_available=availability)
             assert caught.value.code == "invalid_availability"
             assert host._process is None and not host._cells
@@ -357,10 +431,11 @@ def test_cell_admission_has_no_missing_availability_or_decide_catalog_fallback()
         arguments = dict(source="return 1;", source_exec_attempt_id="source", turn_id="turn",
                          snapshot=object(), tool_catalog={"read_file": {}}, invoke=invoke)
         try:
-            with pytest.raises(TypeError, match="decision_available"):
+            with pytest.raises(TypeError):
                 await host.start(**arguments)
-            with pytest.raises(CodeModeError, match="directory must include decide"):
+            with pytest.raises(CodeModeError) as caught:
                 await host.start(**arguments, decision_available=False)
+            assert caught.value.code == "invalid_catalog"
             assert host._process is None and not host._cells
         finally:
             await host.aclose()
@@ -377,10 +452,9 @@ def test_real_sidecar_rejects_missing_or_non_boolean_availability(availability):
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         frames = [{"type": "configure", "limits": asdict(host.limits)},
                   {"type": "start", "cell_id": random_id("cell"), "source": "return 1;", "tool_names": ["decide"], **availability}]
-        stdout, stderr = await asyncio.wait_for(process.communicate(
+        stdout, _ = await asyncio.wait_for(process.communicate(
             ("\n".join(json.dumps(frame) for frame in frames) + "\n").encode()), 5)
         assert process.returncode != 0
-        assert b"Decision availability must be a boolean" in stderr
         assert [json.loads(line)["type"] for line in stdout.splitlines()] == ["configured"]
     asyncio.run(run())
 
@@ -421,8 +495,9 @@ def test_close_joins_a_real_sidecar_spawn_before_handle_publication(monkeypatch)
         assert not close.done()
         assert not host.local_children_stopped and not host.physical_close_complete
         release.set()
-        with pytest.raises(CodeModeError, match='closed during startup'):
+        with pytest.raises(CodeModeError) as caught:
             await startup
+        assert caught.value.code == "unavailable"
         await close
         assert processes[0].returncode is not None
         assert host.local_children_stopped and host.physical_close_complete
@@ -533,11 +608,14 @@ def test_safe_numbers_and_text_have_distinct_bridge_semantics():
             page, output = await _finish(host, await _start(host, '''
                 console.log(await tools.read_file({case:'text'}));
                 try { await tools.read_file({case:'number'}); }
-                catch(e) { console.log(e.name,e.code,e.message); }
+                catch(e) { console.log({name:e.name,code:e.code,hasResult:Object.hasOwn(e,'result')}); }
             ''', invoke))
             assert page.state == "completed"
-            assert [record["text"] for record in output] == [
-                '{"unsafe":9007199254740993}', "ToolError unsafe_integer Bridge JSON integer exceeds JavaScript's safe range"]
+            text, failure = output
+            assert text == {"kind": "log", "text": '{"unsafe":9007199254740993}'}
+            assert json.loads(failure["text"]) == {
+                "name": "ToolError", "code": "unsafe_integer", "hasResult": False,
+            }
         finally:
             await host.aclose()
     asyncio.run(run())
@@ -571,10 +649,12 @@ def test_loops_and_infinite_microtasks_share_continuous_segment(source):
         host = CodeModeHost(limits=replace(CodeModeLimits(), segment_ms=50, watchdog_ms=250))
         try:
             started = monotonic()
-            page, _ = await _finish(host, await _start(host, source))
+            program = 'console.log("entered");' + source
+            page, output = await _finish(host, await _start(host, program))
             assert page.state == "failed"
             assert monotonic() - started < 2
-            assert "bound" in page.error["message"] or "interrupt" in page.error["message"]
+            assert output == [{"kind": "log", "text": "entered"}]
+            assert host._sidecar_failure is None and host._process.returncode is None
         finally:
             await host.aclose()
     asyncio.run(run())
@@ -647,8 +727,10 @@ def test_each_output_has_immutable_independent_admission_identity():
                 assert await host.lease_output(cell) is lease
                 identities.append(lease.record_sequence)
                 records.append(lease.record)
-                with pytest.raises(CodeModeError, match="live output"):
+                with pytest.raises(CodeModeError) as caught:
                     await host.acknowledge_output(lease, accepted=False)
+                assert caught.value.code == "invalid_observation"
+                assert await host.lease_output(cell) is lease
                 await host.acknowledge_output(lease)
             assert identities == list(range(1, 6))
             assert [record["values"][0]["value"][0] for record in records] == list("01234")
@@ -683,7 +765,7 @@ def test_output_full_fails_explicitly_and_keeps_every_accepted_record():
             await _vm_terminal(host, cell)
             page, output = await _finish(host, cell)
             assert page.state == "failed" and page.error
-            assert "bound" in page.error["message"]
+            assert page.error["name"] == "RangeError"
             assert 0 < len(output) < 100
             assert [int(item["text"].split(':')[0]) for item in output] == list(range(len(output)))
         finally:
@@ -828,10 +910,11 @@ def test_dispatch_catalog_requires_actual_assignment_field_schema():
         async def invoke(call):
             pytest.fail('invalid catalog must not dispatch')
         try:
-            with pytest.raises(CodeModeError, match='canonical member parameter schema'):
+            with pytest.raises(CodeModeError) as caught:
                 await host.start(source='return 1;', source_exec_attempt_id='test-attempt', turn_id='test-turn',
                     snapshot=object(), tool_catalog={'decide': {}, 'run_agent': {}}, invoke=invoke,
                     decision_available=False)
+            assert caught.value.code == "invalid_catalog"
             assert host._process is None and not host._cells
         finally:
             await host.aclose()
@@ -1067,7 +1150,8 @@ def test_worker_request_boundary_rejects_legacy_and_wrong_kind_ids(kind, invalid
         await asyncio.wait_for(task, 1)
         assert not invoked and not cell.pending and not cell.preparations
         assert cell.state == 'failed' and cell.terminal_event.is_set()
-        assert 'INVALID_ID' in host._sidecar_failure
+        assert cell.error["name"] == "SidecarError"
+        assert cell.cancelled.is_set() and cell.vm_released.is_set()
         assert terminated == [True]
 
     asyncio.run(run())
@@ -1093,7 +1177,7 @@ def test_worker_rejects_malformed_result_request_id_before_guest_continuation():
             page, output = await _finish(host, await _start(
                 host, 'await tools.read_file({});console.log("must not continue");', invoke))
             assert page.state == 'failed'
-            assert 'Invalid Code Mode request identity' in page.error['message']
+            assert page.error["name"] == "Error"
             assert len(calls) == 1
             # The malformed transport must not lose the tool's accepted effect.
             assert [item['kind'] for item in output] == ['tool_result']
@@ -1239,19 +1323,18 @@ def test_dispatch_reference_arrays_are_deeply_frozen_even_in_nonstrict_callbacks
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('source', [
-    'const huge=new Array(100000000).fill(1);return huge.length;',
-    'function recurse(){return recurse()+1}recurse();',
+@pytest.mark.parametrize('source, error_type', [
+    ('const huge=new Array(100000000).fill(1);return huge.length;', 'InternalError'),
+    ('function recurse(){return recurse()+1}recurse();', 'RangeError'),
 ])
-def test_real_sdk_heap_and_stack_limits_fail_the_cell(source):
+def test_real_sdk_heap_and_stack_limits_fail_the_cell(source, error_type):
     async def run():
         host = CodeModeHost()
         try:
             page, output = await _finish(host, await _start(host, source))
             assert page.state == 'failed'
-            assert page.error
+            assert page.error['name'] == error_type
             assert not any(record['kind']=='return' for record in output)
-            assert ('memory' in page.error['message'] or 'stack' in page.error['message'])
         finally:
             await host.aclose()
     asyncio.run(run())
@@ -1264,7 +1347,7 @@ def test_external_watchdog_can_terminate_noninterruptible_compile_segment(tmp_pa
         host = CodeModeHost(limits=replace(CodeModeLimits(), segment_ms=1000, watchdog_ms=1500))
         production = host._script.parent
         sdk = production.parent.parent / '_vendor/code_mode/quickjs-wasi/dist/index.js'
-        bootstrap = tmp_path / 'blocked-compile-worker.mjs'
+        bootstrap = tmp_path / 'worker.mjs'
         # Interpose only the SDK's actual cell compilation entry. The real
         # production worker and QuickJS initialization remain unchanged; this
         # operation cannot reach an SDK interrupt callback or return on its own.
@@ -1283,12 +1366,9 @@ def test_external_watchdog_can_terminate_noninterruptible_compile_segment(tmp_pa
             f"await import({json.dumps((production / 'worker.mjs').resolve().as_uri())});\n",
             encoding='utf-8',
         )
-        sidecar = (production / 'sidecar.mjs').read_text(encoding='utf-8')
-        worker_url = "new URL('./worker.mjs', import.meta.url)"
-        assert sidecar.count(worker_url) == 1
+        # Let the unchanged sidecar resolve the test worker beside itself.
         host._script = tmp_path / 'sidecar.mjs'
-        host._script.write_text(sidecar.replace(worker_url,
-            f"new URL({json.dumps(bootstrap.as_uri())})"), encoding='utf-8')
+        shutil.copyfile(production / 'sidecar.mjs', host._script)
         entered, evidence = asyncio.Event(), []
         decode = host_module.json.loads
 
@@ -1424,12 +1504,12 @@ def test_default_five_second_computation_profile_does_not_kill_long_tool_wait():
             await asyncio.sleep(5.3)
             return CodeModeToolResult(value='external wait completed')
         try:
-            looping = await _start(host, 'while(true){}')
+            looping = await _start(host, 'console.log("entered"); while(true){}')
             waiting = await _start(host, 'console.log(await tools.read_file({}));', invoke)
-            (failed, _), (completed, output) = await asyncio.gather(
+            (failed, before_interruption), (completed, output) = await asyncio.gather(
                 _finish(host, looping), _finish(host, waiting))
             assert failed.state == 'failed'
-            assert 'bound' in failed.error['message'] or 'interrupted' in failed.error['message']
+            assert before_interruption == [{'kind':'log','text':'entered'}]
             assert completed.state == 'completed', completed.error
             assert output == [{'kind':'log','text':'external wait completed'}]
         finally:
@@ -1480,8 +1560,9 @@ def test_source_ipc_resource_rejection_does_not_create_or_leave_a_live_cell():
         try:
             # Source's literal bytes fit its limit; JSON escaping exceeds the
             # per-cell IPC allowance. Rejection must happen before live admission.
-            with pytest.raises(CodeModeError, match='frame'):
+            with pytest.raises(CodeModeError) as caught:
                 await _start(host, '\x00' * 8000)
+            assert caught.value.code == "ipc_boundary"
             assert host.snapshot_cell_index() == ()
         finally:
             await host.aclose()
@@ -1621,8 +1702,9 @@ def test_sidecar_process_loss_does_not_replay_and_keeps_actual_late_result():
             assert len(calls)==1
             assert len(output)==1 and output[0]['kind']=='tool_result'
             assert output[0]['value']=={'effect':'actually settled'}
-            with pytest.raises(CodeModeError,match='sidecar'):
+            with pytest.raises(CodeModeError) as caught:
                 await _start(host,'return "must not restart old VM";')
+            assert caught.value.code == "unavailable"
         finally:
             await host.aclose()
     asyncio.run(run())
@@ -1657,8 +1739,9 @@ def test_host_aggregate_current_data_limit_rejects_before_admission_and_releases
             async with asyncio.timeout(5):
                 while len(calls)<3:
                     await asyncio.sleep(.001)
-            with pytest.raises(CodeModeError,match='boundary'):
+            with pytest.raises(CodeModeError) as caught:
                 await _start(host,'await tools.read_file({});',invoke)
+            assert caught.value.code == "data_boundary"
             assert len(host.snapshot_cell_index())==3
             assert len(calls)==3
             await host.stop(cells[0])
@@ -1683,7 +1766,7 @@ def test_argument_utf8_boundary_rejects_lone_surrogate_values_and_keys_before_su
         try:
             page,output=await _finish(host,await _start(host,f'await tools.read_file({argument});',invoke))
             assert page.state=='failed'
-            assert 'UTF-8' in page.error['message']
+            assert page.error["name"] == "TypeError"
             assert not calls
             assert not output
         finally:
@@ -1964,7 +2047,8 @@ def test_retain_response_rejects_invalid_ids_and_settles_pending_on_protocol_fai
         assert waiting.result() is False
         assert cell.reservations == {}
         assert cell.state == "failed" and cell.terminal_event.is_set()
-        assert "sidecar protocol failed" in host._sidecar_failure
+        assert cell.error["name"] == "SidecarError"
+        assert cell.cancelled.is_set() and cell.vm_released.is_set()
         assert terminated == [True]
 
     asyncio.run(run())

@@ -135,7 +135,13 @@ def test_search_normalization_retains_order_optional_facts_and_domain_scope(prov
     assert [x["value"]["target"]["url"] for x in result.content] == ["https://EXAMPLE.com/a", "https://sub.example.com/b"]
     assert "title" not in result.content[0]["value"]
     assert result.content[0]["value"]["date"] == "2020-01-01"
-    assert result.content[1]["value"]["snippet"] == {"deepseek": "long", "tavily": "excerpt", "firecrawl": "a\n\n[…]\n\nb", "exa": "a\n\n[…]\n\nb"}[provider]
+    snippet = result.content[1]["value"]["snippet"]
+    if provider in {"firecrawl", "exa"}:
+        first, second = rows[-1]["highlights"]
+        assert snippet.startswith(first) and snippet.endswith(second)
+        assert snippet.removeprefix(first).removesuffix(second).strip()
+    else:
+        assert snippet == rows[-1]["summary" if provider == "deepseek" else "content"]
 
 
 @pytest.mark.parametrize("provider", ["deepseek", "firecrawl", "tavily", "exa"])
@@ -158,22 +164,32 @@ def test_fetch_success_and_explicit_empty_keep_provider_body_and_optional_title(
 def test_fetch_checks_target_failure_and_exa_input_status_separately_from_result_id():
     req = FetchRequest("https://example.com/")
     fc = success("firecrawl")
-    fc["data"]["metadata"].update(statusCode=404, error="blocked page")
-    assert "target page returned HTTP 404" in normalize("firecrawl", req, fc).error
+    fc["data"]["metadata"]["statusCode"] = 404
+    partial = normalize("firecrawl", req, fc)
+    assert partial.content == ({"type": "text", "value": fc["data"]["markdown"]},)
+    assert str(fc["data"]["metadata"]["statusCode"]) in partial.error
+    fc["data"]["metadata"]["error"] = "blocked page"
+    assert "blocked page" in normalize("firecrawl", req, fc).error
     tv = {"results": [], "failed_results": [{"url": req.url, "error": "denied"}]}
     assert "denied" in normalize("tavily", req, tv).error
     exa = success("exa")
-    assert normalize("exa", req, exa).error is None  # doc ID and redirect URL differ legally
+    accepted = normalize("exa", req, exa)
+    assert accepted.error is None  # doc ID and redirect URL differ legally
     exa["statuses"][0]["id"] = "wrong-input"
-    assert "status for requested URL" in normalize("exa", req, exa).error
+    mismatched = normalize("exa", req, exa)
+    assert mismatched.error and mismatched.content == accepted.content
     exa["statuses"][0] = {"id": req.url, "status": "error", "error": {"tag": "CRAWL_FAILED"}}
     partial = normalize("exa", req, exa)
     assert partial.content and "CRAWL_FAILED" in partial.error
     for provider in ("deepseek", "firecrawl", "tavily", "exa"):
         payload = success(provider)
         row = payload["data"] if provider == "firecrawl" else payload["results"][0] if provider in {"tavily", "exa"} else payload
-        row.pop({"deepseek": "content", "firecrawl": "markdown", "tavily": "raw_content", "exa": "text"}[provider])
-        assert "missing requested extracted body" in normalize(provider, req, payload).error
+        field = {"deepseek": "content", "firecrawl": "markdown", "tavily": "raw_content", "exa": "text"}[provider]
+        row.pop(field)
+        missing = normalize(provider, req, payload)
+        assert missing.content == () and field in missing.error
+        row[field] = ""
+        assert normalize(provider, req, payload).error is None
 
 
 def test_anonymous_requests_isolate_saved_client_and_environment_auth_and_stop_on_successful_empty(monkeypatch):
@@ -245,7 +261,8 @@ def test_final_failure_keeps_only_first_useful_partial_and_exactly_scrubs_creden
         assert result["meta"]["status"] == "ERROR" and len(calls) == 3
         assert result["content"][0]["value"]["snippet"] == "useful"
         text = json.dumps(result)
-        assert "test-only-secret" not in text and "diagnostic payload" in text and "HTTP 503" in text
+        assert "test-only-secret" not in text and "diagnostic payload" in text
+        assert str(httpx.codes.SERVICE_UNAVAILABLE) in result["content"][-1]["value"]
         assert "otherpartial" not in text
     run(check())
 
@@ -379,8 +396,9 @@ def test_deadline_expiry_after_partial_preserves_body_without_dispatching_later_
             result = await WebService(Settings("deepseek"), client).execute("web_fetch", {
                 "target": {"kind": "URL", "url": "https://example.com/"}}, deadline_monotonic=101.0)
         assert len(calls) == 1 and result["meta"]["status"] == "ERROR"
+        assert calls[0].extensions["timeout"] == httpx.Timeout(1.0).as_dict()
         assert result["content"][0]["value"] == "known partial"
-        assert "deadline expired" in result["content"][1]["value"]
+        assert "upstream interrupted" in result["content"][1]["value"]
     run(check())
 
 
@@ -438,13 +456,16 @@ def test_settings_read_failure_retains_legal_target_without_leaking_process_cred
             raise LocalSettingsUnavailable("private parser detail")
     async def check():
         boundary = ProcessCredentialBoundary("process-credential-value")
+        target = {"kind": "URL", "url": "https://example.com/process-credential-value"}
         async with ProcessCredentialBoundAsyncClient(credential_boundary=boundary,
                                                      transport=httpx.MockTransport(lambda req: pytest.fail("no network expected"))) as client:
             result = await WebService(UnavailableSettings(), client, credential_boundary=boundary).execute(
-                "web_fetch", {"target": {"kind": "URL", "url": "https://example.com/process-credential-value"}})
+                "web_fetch", {"target": target})
         assert result["meta"]["status"] == "ERROR"
         assert "process-credential-value" not in json.dumps(result)
-        assert "web settings unavailable" in result["content"][0]["value"]
+        assert result["target"] == boundary.capture_scrub_set().scrub_json(target)
+        assert LocalSettingsUnavailable.__name__ in result["content"][0]["value"]
+        assert "private parser detail" not in json.dumps(result)
     run(check())
 
 
@@ -496,8 +517,10 @@ def test_tavily_real_daily_cap_shape_reports_quota_cause_without_upgrade_actions
             result = await WebService(Settings(), client).execute("web_search", {"query": "x"})
         assert len(calls) == 2 and result["meta"] == {"status": "ERROR"}
         diagnostic = result["content"][0]["value"]
-        assert "Tavily keyless daily quota reached (daily_cap_reached)" in diagnostic
-        assert "API HTTP 429" in diagnostic and "Firecrawl unavailable" in diagnostic
+        assert calls[1].url.host == "api.tavily.com"
+        assert calls[1].headers["X-Tavily-Access-Mode"] == "keyless"
+        assert "daily_cap_reached" in diagnostic and "Firecrawl unavailable" in diagnostic
+        assert str(httpx.codes.TOO_MANY_REQUESTS) in diagnostic
         for upgrade_action in ("next_actions", "agentic_payment", "signup", "sign up", "x402", "Pay for", "API key"):
             assert upgrade_action not in diagnostic
     run(check())

@@ -100,6 +100,7 @@ class _ToolSurfaceOperations:
                     self._subagent,
                     self._memory,
                     self._decision,
+                    self._computer,
                     self._mcp_supervisor,
                     self._capability_reload,
                 )
@@ -297,21 +298,13 @@ class _ToolSurfaceOperations:
             name: _qualified_executor_identity(tool, name)
             for name, tool in self._tools.items()
         }
-        if self._subagent is not None:
-            for name in self._subagent.tool_names:
+        for owner in (self._subagent, self._memory, self._decision, self._computer):
+            if owner is None:
+                continue
+            for name in owner.tool_names:
                 if name in identities:
                     raise RuntimeError("production builtin has multiple executors")
-                identities[name] = _qualified_executor_identity(self._subagent, name)
-        if self._memory is not None:
-            for name in self._memory.tool_names:
-                if name in identities:
-                    raise RuntimeError("production builtin has multiple executors")
-                identities[name] = _qualified_executor_identity(self._memory, name)
-        if self._decision is not None:
-            for name in self._decision.tool_names:
-                if name in identities:
-                    raise RuntimeError("production builtin has multiple executors")
-                identities[name] = _qualified_executor_identity(self._decision, name)
+                identities[name] = _qualified_executor_identity(owner, name)
         return tuple(
             _production_executor_binding(name, identities[name])
             for name in sorted(identities)

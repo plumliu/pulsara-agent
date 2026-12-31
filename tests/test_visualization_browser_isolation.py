@@ -2,18 +2,67 @@
 
 from __future__ import annotations
 
+from functools import cache
+import json
 from pathlib import Path
-import re
+import subprocess
 
 from playwright.sync_api import sync_playwright
 
 
-_CSP = (
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-    "img-src data:; font-src data:; connect-src 'none'; worker-src 'none'; "
-    "frame-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; "
-    "form-action 'none'; navigate-to 'none'"
-)
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+@cache
+def _frame_exports():
+    exports = subprocess.check_output(
+        ["node", "--input-type=module"],
+        input="""
+        import root from './src/pulsara_agent/conversation_kernel/visualization_root.js';
+        import {visualizationFrameMeasurementScript as script} from './frontend/lib/visualization-frame.ts';
+        process.stdout.write(JSON.stringify({selector: 'const visualizationRoot = ' + root, script}));
+        """,
+        cwd=_ROOT,
+        text=True,
+    )
+    return json.loads(exports)
+
+
+@cache
+def _preview_bundle():
+    return subprocess.check_output(
+        ["node", "--input-type=module"],
+        input="""
+        import {build} from 'vite';
+        const entry = process.cwd() + '/test-visualization.js';
+        const [{output}] = await build({
+          configFile: false, logLevel: 'silent', publicDir: false,
+          define: {'process.env.NODE_ENV': JSON.stringify('production')},
+          plugins: [{name: 'test-visualization', resolveId: id => id === entry ? id : null,
+            load: id => id === entry ? `
+              import {createElement} from 'react';
+              import {createRoot} from 'react-dom/client';
+              import {InlineVisualization} from './components/inline-visualization';
+              import {ToastStack} from './components/overlays';
+              export {htmlPreviewShell} from './components/sandboxed-html-preview';
+              export function toast(element, onDismiss) {
+                const toasts = [{id: 1, tone: 'success', title: 'Sent', detail: 'Delivered to local service.'}];
+                createRoot(element).render(createElement(ToastStack, {toasts, onDismiss}));
+              }
+              export function mount(element, onRead) {
+                createRoot(element).render(createElement(InlineVisualization, {
+                  entryId: 'entry', items: [{ordinal: 0, state: 'READY', contentDigest: 'demo', contentSize: 1}],
+                  onRead
+                }));
+              }
+            ` : null}],
+          build: {write: false, lib: {entry, formats: ['iife'], name: 'Preview'}}
+        });
+        process.stdout.write(output.find(item => item.type === 'chunk').code);
+        """,
+        cwd=_ROOT / "frontend",
+        text=True,
+    )
 
 
 def test_visualization_srcdoc_keeps_parent_and_network_isolated() -> None:
@@ -35,23 +84,29 @@ def test_visualization_srcdoc_keeps_parent_and_network_isolated() -> None:
               <img src="https://example.invalid/chart.png">
               <script>
                 document.body.dataset.scriptRan = 'yes';
-                try { parent.document.querySelector('#secret').remove(); } catch (_) {}
+                try { top.document.querySelector('#secret').remove(); } catch (_) {}
+                try { void parent.document; document.body.dataset.parentReadable = 'yes'; } catch (_) {}
                 fetch('https://example.invalid/collect').catch(() => {});
                 try { window.open('https://example.invalid/popup'); } catch (_) {}
                 try { top.location.href = 'https://example.invalid/top'; } catch (_) {}
-                try { location.href = 'https://example.invalid/self'; } catch (_) {}
               </script>
             </body></html>"""
+            page.add_script_tag(content=_preview_bundle())
             page.locator("#mount").evaluate(
                 "(mount, value) => { const frame = document.createElement('iframe'); "
                 "frame.setAttribute('sandbox', 'allow-scripts'); "
-                "frame.referrerPolicy = 'no-referrer'; frame.srcdoc = value; "
+                "frame.referrerPolicy = 'no-referrer'; frame.srcdoc = Preview.htmlPreviewShell({html:value}); "
                 "mount.appendChild(frame); }",
-                f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{_CSP}">' + payload,
+                payload,
             )
-            page.wait_for_timeout(1000)
+            inner = page.frame_locator("#mount iframe").frame_locator("iframe")
+            assert inner.locator("#demo").inner_text() == "safe chart"
+            assert inner.locator("body").get_attribute("data-script-ran") == "yes"
+            assert inner.locator("body").get_attribute("data-parent-readable") is None
             assert page.locator("#secret").inner_text() == "parent-private"
-            assert page.locator("#mount iframe").count() == 1
+            chart = page.frames[-1]
+            with page.expect_event("framenavigated", predicate=lambda frame: frame == chart):
+                chart.evaluate("location.href = 'https://example.invalid/self'")
             assert popups == []
             assert requests == []
             assert page.locator("#mount iframe").count() == 1
@@ -64,20 +119,7 @@ def test_visualization_srcdoc_keeps_parent_and_network_isolated() -> None:
 
 
 def test_measurement_script_ignores_hidden_roots_and_remeasures_dynamic_marker() -> None:
-    source = (
-        Path(__file__).resolve().parents[1] / "frontend/lib/visualization-frame.ts"
-    ).read_text(encoding="utf-8")
-    match = re.search(
-        r"export const visualizationFrameMeasurementScript = `(<script>.*?</script>)`;",
-        source,
-        re.DOTALL,
-    )
-    assert match is not None
-    script = match.group(1).replace(
-        "${visualizationRoot.toString()}",
-        (Path(__file__).resolve().parents[1] / "src/pulsara_agent/conversation_kernel/visualization_root.js")
-        .read_text().replace("export default ", "", 1),
-    )
+    script = _frame_exports()["script"]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -132,10 +174,7 @@ def test_measurement_script_ignores_hidden_roots_and_remeasures_dynamic_marker()
 
 
 def test_automatic_main_requires_complete_unambiguous_visible_content() -> None:
-    selector = (
-        Path(__file__).resolve().parents[1]
-        / "src/pulsara_agent/conversation_kernel/visualization_root.js"
-    ).read_text().replace("export default ", "", 1)
+    selector = _frame_exports()["selector"]
     base = '<main id="chart" style="width:320px;height:180px">chart</main>'
     cases = [
         (base, "chart"),
@@ -168,8 +207,7 @@ def test_automatic_main_requires_complete_unambiguous_visible_content() -> None:
 
 
 def test_ordinary_div_uses_natural_document_bounds_and_preserves_author_spacing() -> None:
-    root = Path(__file__).resolve().parents[1]
-    selector = (root / "src/pulsara_agent/conversation_kernel/visualization_root.js").read_text().replace("export default ", "", 1)
+    selector = _frame_exports()["selector"]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -211,10 +249,7 @@ def test_ordinary_div_uses_natural_document_bounds_and_preserves_author_spacing(
 
 
 def test_ordinary_div_remeasures_expansion_and_keeps_overflow_reachable() -> None:
-    root = Path(__file__).resolve().parents[1]
-    selector = (root / "src/pulsara_agent/conversation_kernel/visualization_root.js").read_text().replace("export default ", "", 1)
-    source = (root / "frontend/lib/visualization-frame.ts").read_text()
-    script = re.search(r"export const visualizationFrameMeasurementScript = `(<script>.*?</script>)`;", source, re.DOTALL).group(1).replace("${visualizationRoot.toString()}", selector)
+    script = _frame_exports()["script"]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -279,11 +314,7 @@ def test_ordinary_div_remeasures_expansion_and_keeps_overflow_reachable() -> Non
 
 
 def test_automatic_crop_stays_in_page_mode_after_real_interaction_overflow() -> None:
-    root = Path(__file__).resolve().parents[1]
-    selector = (root / "src/pulsara_agent/conversation_kernel/visualization_root.js").read_text().replace("export default ", "", 1)
-    source = (root / "frontend/lib/visualization-frame.ts").read_text()
-    script = re.search(r"export const visualizationFrameMeasurementScript = `(<script>.*?</script>)`;", source, re.DOTALL).group(1)
-    script = script.replace("${visualizationRoot.toString()}", selector)
+    script = _frame_exports()["script"]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -335,10 +366,7 @@ def test_automatic_crop_stays_in_page_mode_after_real_interaction_overflow() -> 
 
 
 def test_color_and_contained_hover_transitions_keep_crop_throughout_interaction() -> None:
-    root = Path(__file__).resolve().parents[1]
-    selector = (root / "src/pulsara_agent/conversation_kernel/visualization_root.js").read_text().replace("export default ", "", 1)
-    source = (root / "frontend/lib/visualization-frame.ts").read_text()
-    script = re.search(r"export const visualizationFrameMeasurementScript = `(<script>.*?</script>)`;", source, re.DOTALL).group(1).replace("${visualizationRoot.toString()}", selector)
+    script = _frame_exports()["script"]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -402,10 +430,7 @@ def test_color_and_contained_hover_transitions_keep_crop_throughout_interaction(
 
 
 def test_crop_recovers_after_zoom_viewport_and_retained_gallery_switch() -> None:
-    root = Path(__file__).resolve().parents[1]
-    selector = (root / "src/pulsara_agent/conversation_kernel/visualization_root.js").read_text().replace("export default ", "", 1)
-    source = (root / "frontend/lib/visualization-frame.ts").read_text()
-    script = re.search(r"export const visualizationFrameMeasurementScript = `(<script>.*?</script>)`;", source, re.DOTALL).group(1).replace("${visualizationRoot.toString()}", selector)
+    script = _frame_exports()["script"]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -443,10 +468,7 @@ def test_crop_recovers_after_zoom_viewport_and_retained_gallery_switch() -> None
 
 
 def test_hover_growing_root_does_not_oscillate_between_crop_and_scroll() -> None:
-    root = Path(__file__).resolve().parents[1]
-    selector = (root / "src/pulsara_agent/conversation_kernel/visualization_root.js").read_text().replace("export default ", "", 1)
-    source = (root / "frontend/lib/visualization-frame.ts").read_text()
-    script = re.search(r"export const visualizationFrameMeasurementScript = `(<script>.*?</script>)`;", source, re.DOTALL).group(1).replace("${visualizationRoot.toString()}", selector)
+    script = _frame_exports()["script"]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -578,17 +600,27 @@ def test_toast_keeps_its_layout_inside_maximized_visualization() -> None:
         browser = playwright.chromium.launch(headless=True)
         try:
             page = browser.new_page()
-            page.set_content('<style>' + css + '</style><section class="inline-visualization"><dialog><div class="inline-visualization__figure"><button class="inline-visualization__zoom">zoom</button></div><div class="toast-stack" popover="manual"><button class="toast toast--success"><span class="toast-mark">✓</span><span><strong>输入已接受</strong><small>已送达本地服务。</small></span><svg width="11" height="11"></svg></button></div></dialog></section>')
+            page.set_content('<style>' + css + '</style><div id="overlay"></div>'
+                '<section class="inline-visualization"><dialog><div class="inline-visualization__figure">'
+                '<button class="inline-visualization__zoom">zoom</button></div></dialog></section>')
+            page.add_script_tag(content=_preview_bundle())
+            page.evaluate("Preview.toast(document.querySelector('#overlay'), id => window.dismissed = id)")
+            layout = """el => {
+                const style = getComputedStyle(el);
+                return [style.display, style.borderRadius, style.padding, el.clientWidth, el.clientHeight];
+            }"""
+            standalone = page.locator('.toast').evaluate(layout)
             page.locator('dialog').evaluate('el => el.showModal()')
-            page.locator('.toast-stack').evaluate('el => el.showPopover()')
-            toast = page.locator('.toast')
-            assert toast.evaluate('el => getComputedStyle(el).display') == 'grid'
-            assert toast.evaluate('el => getComputedStyle(el).borderRadius') == '11px'
-            assert toast.evaluate('el => getComputedStyle(el).padding') == '9px 10px'
-            geometry = toast.evaluate('el => Array.from(el.children).map(child => child.getBoundingClientRect().left)')
-            assert geometry[0] < geometry[1] < geometry[2]
-            page.locator('.inline-visualization__zoom').focus()
-            assert page.locator('.inline-visualization__zoom').evaluate('el => getComputedStyle(el).padding') == '6px'
+            toast = page.locator('dialog .toast')
+            assert toast.evaluate(layout) == standalone
+            geometry = toast.evaluate('el => Array.from(el.children).map(child => child.getBoundingClientRect())')
+            mark, body, close = geometry
+            assert mark['right'] <= body['left'] < body['right'] <= close['left']
+            zoom = page.locator('.inline-visualization__zoom')
+            zoom.focus()
+            assert zoom.evaluate("el => el === document.activeElement")
+            toast.click()
+            assert page.evaluate("window.dismissed") == 1
         finally:
             browser.close()
 
@@ -686,12 +718,6 @@ def test_hidden_gallery_page_keeps_document_and_animation_without_extending_scro
 
 
 def test_visualization_starts_after_zero_area_workspace_edge_becomes_visible() -> None:
-    source = (
-        Path(__file__).resolve().parents[1] / "frontend/components/inline-visualization.tsx"
-    ).read_text(encoding="utf-8")
-    # Run the production observer with native Chromium intersection delivery.
-    start = source.index("const intersection = new IntersectionObserver(")
-    end = source.index("\n    if (page.current)", start)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -700,20 +726,35 @@ def test_visualization_starts_after_zero_area_workspace_edge_becomes_visible() -
               #pane { position: absolute; top: 0; right: 0; width: 1px;
                       height: 500px; overflow: clip; }
               #surface { width: 320px; border-left: 1px solid; }
-              #preview { width: 319px; height: 500px; }
+              #preview { width: 319px; --visualization-height: 500px; }
             </style><aside id="pane"><div id="surface"><div id="preview"></div></div></aside>""")
+            page.add_script_tag(content=_preview_bundle())
             page.evaluate("""() => {
-              let visible = false;
-              window.observations = [];
-              const update = () => window.observations.push(visible);
-            """ + source[start:end] + """
-              intersection.observe(document.querySelector('#preview'));
+              window.reads = [];
+              Preview.mount(document.querySelector('#preview'), async (entry, ordinal) => {
+                window.reads.push([entry, ordinal]);
+                return '<main>chart</main>';
+              });
             }""")
-            page.wait_for_function("window.observations.length > 0")
-            assert page.evaluate("window.observations.at(-1)") is False
-            page.locator("#pane").evaluate("pane => pane.style.width = '320px'")
-            page.wait_for_function("window.observations.at(-1) === true")
-            page.locator("#pane").evaluate("pane => pane.style.width = '1px'")
-            page.wait_for_function("window.observations.at(-1) === false")
+            # Let the initial zero-area intersection reach the mounted component.
+            page.locator('[data-visualization-ordinal="0"]').evaluate(
+                "el => new Promise(resolve => new IntersectionObserver(([e], observer) => {"
+                "observer.disconnect(); requestAnimationFrame(() => resolve());"
+                "}).observe(el))"
+            )
+            assert page.evaluate("window.reads") == []
+            pane = page.locator("#pane")
+            pane.evaluate("pane => pane.style.width = '320px'")
+            inner = page.frame_locator("#preview iframe").frame_locator("iframe")
+            assert inner.locator("main").inner_text() == "chart"
+            inner.locator('main').evaluate("""el => {
+              const update = () => el.dataset.visible = PulsaraVisualization.getSnapshot().visible;
+              PulsaraVisualization.subscribe(update);
+              update();
+            }""")
+            inner.locator('main[data-visible="true"]').wait_for()
+            pane.evaluate("pane => pane.style.width = '1px'")
+            inner.locator('main[data-visible="false"]').wait_for(state="attached")
+            assert page.evaluate("window.reads") == [["entry", 0]]
         finally:
             browser.close()

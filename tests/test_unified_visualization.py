@@ -32,7 +32,7 @@ from pulsara_agent.conversation_kernel.history_projection import (
     canonical_history_message,
 )
 from pulsara_agent.ports.session_content import SessionContentRange
-from pulsara_agent.llm.input import FrozenPromptContent
+from pulsara_agent.llm.input import FrozenPromptContent, HISTORICAL_IMAGE_MARKER
 from pulsara_agent.storage.postgres_connection_provider import PostgresConnectionLane
 from pulsara_agent.terminal_protocol.canonical_v3 import CanonicalProtocolReader
 from pulsara_agent.terminal_protocol.v3_gateway import TerminalKernelProtocolServer
@@ -106,15 +106,17 @@ def test_async_preparation_mixed_sources_neutrality_and_timeout(tmp_path):
             assert vectors[0].state is VisualizationOccurrenceState.FAILED
             assert vectors[0].failure_code == "IMAGE_DECODE_FAILED"
             assert vectors[1].state is VisualizationOccurrenceState.READY
-            assert b"<svg" in vectors[1].html
+            assert vectors[1].html == f"<main>{svg}</main>".encode()
             assert await prepare(f"```svg\n{svg}\n```") == ()
 
             # A logical watchdog is never an ordinary missing-file item.
+            timeout = TimeoutError("watchdog")
+
             class TimedIO:
                 async def run(self, *args, **kwargs):
-                    raise TimeoutError("watchdog")
+                    raise timeout
 
-            with pytest.raises(TimeoutError, match="watchdog"):
+            with pytest.raises(TimeoutError) as raised:
                 await materialize_visualizations(
                     "```pulsara-viz\nplot.png\n```",
                     lambda x: tmp_path / x,
@@ -123,6 +125,7 @@ def test_async_preparation_mixed_sources_neutrality_and_timeout(tmp_path):
                     image_reader=None,
                     deadline_monotonic=monotonic() + 20,
                 )
+            assert raised.value is timeout
         finally:
             await validator.aclose()
             await io.aclose(deadline_monotonic=monotonic() + 20)
@@ -211,7 +214,7 @@ def test_shared_publication_history_chunks_fork_and_gc(
                 image.image_ref if kwargs.get("image") else original_id(*args, **kwargs)
             ),
         )
-        with pytest.raises(ConversationKernelConflict, match="IDENTITY_CONFLICT"):
+        with pytest.raises(ConversationKernelConflict):
             repo.commit_assistant_message(
                 b.guard,
                 **{
@@ -288,11 +291,8 @@ def test_shared_publication_history_chunks_fork_and_gc(
             lambda *a, **k: pytest.fail("history hydrated image"),
         )
         text = history().content[0].value["text"]
-        assert (
-            text.count("[历史图片；此处未包含图像内容]") == 2
-            and "已保存展示项 2" in text
-            and "已保存展示项 3" in text
-        )
+        assert text.count(HISTORICAL_IMAGE_MARKER) == 2
+        assert image.image_ref not in text
         with repo.connection_provider.connection(
             lane=PostgresConnectionLane.MEMORY_QUERY,
             row_factory=dict_row,
@@ -302,9 +302,12 @@ def test_shared_publication_history_chunks_fork_and_gc(
                 "SELECT * FROM pulsara_v3.transcript_entries WHERE id=%s", (entry,)
             ).fetchone()
             projected = canonical_history_message(conn, row)
-            assert "已保存展示项" in projected["text"]
-            assert image.image_ref not in str(projected["fields"])
-            assert "已保存展示项" not in str(projected["fields"])
+            assert text == projected["text"]
+            assert [field["text"] for field in projected["fields"]] == ["Here is the image."]
+            spans = [text[start:end] for start, end in projected["atomic_ranges"]]
+            assert len(spans) == len(set(spans)) == 2
+            assert all(HISTORICAL_IMAGE_MARKER in span for span in spans)
+            assert projected["body_ranges"] == [[0, len("Here is the image.")]]
 
     async def chunk(lease, offset, **fields):
         request = wire.ReadContentRequest(

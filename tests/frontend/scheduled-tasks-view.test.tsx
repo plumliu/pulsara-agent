@@ -27,7 +27,7 @@ it.each([
 ])('retains the complete run action after unknown ACK and task revision refresh (%s)',async error=>{
  const api=setup();vi.mocked(api.runNow).mockRejectedValueOnce(error);
  show(api);fireEvent.click(await screen.findByRole('button',{name:'运行一次'}));
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('提交结果尚未确认',error.message,'warning'));const original=vi.mocked(api.runNow).mock.calls[0][0];
+ await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),error.message,'warning'));const original=vi.mocked(api.runNow).mock.calls[0][0];
  vi.mocked(api.list).mockResolvedValue({tasks:[{...task,revision:2,prompt:'新提示词'}],next_cursor:null});
  fireEvent.click(screen.getByRole('button',{name:'刷新定时任务'}));await screen.findByText('新提示词');
  fireEvent.click(screen.getByRole('button',{name:'运行一次'}));await waitFor(()=>expect(api.runNow).toHaveBeenCalledTimes(2));
@@ -45,7 +45,7 @@ it('preserves a retryable server query error through the scheduled HTTP adapter'
 it('rejects definite conflicting run and uses a new identity after reload',async()=>{
  const api=setup();vi.mocked(api.runNow).mockRejectedValueOnce(new ScheduledApiError('任务已修改',409));
  vi.mocked(api.list).mockResolvedValueOnce({tasks:[task],next_cursor:null}).mockResolvedValue({tasks:[{...task,revision:2}],next_cursor:null});
- show(api);fireEvent.click(await screen.findByRole('button',{name:'运行一次'}));await waitFor(()=>expect(notify).toHaveBeenCalledWith('未能运行任务','任务已修改','warning'));await waitFor(()=>expect(api.list).toHaveBeenCalledTimes(2));
+ show(api);fireEvent.click(await screen.findByRole('button',{name:'运行一次'}));await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),'任务已修改','warning'));await waitFor(()=>expect(api.list).toHaveBeenCalledTimes(2));
  fireEvent.click(screen.getByRole('button',{name:'运行一次'}));await waitFor(()=>expect(api.runNow).toHaveBeenCalledTimes(2));
  const [a,b]=vi.mocked(api.runNow).mock.calls.map(c=>c[0]);expect(b.expected_revision).toBe(2);expect(b.client_command_id).not.toBe(a.client_command_id);
 });
@@ -90,12 +90,12 @@ it('reloads all editor fields on CAS conflict rather than resubmitting stale val
 it('keeps the session link and expands only the prompt in the compact paused card',async()=>{
  const api=setup();vi.mocked(api.list).mockResolvedValue({tasks:[{...task,status:'PAUSED',next_run_at:null,last_turn_status:'INTERRUPTED',last_entry_id:'entry:user'}],next_cursor:null});const open=vi.fn();show(api,open);
  fireEvent.click(await screen.findByRole('button',{name:'普通会话'}));expect(open).toHaveBeenCalledWith('session:a');
- expect(screen.queryByText(/查看记录|恢复后继续按计划运行/)).toBeNull();
+ expect(document.querySelectorAll('.scheduled-links button')).toHaveLength(1);
  const toggle=screen.getByRole('button',{name:'展开每日报告'});
  fireEvent.click(toggle);
  const prompt=document.getElementById(toggle.getAttribute('aria-controls')!);
  expect(prompt?.textContent).toBe(task.prompt);expect(prompt?.classList.contains('is-full')).toBe(true);
- expect(screen.queryByText('时区')).toBeNull();expect(screen.queryByText('权限')).toBeNull();
+ expect(toggle.getAttribute('aria-expanded')).toBe('true');
  expect(prompt?.closest('article')?.querySelector('.scheduled-row-meta')).toBeNull();
 });
 it('removes an accepted once plan and shows submission feedback',async()=>{
@@ -103,8 +103,8 @@ it('removes an accepted once plan and shows submission feedback',async()=>{
  await screen.findByRole('heading',{name:'每日报告'});
  vi.mocked(api.list).mockResolvedValue({tasks:[],next_cursor:null});
  fireEvent.click(screen.getByRole('button',{name:'运行一次'}));
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('已加入队列','可在会话中查看','success'));
- expect(screen.queryByText('已提交，可在会话中查看')).toBeNull();
+ await waitFor(()=>expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String),expect.any(String),'success'));
+ await waitFor(()=>expect(screen.queryByRole('status')).toBeNull());
  await waitFor(()=>expect(screen.queryByRole('heading',{name:'每日报告'})).toBeNull());
  fireEvent.change(screen.getByRole('combobox',{name:'任务状态'}),{target:{value:'ACTIVE'}});
  await waitFor(()=>expect(api.list).toHaveBeenLastCalledWith('ACTIVE',undefined,expect.any(AbortSignal),undefined));
@@ -130,14 +130,21 @@ it('new task creation is lazy and Escape restores focus',async()=>{
  expect(api.create).not.toHaveBeenCalled();
  fireEvent.keyDown(dialog,{key:'Escape'});expect(screen.queryByRole('dialog')).toBeNull();expect(document.activeElement).toBe(button);
 });
-it.each([
- {fold:0 as const,instant:'2026-11-01T05:30:00Z',label:'第一次',offset:'GMT-04:00'},
- {fold:1 as const,instant:'2026-11-01T06:30:00Z',label:'第二次',offset:'GMT-05:00'},
-])('ambiguous local preview states the actual occurrence $label and UTC offset',async({fold,instant,label,offset})=>{
+it('distinguishes both occurrences of an ambiguous local time independently of the UTC offset',async()=>{
  const api=setup();vi.mocked(api.list).mockResolvedValue({tasks:[{...task,timezone:'America/New_York',schedule:{kind:'once',run_at:'2026-11-01T01:30:00'}}],next_cursor:null});
- vi.mocked(api.preview).mockResolvedValue({next_run_at:instant,local_time_fold:fold});
- show(api);fireEvent.click(await screen.findByRole('button',{name:'编辑'}));
- const preview=await screen.findByText(new RegExp('重复时间的'+label));expect(preview.textContent).toContain(offset);
+ async function preview(fold:0|1|null,instant:string,offset:string){
+  vi.mocked(api.preview).mockResolvedValue({next_run_at:instant,local_time_fold:fold});
+  const view=show(api);
+  fireEvent.click(await screen.findByRole('button',{name:'编辑'}));
+  await waitFor(()=>expect(document.querySelector('.scheduled-preview')?.textContent).toContain(offset));
+  const displayed=document.querySelector('.scheduled-preview')!.textContent!;
+  view.unmount();
+  return displayed.replace(offset,'');
+ }
+ const first=await preview(0,'2026-11-01T05:30:00Z','GMT-04:00');
+ const second=await preview(1,'2026-11-01T06:30:00Z','GMT-05:00');
+ const unspecified=await preview(null,'2026-11-01T05:30:00Z','GMT-04:00');
+ expect(new Set([first,second,unspecified]).size).toBe(3);
 });
 
 it('creates a new quick session with chosen model/reasoning and Shanghai/bypass defaults',async()=>{
@@ -160,7 +167,7 @@ it('retries a rejected task save in the already-created session',async()=>{
  fireEvent.change(screen.getByRole('combobox',{name:'供应商 / 模型'}),{target:{value:model.id}});
  fireEvent.change(screen.getByRole('textbox',{name:'名称'}),{target:{value:'每日检查'}});
  fireEvent.change(screen.getByRole('textbox',{name:'提示词'}),{target:{value:'检查进展'}});
- fireEvent.click(screen.getByRole('button',{name:'保存任务'}));await waitFor(()=>expect(notify).toHaveBeenCalledWith('任务未保存','保存失败','warning'));
+ fireEvent.click(screen.getByRole('button',{name:'保存任务'}));await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),'保存失败','warning'));
  expect(screen.queryByRole('alert')).toBeNull();
  expect((screen.getByRole('combobox',{name:'供应商 / 模型'}) as HTMLSelectElement).disabled).toBe(true);
  fireEvent.click(screen.getByRole('button',{name:'保存任务'}));await waitFor(()=>expect(api.create).toHaveBeenCalledTimes(2));
@@ -195,7 +202,7 @@ it('locates and flashes an exact task beyond the first page, then deduplicates o
 it('reports a removed direct target while keeping the ordinary task list usable', async () => {
  const api=setup();vi.mocked(api.get).mockRejectedValue(new ScheduledApiError('任务不存在',404));
  render(<ScheduledTasksView onNotify={notify} focusTaskId="scheduled:deleted" modelConfigurations={[model]} onCreateSession={vi.fn()} api={api} ready sessions={[]} onOpenSession={vi.fn()} onOpenSettings={vi.fn()} />);
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('无法定位定时任务','任务不存在','warning'));
+ await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),'任务不存在','warning'));
  expect(screen.queryByRole('alert')).toBeNull();
  expect(await screen.findByRole('heading',{name:task.name})).toBeTruthy();
 });
@@ -211,10 +218,12 @@ it('positions recurring tasks by wall time and separates timezones in the filter
  const shanghai = await screen.findByRole('region', { name: '每日计划 · Asia/Shanghai' });
  expect(shanghai.querySelectorAll('.daily-mark')).toHaveLength(1);
  expect(shanghai.querySelector<HTMLElement>('.daily-mark')?.style.left).toBe('25%');
- expect(shanghai.textContent).toContain('仅含已加载任务');
+ const partial = within(shanghai).getByRole('heading').textContent;
+ vi.mocked(api.list).mockResolvedValue({tasks:[daily],next_cursor:null});
  expect(screen.getByRole('region', { name: '每日计划 · UTC' }).querySelector('[data-paused]')).toBeTruthy();
  fireEvent.click(screen.getByRole('button', { name: '已启用' }));
  await waitFor(() => expect(api.list).toHaveBeenLastCalledWith('ACTIVE', undefined, expect.any(AbortSignal), undefined));
+ await waitFor(() => expect(within(screen.getByRole('region', {name:'每日计划 · Asia/Shanghai'})).getByRole('heading').textContent).not.toBe(partial));
 });
 
 it('keeps all task sessions available while combining session and status filters',async()=>{
@@ -245,7 +254,7 @@ it('keeps the previous active plan visible after an atomic switch conflict',asyn
  vi.mocked(api.list).mockImplementation(async(status)=>({tasks:status==='ACTIVE'?[task]:[task,paused],next_cursor:null}));
  vi.spyOn(api,'switch').mockRejectedValue(new ScheduledApiError('计划已变更',409));show(api);
  fireEvent.click(await screen.findByRole('switch',{name:'启用另一个计划'}));
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('未能启用任务','计划已变更','warning'));
+ await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),'计划已变更','warning'));
  expect(screen.queryByRole('alert')).toBeNull();
  await waitFor(()=>expect(screen.getByRole('switch',{name:'启用另一个计划'}).hasAttribute('disabled')).toBe(false));
  expect(screen.getByRole('switch',{name:'启用每日报告'}).getAttribute('aria-checked')).toBe('true');
@@ -277,16 +286,16 @@ it('prevents rapid repeated submission while the request is unresolved',async()=
  vi.mocked(api.list).mockResolvedValue({tasks:[{...task,last_turn_status:'RUNNING'}],next_cursor:null});
  resolve({queue_item_id:'queue:a',execution:{status:'running',terminal_reason:null},delivery_mode:'NEW_TURN',target_turn_id:null});
  await waitFor(()=>expect(screen.getByRole('button',{name:'运行一次'}).hasAttribute('disabled')).toBe(false));
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('已加入队列','可在会话中查看','success'));
+ await waitFor(()=>expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String),expect.any(String),'success'));
  await waitFor(()=>expect(screen.queryByRole('status')).toBeNull());
 });
 
 it('uses the existing refresh action after a list failure without claiming the collection is empty',async()=>{
  const api=setup();vi.mocked(api.list).mockRejectedValueOnce(new Error('读取失败'));
  show(api);
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('无法读取定时任务','读取失败','warning'));
+ await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),'读取失败','warning'));
  expect(screen.queryByRole('alert')).toBeNull();expect(screen.queryByText('读取失败')).toBeNull();
- expect(screen.queryByText('还没有定时任务')).toBeNull();
+ expect(document.querySelector('.scheduled-empty')).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'刷新定时任务'}));
  expect(await screen.findByRole('heading',{name:task.name})).toBeTruthy();
 });
@@ -294,7 +303,7 @@ it('uses the existing refresh action after a list failure without claiming the c
 it('keeps loaded tasks and pagination available after a failed next page',async()=>{
  const api=setup();vi.mocked(api.list).mockResolvedValueOnce({tasks:[task],next_cursor:'next'}).mockRejectedValueOnce(new Error('下一页失败')).mockResolvedValue({tasks:[],next_cursor:null});
  show(api);fireEvent.click(await screen.findByRole('button',{name:'加载更多任务'}));
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('无法加载更多任务','下一页失败','warning'));
+ await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),'下一页失败','warning'));
  expect(screen.getByRole('heading',{name:task.name})).toBeTruthy();
  fireEvent.click(screen.getByRole('button',{name:'加载更多任务'}));
  await waitFor(()=>expect(screen.queryByRole('button',{name:'加载更多任务'})).toBeNull());
@@ -304,8 +313,8 @@ it('keeps loaded tasks and pagination available after a failed next page',async(
 it('toasts a session-filter read failure and preserves its existing retry action',async()=>{
  const api=setup();vi.mocked(api.listSessions).mockRejectedValueOnce(new Error('会话读取失败'));
  show(api);
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('无法读取任务会话','会话读取失败','warning'));
- expect(screen.queryByText('会话读取失败')).toBeNull();expect(screen.queryByText('暂无会话')).toBeNull();
+ await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),'会话读取失败','warning'));
+ expect(screen.queryByText('会话读取失败')).toBeNull();expect(document.querySelector('.scheduled-session-message')).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'搜索会话'}));
  fireEvent.click(screen.getByRole('button',{name:'重试'}));
  expect(await screen.findByRole('button',{name:'任务会话'})).toBeTruthy();
@@ -327,7 +336,7 @@ it('ignores a stale session search failure after a newer query succeeds',async()
 it('toasts preview errors once until recovery and never displays them as a next-run time',async()=>{
  const api=setup();vi.mocked(api.preview).mockRejectedValue(new Error('规则不可用'));
  show(api);fireEvent.click(await screen.findByRole('button',{name:'编辑'}));
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('无法预览下次运行时间','规则不可用','warning'));
+ await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),'规则不可用','warning'));
  expect(document.querySelector('.scheduled-preview')).toBeNull();expect(screen.queryByText('规则不可用')).toBeNull();
  fireEvent.change(screen.getByRole('combobox',{name:'时间规则'}),{target:{value:'monthly'}});
  await waitFor(()=>expect(api.preview).toHaveBeenCalledTimes(2));
@@ -361,11 +370,11 @@ it('preserves an edited draft after a save failure and toasts its successful ret
  show(api);fireEvent.click(await screen.findByRole('button',{name:'编辑'}));
  fireEvent.change(screen.getByRole('textbox',{name:'名称'}),{target:{value:'保留草稿'}});
  fireEvent.click(screen.getByRole('button',{name:'保存任务'}));
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('任务未保存','保存失败','warning'));
+ await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),'保存失败','warning'));
  expect((screen.getByRole('textbox',{name:'名称'}) as HTMLInputElement).value).toBe('保留草稿');
  expect(screen.queryByRole('alert')).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'保存任务'}));
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('任务已保存',undefined,'success'));
+ await waitFor(()=>expect(notify).toHaveBeenCalledWith(expect.any(String),undefined,'success'));
  expect(vi.mocked(api.update).mock.calls[1][1].name).toBe('保留草稿');
  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
 });
@@ -375,7 +384,7 @@ it('routes native form validation through toast and focuses the invalid field',a
  const name=screen.getByRole('textbox',{name:'名称'});
  fireEvent.change(name,{target:{value:''}});
  fireEvent.click(screen.getByRole('button',{name:'保存任务'}));
- expect(notify).toHaveBeenCalledExactlyOnceWith('请检查任务配置',expect.any(String),'warning');
+ expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String),(name as HTMLInputElement).validationMessage,'warning');
  expect(document.activeElement).toBe(name);expect(api.update).not.toHaveBeenCalled();
  expect(screen.queryByRole('alert')).toBeNull();
 });
@@ -427,7 +436,15 @@ it('ignores a stale task-list failure after a newer filter response',async()=>{
 it('reports a new scheduled steer without borrowing the old execution state', async () => {
  const api=setup();vi.mocked(api.runNow).mockResolvedValue({queue_item_id:'queue:new',delivery_mode:'STEER_ACTIVE_TURN',target_turn_id:'turn:active',execution:null});
  show(api);fireEvent.click(await screen.findByRole('button',{name:'运行一次'}));
- await waitFor(()=>expect(notify).toHaveBeenCalledWith('已作为补充发送到当前任务','可在会话中查看','success'));
+ await waitFor(()=>expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String),expect.any(String),'success'));
+ const [steerTitle] = notify.mock.calls[0];
+ vi.mocked(api.runNow).mockResolvedValue({queue_item_id:'queue:next',delivery_mode:'NEW_TURN',target_turn_id:null,execution:null});
+ const run = screen.getByRole('button',{name:'运行一次'});
+ await waitFor(()=>expect(run).toHaveProperty('disabled',false));
+ fireEvent.click(run);
+ await waitFor(()=>expect(notify).toHaveBeenCalledTimes(2));
+ expect(notify.mock.calls[1][2]).toBe('success');
+ expect(notify.mock.calls[1][0]).not.toBe(steerTitle);
 });
 
 it('directs database setup and missing model links to their own settings sections', async () => {

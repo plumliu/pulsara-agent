@@ -95,10 +95,11 @@ def test_deterministic_rejection_and_none_is_not_reissued():
     async def scenario():
         repository = _Repository()
         repository.error = ValueError("permission changed")
-        with pytest.raises(ValueError, match="permission changed"):
+        with pytest.raises(ValueError) as caught:
             await _coordinator(repository).accept_root_intent(
                 _request(), model_resolution_snapshot=object(), cancellation_intent=_intent(),
             )
+        assert caught.value is repository.error
         assert (repository.writes, repository.confirms) == (1, 1)
         assert repository.interruptions == []
     asyncio.run(scenario())
@@ -175,12 +176,14 @@ def test_cancelled_none_does_not_restart_request():
 def test_root_work_finalization_failure_settles_started_turn():
     async def scenario():
         repository = _Repository()
+        failure = RuntimeError("ROOT work activation failed")
         async def finalize(prepared, accepted):
-            raise RuntimeError("ROOT work activation failed")
-        with pytest.raises(RuntimeError, match="ROOT work activation failed"):
+            raise failure
+        with pytest.raises(RuntimeError) as caught:
             await _coordinator(repository, finalize).accept_root_intent(
                 _request(), model_resolution_snapshot=object(), cancellation_intent=_intent(),
             )
+        assert caught.value is failure
         assert repository.interruptions == [("turn", "FOREGROUND_EXECUTION_INTERRUPTED")]
     asyncio.run(scenario())
 
@@ -189,13 +192,15 @@ def test_first_stop_cause_wins_over_concurrent_root_work_failure():
     async def scenario():
         repository = _Repository()
         intent = _intent()
+        failure = RuntimeError("ROOT work activation failed while stopping")
         async def finalize(prepared, accepted):
             intent.install_cause(ForegroundCancellationCause.USER_REQUEST)
-            raise RuntimeError("ROOT work activation failed while stopping")
-        with pytest.raises(RuntimeError, match="while stopping"):
+            raise failure
+        with pytest.raises(RuntimeError) as caught:
             await _coordinator(repository, finalize).accept_root_intent(
                 _request(), model_resolution_snapshot=object(), cancellation_intent=intent,
             )
+        assert caught.value is failure
         assert repository.interruptions == [("turn", "USER_STOPPED")]
     asyncio.run(scenario())
 

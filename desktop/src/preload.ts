@@ -1,5 +1,20 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { BrowserCommand, BrowserEvent, DesktopBrowser } from './browser-contract';
+import type { SystemPermissionBridge, SystemPermissionId } from './system-permissions';
+
+const permissionListeners = new Set<(sessionId: string, id: SystemPermissionId) => void>();
+if (process.isMainFrame) ipcRenderer.on('desktop:permission-required', (_, sessionId, id) => {
+  for (const listener of permissionListeners) listener(sessionId, id);
+});
+const systemPermissions: SystemPermissionBridge = {
+  list: () => ipcRenderer.invoke('desktop:system-permissions'),
+  request: id => ipcRenderer.invoke('desktop:request-system-permission', id),
+  openSettings: id => ipcRenderer.invoke('desktop:open-system-permission', id),
+  onRequired(listener) {
+    permissionListeners.add(listener);
+    return () => { permissionListeners.delete(listener); };
+  },
+};
 
 const browserListeners = new Set<(event: BrowserEvent) => void>();
 const browser: DesktopBrowser = {
@@ -18,6 +33,7 @@ if (process.isMainFrame) ipcRenderer.on('desktop:browser-event', (_event, value:
 });
 
 if (process.isMainFrame) contextBridge.exposeInMainWorld('pulsaraDesktop', {
+  systemPermissions,
   browser,
   platform: process.platform,
   startupSettled: () => ipcRenderer.invoke('desktop:startup-settled'),

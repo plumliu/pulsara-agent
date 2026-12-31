@@ -62,7 +62,7 @@ def test_detail_range_limit_is_checked_before_video_intersection(tmp_path):
     with MediaSource.open(path) as source:
         info = probe_media(source)
         for end in (2.000001, 60):
-            with pytest.raises(MediaError, match="at most 2 seconds") as error:
+            with pytest.raises(MediaError) as error:
                 prepare_frame_plan(source, info, start=0, end=end, mode="detail")
             assert error.value.code == "INVALID_RANGE"
 
@@ -82,17 +82,20 @@ def test_detail_reports_missing_video_prefix_and_tail(tmp_path):
             video_start=Fraction(1),
             video_end=Fraction(6, 5),
         )
-        plan = prepare_frame_plan(source, info, start=0, end=2, mode="detail")
-        result = render_frame_page(
-            source,
-            info,
-            plan,
-            offset=0,
-            count=plan.observation_count,
-            budget=FrameBudget(1_000_000, 3 * 1280 * 720, 3, 3),
-        )
+
+        def render(start, end):
+            plan = prepare_frame_plan(source, info, start=start, end=end, mode="detail")
+            return plan, render_frame_page(
+                source, info, plan, offset=0, count=plan.observation_count,
+                budget=FrameBudget(1_000_000, 3 * 1280 * 720, 3, 3),
+            )
+
+        plan, result = render(0, 2)
+        baseline = set(render(1, 1.2)[1].limitations)
+        prefix = set(render(0, 1.2)[1].limitations) - baseline
+        tail = set(render(1, 2)[1].limitations) - baseline
     assert [item["t"] for item in result.index] == pytest.approx([1, 1.1, 1.19])
     assert plan.requested_range == (0, 2)
     assert tuple(map(float, plan.processed_range)) == (1, 1.2)
-    assert any("starts after" in note for note in result.limitations)
-    assert any("ends before" in note for note in result.limitations)
+    assert prefix and tail and prefix.isdisjoint(tail)
+    assert set(result.limitations) == baseline | prefix | tail

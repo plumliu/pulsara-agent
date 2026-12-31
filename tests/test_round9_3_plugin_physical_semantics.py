@@ -58,6 +58,7 @@ from pulsara_agent.plugins.package_store import ManagedPluginStore
 from pulsara_agent.plugins.skill_producer import PluginSkillDefinitionProducer
 from pulsara_agent.plugins.view import EnabledPluginViewOwner
 from pulsara_agent.process_credential_boundary import (
+    PROCESS_CREDENTIAL_REPLACEMENT,
     ProcessCredentialBoundary,
     ProcessCredentialBoundAsyncClient,
     admit_process_credential_http_operation,
@@ -649,7 +650,10 @@ def test_round9_3_async_gate_cancel_joins_waiter_and_json_preflight_uses_stderr(
     rendered, status = _plugins_command(args, credential_boundary=boundary)
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "Exact package review" in captured.err
+    review, _ = json.JSONDecoder().raw_decode(captured.err[captured.err.index("{"):])
+    assert review["identity"]["plugin_id"] == installed.identity.plugin_id
+    assert review["package_install_id"] == {"visibility": "VISIBLE", "value": installed.package_install_id}
+    assert review["enabled"] is False
     assert json.loads(_render_cli_output(rendered, boundary))["disposition"] == "DECLINED"
     assert status == 1
 
@@ -860,7 +864,17 @@ def test_round9_3_http_gate_releases_after_body_before_response_headers() -> Non
                     ),
                 )
             )
-            await body_received.wait()
+            receipt = asyncio.create_task(body_received.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    (request, receipt), return_when=asyncio.FIRST_COMPLETED
+                )
+                if request in done:
+                    response = await request
+                    pytest.fail(f"Response before local server release: HTTP {response.status_code}")
+            finally:
+                receipt.cancel()
+                await asyncio.gather(receipt, return_exceptions=True)
             rotation = asyncio.create_task(boundary.rotate_async(future))
             await asyncio.sleep(0.05)
             released_before_headers = rotation.done()
@@ -881,7 +895,10 @@ def test_round9_3_http_gate_releases_after_body_before_response_headers() -> Non
 def test_round9_3_http_boundary_only_exempts_frozen_credential_header() -> None:
     active = "synthetic-provider-credential-key"
 
+    received = []
+
     async def handler(request: httpx.Request) -> httpx.Response:
+        received.append(request.content)
         assert request.headers["Authorization"] == f"Bearer {active}"
         return httpx.Response(200, content=b"ok")
 
@@ -898,12 +915,14 @@ def test_round9_3_http_boundary_only_exempts_frozen_credential_header() -> None:
                 content=b"safe model payload",
             )
             assert accepted.status_code == 200
-            with pytest.raises(ValueError, match="protected credential"):
+            with pytest.raises(ValueError) as rejected:
                 await client.post(
                     "https://example.invalid/provider",
                     headers={"Authorization": f"Bearer {active}"},
                     content=active.encode(),
                 )
+            assert active not in str(rejected.value)
+            assert received == [b"safe model payload"]
         finally:
             await client.aclose()
 
@@ -961,9 +980,12 @@ def test_cli_keeps_package_named_dynamic_mcp_values(tmp_path, monkeypatch):
 def test_dynamic_mcp_key_matching_secret_still_rejected():
     from pulsara_agent.process_credential_boundary import ProcessCredentialScrubSet
     scrub = ProcessCredentialScrubSet()
+    payload = {"env": {"package_install_id": "ordinary-env"}}
+    assert scrub.scrub_json(payload) == payload
     scrub.observe("install_id")
-    with pytest.raises(ValueError, match="changed an object key"):
-        scrub.scrub_json({"env": {"package_install_id": "ordinary-env"}})
+    with pytest.raises(ValueError) as rejected:
+        scrub.scrub_json(payload)
+    assert "install_id" not in str(rejected.value)
 
 
 @pytest.mark.parametrize("transport", ["stdio", "http"])
@@ -1013,7 +1035,9 @@ def test_cli_scrubs_secret_in_actual_dynamic_mcp_value(tmp_path, monkeypatch, tr
     assert status == 0
     server = json.loads(_render_cli_output(rendered, boundary))["instances"][0]["summary"]["mcp"]["servers"][0]
     dynamic = server["env"] if transport == "stdio" else server["public_headers"]
-    assert dynamic["PUBLIC_VALUE"] == "prefix-[REDACTED_CREDENTIAL]-suffix"
+    assert dynamic["PUBLIC_VALUE"] == dynamic_map["PUBLIC_VALUE"].replace(
+        "private-token", PROCESS_CREDENTIAL_REPLACEMENT.decode()
+    )
     assert "private-token" not in _render_cli_output(rendered, boundary)
 
 

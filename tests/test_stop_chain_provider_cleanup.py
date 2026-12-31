@@ -1,11 +1,13 @@
 """Stop-plan D1–D3: production consumer/DirectModel owns physical cleanup."""
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from pulsara_agent.conversation_kernel.assembler import ProviderStreamAssembler
 from pulsara_agent.conversation_kernel.direct_model import PreparedKernelModelExecution
 from pulsara_agent.conversation_kernel.live import LiveAgentEventBus
 from pulsara_agent.conversation_kernel.runner import ConversationKernelRunner
@@ -164,9 +166,27 @@ def collect(runner, execution, permit):
     )
 
 
+@pytest.fixture
+def assembly_failures(monkeypatch):
+    failures = []
+    apply = ProviderStreamAssembler.apply
+
+    def observe(assembler, item):
+        try:
+            return apply(assembler, item)
+        except RuntimeError as error:
+            assert isinstance(item, TextDeltaPayload)
+            assert len(item.delta.encode()) == assembler._maximum_completed_bytes + 1
+            failures.append(error)
+            raise
+
+    monkeypatch.setattr(ProviderStreamAssembler, "apply", observe)
+    return failures
+
+
 @pytest.mark.parametrize("cancel_during_close", [False, True])
 def test_assembler_failure_joins_close_before_releasing_execution(
-    monkeypatch, cancel_during_close
+    monkeypatch, cancel_during_close, assembly_failures
 ):
     async def run():
         transport = ControlledTransport(oversized=True)
@@ -189,7 +209,7 @@ def test_assembler_failure_joins_close_before_releasing_execution(
             transport.release_close.set()
             result = (await asyncio.gather(task, return_exceptions=True))[0]
         assert isinstance(result, RuntimeError)
-        assert str(result) == "provider assistant draft exceeds bounded assembly"
+        assert assembly_failures == [result]
         assert runner._active_execution is None
         assert transport.close_count == 1
         borrowed.close.assert_called_once()
@@ -257,10 +277,12 @@ def test_generator_close_exposes_physical_failure(monkeypatch, blocked):
         await anext(stream)
         with pytest.raises(RuntimeError) as caught:
             await stream.aclose()
+        assert transport.close_count == 1
         if blocked:
-            assert str(caught.value) == "provider physical operation did not exit"
+            assert transport.completion_count == 1
         else:
             assert caught.value is failure
+            assert transport.completion_count == 0
         assert execution.state != "PHYSICALLY_CLOSED"
         borrowed.close.assert_called_once()
         usage.assert_awaited_once()
@@ -270,7 +292,9 @@ def test_generator_close_exposes_physical_failure(monkeypatch, blocked):
 
 
 @pytest.mark.parametrize("primary_kind", ["consumer", "read"])
-def test_primary_error_and_close_error_are_both_preserved(monkeypatch, primary_kind):
+def test_primary_error_and_close_error_are_both_preserved(
+    monkeypatch, primary_kind, assembly_failures
+):
     async def run():
         close_error, read_error = (
             RuntimeError("close failure"),
@@ -285,27 +309,14 @@ def test_primary_error_and_close_error_are_both_preserved(monkeypatch, primary_k
         runner, execution, permit, borrowed, usage = setup_execution(
             monkeypatch, transport
         )
-        captured = []
-        if primary_kind == "consumer":
-            from pulsara_agent.conversation_kernel.assembler import (
-                ProviderStreamAssembler,
-            )
-
-            original = ProviderStreamAssembler.apply
-
-            def observe_error(self, item):
-                try:
-                    return original(self, item)
-                except BaseException as exc:
-                    captured.append(exc)
-                    raise
-
-            monkeypatch.setattr(ProviderStreamAssembler, "apply", observe_error)
-        with pytest.raises((RuntimeError, ValueError)) as caught:
+        expected = RuntimeError if primary_kind == "consumer" else ValueError
+        with pytest.raises(expected) as caught:
             await collect(runner, execution, permit)
-        assert caught.value is (
-            captured[0] if primary_kind == "consumer" else read_error
-        )
+        if primary_kind == "consumer":
+            assert assembly_failures == [caught.value]
+        else:
+            assert caught.value is read_error
+            assert not assembly_failures
         assert caught.value.__cause__ is close_error
         assert runner._active_execution is None
         borrowed.close.assert_called_once()
@@ -380,7 +391,11 @@ def test_normal_completion_and_best_effort_usage_close_once(
         borrowed.close.assert_called_once()
         usage.assert_awaited_once()
         assert usage.call_args.args[-1] is True
-        assert ("provider_usage_observation_failed" in caplog.text) is usage_fails
+        assert any(
+            record.name == PreparedKernelModelExecution.__module__
+            and record.levelno >= logging.WARNING
+            for record in caplog.records
+        ) is usage_fails
 
     asyncio.run(run())
 
@@ -398,16 +413,17 @@ def test_explicit_generator_close_preserves_first_cleanup_cancellation(
         task = asyncio.create_task(stream.aclose())
         try:
             await asyncio.wait_for(transport.closing.wait(), 2)
-            task.cancel("first close cancellation")
+            original = object()
+            task.cancel(original)
             await asyncio.sleep(0)
-            task.cancel("second close cancellation")
+            task.cancel(object())
             await asyncio.sleep(0)
             assert not task.done() and not transport.close_cancelled
         finally:
             transport.release_close.set()
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
-        assert caught.value.args == ("first close cancellation",)
+        assert caught.value.args == (original,)
         assert caught.value.__cause__ is (failure if close_fails else None)
         borrowed.close.assert_called_once()
         usage.assert_awaited_once()
@@ -461,7 +477,7 @@ def test_cancellation_requested_before_usage_submission_prevents_anchor(monkeypa
 
 @pytest.mark.parametrize("consumer_error", [False, True])
 def test_cleanup_task_cancellation_preserves_original_exception(
-    monkeypatch, consumer_error
+    monkeypatch, consumer_error, assembly_failures
 ):
     async def run():
         transport = ControlledTransport(
@@ -477,9 +493,7 @@ def test_cleanup_task_cancellation_preserves_original_exception(
         with pytest.raises(expected) as caught:
             await collect(runner, execution, permit)
         if consumer_error:
-            assert (
-                str(caught.value) == "provider assistant draft exceeds bounded assembly"
-            )
+            assert assembly_failures == [caught.value]
             assert caught.value.__cause__ is original
         else:
             assert caught.value is original
@@ -573,8 +587,6 @@ def test_historical_handled_cancellation_does_not_disable_usage_anchor(monkeypat
 @pytest.mark.parametrize("consumer_error", [False, True])
 def test_existing_primary_cause_survives_cleanup_failure(monkeypatch, consumer_error):
     async def run():
-        from pulsara_agent.conversation_kernel.assembler import ProviderStreamAssembler
-
         primary = ValueError("original failure")
         original_cause = OSError("original underlying failure")
         primary.__cause__ = original_cause
@@ -591,14 +603,15 @@ def test_existing_primary_cause_survives_cleanup_failure(monkeypatch, consumer_e
 
             monkeypatch.setattr(ProviderStreamAssembler, "apply", consume)
         runner, execution, permit, _, _ = setup_execution(monkeypatch, transport)
-        execution._bind_provider_error_scrubber(
-            lambda text: text.replace("secret-fixture", "[redacted]")
-        )
+        def scrub(text):
+            return text.replace("secret-fixture", "[redacted]")
+
+        execution._bind_provider_error_scrubber(scrub)
         with pytest.raises(ValueError) as caught:
             await collect(runner, execution, permit)
         assert caught.value is primary
         assert primary.__cause__ is original_cause
-        assert any("close detail [redacted]" in note for note in primary.__notes__)
+        assert any(scrub(str(secondary)) in note for note in primary.__notes__)
         assert all("secret-fixture" not in note for note in primary.__notes__)
 
     asyncio.run(run())
@@ -612,13 +625,14 @@ def test_existing_cleanup_cause_survives_additional_borrow_failure(monkeypatch):
         transport = ControlledTransport(close_error=close_error)
         transport.release_close.set()
         _, execution, permit, borrowed, _ = setup_execution(monkeypatch, transport)
-        borrowed.close.side_effect = ValueError("borrow release failed")
+        release_error = ValueError("borrow release failed")
+        borrowed.close.side_effect = release_error
         stream = execution.open_once(permit)
         await anext(stream)
         with pytest.raises(RuntimeError) as caught:
             await stream.aclose()
         assert caught.value is close_error
         assert close_error.__cause__ is original_cause
-        assert any("borrow release failed" in note for note in close_error.__notes__)
+        assert any(str(release_error) in note for note in close_error.__notes__)
 
     asyncio.run(run())

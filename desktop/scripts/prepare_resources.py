@@ -656,6 +656,8 @@ def prepare_python_dependencies():
 def prepare_application():
     # Always rebuild local application code, including prompts, bundled Skills
     # and the renderer. Dependency cache hits never authorize an old app wheel.
+    if sys.platform == "darwin":
+        run([ROOT / "native/computer-use/build.sh"])
     with tempfile.TemporaryDirectory(prefix="pulsara-wheel-") as temporary:
         wheels = Path(temporary)
         run(["uv", "build", "--wheel", "--no-build-isolation", "--python",
@@ -734,6 +736,11 @@ def main():
 
 
 def validate_resources():
+    if sys.platform == "darwin":
+        helper = RESOURCES / "bin/pulsara-computer-use"
+        validate_architecture(helper)
+        run(["/usr/bin/codesign", "--verify", "--strict",
+             '-R=identifier "dev.pulsara.desktop.computer-use"', helper])
     target = RESOURCES / "postgres"
     lib, share = pg_layout(target)
     for name, version in (("pg_search", SEARCH_VERSION), ("vector", VECTOR_VERSION)):

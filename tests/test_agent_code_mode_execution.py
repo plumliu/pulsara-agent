@@ -242,7 +242,7 @@ return {finished:true};
             body = text_part_values(message.content)[0]
             assert 'after-source-final' not in body
         if index == 1:
-            payloads = _tool_call('exec_cell', random_id('call'), {'code':code})
+            payloads = _tool_call('exec_cell', random_id('call'), {'code':code, 'yield_time_ms':0})
         else:
             if index == 2:
                 observation = _native_fields(text_part_values(tool_messages[-1].content)[0])
@@ -268,9 +268,9 @@ return {finished:true};
             texts = [record.get('text','') for record in records]
             parsed=[json.loads(text) for text in texts]
             assert {'order':['fast','slow']} in parsed
-            assert any('INVALID_ARGUMENTS' in text for text in texts)
-            assert any('Did you mean \\"read_file\\"?' in text for text in texts)
-            assert any("Did you mean" in str(value) and "limit" in str(value) for value in parsed), parsed
+            assert {'rejected': 'INVALID_ARGUMENTS'} in parsed
+            assert 'read_file' in parsed[0]['tool_hint']
+            assert 'limit' in parsed[1]['parameter_hint']
             assert records[-1]['kind']=='return' and parsed[-1]=={'finished':True}
             assert len(post_diagnostics) == 1 and post_diagnostics[0]['tool_name'] == 'edit_file'
         finally:
@@ -305,7 +305,10 @@ def test_real_host_stop_and_frozen_large_outputs_use_canonical_owners(mode, tmp_
         nonlocal accepted_cell
         index = len(model.requests)
         if index == 1:
-            payloads = _tool_call('exec_cell',random_id('call'),{'code':code})
+            args = {'code': code}
+            if mode == 'stop':
+                args['yield_time_ms'] = 0  # Stop the script while its tool is still in flight.
+            payloads = _tool_call('exec_cell',random_id('call'),args)
         elif index == 2:
             message = next(m for m in reversed(request.compiled_input.messages) if m.role is MessageRole.TOOL_RESULT)
             body = _native_fields(text_part_values(message.content)[0])
@@ -460,7 +463,7 @@ def test_two_cells_and_native_batch_share_leaf_without_serializing_physical_wait
             payloads = ()
             for label,duration in (('A',0.4),('B',0.05)):
                 code = 'await tools.exec_process(' + json.dumps({'command':f'sleep {duration}; printf {label} >> order.txt','yield_time_ms':1000}) + ');return ' + json.dumps(label) + ';'
-                payloads += _tool_call('exec_cell',random_id('call'),{'code':code})
+                payloads += _tool_call('exec_cell',random_id('call'),{'code':code, 'yield_time_ms':0})
         elif index == 2:
             assert len(messages) == 2
             for message in messages:

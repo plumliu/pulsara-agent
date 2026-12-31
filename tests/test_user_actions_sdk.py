@@ -11,7 +11,7 @@ from time import monotonic
 
 import pytest
 
-from pulsara_agent.conversation_kernel.host import KernelHostCore
+from pulsara_agent.conversation_kernel.host import KernelHostCore, KernelHostSession
 from pulsara_agent.conversation_kernel.execution_watchdogs import KernelWatchdogOwner
 from pulsara_agent.identity import random_id
 from pulsara_agent.llm.input import PromptContent
@@ -19,6 +19,7 @@ from pulsara_agent.model_input.contracts import ContextSourceKind
 from pulsara_agent.primitives.permission import PermissionMode
 from pulsara_agent.terminal_process import TerminalProcessOrigin, TerminalRequest
 from pulsara_agent.workspace_identity import HostWorkspaceInput
+from tests.support.sdk_transport import user_action_batches
 from tests.support.model_config import (
     test_model_binding as model_binding,
     test_model_runtime as model_runtime,
@@ -26,21 +27,23 @@ from tests.support.model_config import (
 from tests.test_http413_compaction_sdk import (
     APIS,
     ByteGate,
-    _messages,
     _rows,
     byte_gated_server,
 )
 
 
-def _user_actions(request):
-    observations = []
-    for role, text in _messages(request):
-        if role != "user" or not text.startswith('{"pulsara_runtime_observation":'):
-            continue
-        observation=json.loads(text)["pulsara_runtime_observation"]
-        if observation["source"]=="USER_ACTIONS":
-            observations.append(observation)
-    return observations
+def _observe_host_batches(monkeypatch):
+    batches = []
+    take = KernelHostSession.take_user_actions
+
+    async def observed(session):
+        batch = await take(session)
+        if batch is not None:
+            batches.append(batch)
+        return batch
+
+    monkeypatch.setattr(KernelHostSession, "take_user_actions", observed)
+    return batches
 
 
 def _canonical_rows(session):
@@ -77,6 +80,7 @@ def test_workspace_user_action_is_one_shot_sdk_suffix_without_canonical_write(
     workspace.mkdir()
     (workspace / "original.txt").write_text("This file must not be restored.")
     gate = ByteGate()
+    batches = _observe_host_batches(monkeypatch)
 
     async def run():
         with byte_gated_server(api, gate) as endpoint:
@@ -129,16 +133,17 @@ def test_workspace_user_action_is_one_shot_sdk_suffix_without_canonical_write(
                         source.close()
                 assert _canonical_rows(session) == before
                 assert len(gate.requests) == request_count
+                assert not batches and session._pending_workspace_recreated is not None
 
                 await normal_turn("Continue with the current request.")
                 action_request = gate.requests[-1]
-                observations = _user_actions(action_request)
+                observations = user_action_batches(action_request.document)
                 assert len(observations)==1
-                actions=observations[0]["body"]
-                assert len(actions)==1
-                assert set(actions[0])=={"text"}
-                assert "空目录" in actions[0]["text"] and "原文件未恢复" in actions[0]["text"]
-                assert str(workspace) not in actions[0]["text"]
+                (notice,), = batches
+                assert notice.target is None
+                assert observations[0] == [{"text": notice.text}]
+                assert str(workspace) not in notice.text
+                assert session._pending_workspace_recreated is None
 
                 # Calling restore on an existing directory is a no-op and must
                 # neither repeat the action nor append a CLEARED placeholder.
@@ -146,14 +151,18 @@ def test_workspace_user_action_is_one_shot_sdk_suffix_without_canonical_write(
                 await session.restore_missing_workspace()
                 assert _canonical_rows(session) == after_action
                 await normal_turn("Answer this next independent request.")
-                assert _user_actions(gate.requests[-1]) == observations
+                assert user_action_batches(gate.requests[-1].document) == observations
+                assert batches == [(notice,)]
                 assert len(gate.requests) == request_count + 2
                 entries, events = _canonical_rows(session)
                 assert {row["entry_kind"] for row in entries} == {"USER_MESSAGE", "ASSISTANT_MESSAGE"}
                 assert len(entries) == 2 * len(gate.requests)
-                assert "原文件未恢复" not in " ".join(text for row in entries for text in row["texts"])
-                assert all("Control" not in row["event_type"] for row in events)
-                assert "workspace_recreated" not in json.dumps([row["payload"] for row in events])
+                assert all(notice.text not in text for row in entries for text in row["texts"])
+                assert [row["event_type"] for row in events] == [
+                    "UserMessageAccepted", "AssistantMessageAccepted", "TurnCompleted",
+                ] * len(gate.requests)
+                payloads = json.dumps([row["payload"] for row in events], ensure_ascii=False)
+                assert notice.text not in payloads
             finally:
                 await core.shutdown()
 
@@ -185,6 +194,7 @@ def test_real_process_stop_after_final_notifies_only_next_business_request(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     gate = ByteGate()
+    batches = _observe_host_batches(monkeypatch)
 
     async def run():
         with byte_gated_server(api, gate) as endpoint:
@@ -257,7 +267,7 @@ def test_real_process_stop_after_final_notifies_only_next_business_request(
                 active = asyncio.create_task(normal_turn("Finish the current request now."))
                 await asyncio.wait_for(model_collected.wait(), timeout=30)
                 assert len(gate.requests) == 2
-                assert all(_user_actions(request) == [] for request in gate.requests)
+                assert all(user_action_batches(request.document) == [] for request in gate.requests)
 
                 accepted = await session.request_terminate_background_process(
                     command_id=random_id("command"),
@@ -299,15 +309,18 @@ def test_real_process_stop_after_final_notifies_only_next_business_request(
                 assert session.active_root_turn_id() is None
                 assert len(gate.requests) == 2
                 assert _canonical_rows(session) == before_physical_result
+                assert not batches
+                assert session._pending_process_controls[process_id].result == process
 
                 await normal_turn("Report the current situation briefly.")
                 assert len(gate.requests) == 3
-                observations = _user_actions(gate.requests[-1])
+                observations = user_action_batches(gate.requests[-1].document)
                 assert len(observations) == 1
-                actions=observations[0]["body"]
-                assert len(actions)==1
-                assert actions[0]["target"]=={"kind":"PROCESS","process_id":process_id}
-                assert "用户" in actions[0]["text"] and "停止" in actions[0]["text"]
+                (notice,), = batches
+                assert observations[0] == [{
+                    "text": notice.text, "target": {"kind": "PROCESS", "process_id": process_id},
+                }]
+                assert not session._pending_process_controls
                 assert physical_calls == [process_id]
             finally:
                 release_model.set()

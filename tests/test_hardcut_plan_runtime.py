@@ -78,11 +78,12 @@ def test_open_interactions_have_no_selected_result(kind, arguments):
         continuation_context_binding_revision_id=None, calls=(call,), occurred_at=datetime.now(timezone.utc), actor_id="test",
     )
     assert PreparedPlanToolBatch(**fields).calls[0].result_id is None
-    with pytest.raises(ValueError, match="cannot preinstall"):
+    with pytest.raises(ValueError):
         PreparedPlanToolBatch(**{**fields, "calls": (replace(call, result_id=random_id("result"), result_entry_id=random_id("entry")),)})
-    with pytest.raises(ValueError, match="unselected"):
-        PreparedPlanToolBatch(**{**fields, "calls": (call, replace(call, tool_call_id="other-call"))})
-    with pytest.raises(ValueError, match="continuation union"):
+    other = replace(call, block_id=random_id("block"), tool_call_id="other-call")
+    with pytest.raises(ValueError):
+        PreparedPlanToolBatch(**{**fields, "calls": (call, other)})
+    with pytest.raises(ValueError):
         PreparedPlanToolBatch(**{**fields, "continuation_entry_id": random_id("entry")})
 
 
@@ -94,10 +95,15 @@ def test_revision_stays_on_current_turn_and_approval_requires_complete_successor
     )
     _, continuation, _ = plan_draft_review_semantic_candidate(**fields)
     assert continuation == (None, None, None)
-    with pytest.raises(ValueError, match="continuation union"):
+    with pytest.raises(ValueError):
         plan_draft_review_semantic_candidate(**{**fields, "continuation_turn_id": random_id("turn")})
-    with pytest.raises(ValueError, match="continuation union"):
-        plan_draft_review_semantic_candidate(**{**fields, "decision": PlanDraftDecision.APPROVE, "canonical_prompt": None})
+    approval = {**fields, "decision": PlanDraftDecision.APPROVE, "canonical_prompt": None}
+    with pytest.raises(ValueError):
+        plan_draft_review_semantic_candidate(**approval)
+    successor = dict(continuation_turn_id=random_id("turn"), continuation_entry_id=random_id("entry"),
+                     continuation_context_binding_revision_id=random_id("binding"))
+    _, continuation, _ = plan_draft_review_semantic_candidate(**{**approval, **successor})
+    assert continuation == tuple(successor.values())
 
 
 def test_draft_waiter_can_resolve_before_open_publication():

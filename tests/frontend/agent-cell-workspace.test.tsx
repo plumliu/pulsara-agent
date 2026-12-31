@@ -49,8 +49,8 @@ it('clears a Cell list and pagination when its bound Host is confirmed retired',
   render(<CellList root="root:a" host="host:a" onOpen={() => {}} />);
   expect(await screen.findByText('cell:a')).toBeTruthy();
   fireEvent.click(screen.getByText('加载更多'));
-  expect(await screen.findByText('对象已不可用')).toBeTruthy();
-  expect(screen.queryByText('cell:a')).toBeNull(); expect(screen.queryByText('加载更多')).toBeNull();
+  await screen.findByRole('status');
+  expect(screen.queryByText('cell:a')).toBeNull(); expect(screen.queryByRole('button', {name:'加载更多'})).toBeNull();
 });
 it('keeps a Cell list during a temporary Host service failure', async () => {
   vi.spyOn(agentCellApi, 'cells').mockResolvedValueOnce({ cells: [cell], next_cursor: 'cursor', has_more: true }).mockRejectedValue(new AgentCellError(503, '暂不可用'));
@@ -59,7 +59,6 @@ it('keeps a Cell list during a temporary Host service failure', async () => {
   fireEvent.click(screen.getByText('加载更多'));
   expect(await screen.findByText('暂不可用')).toBeTruthy();
   expect(screen.getByText('cell:a')).toBeTruthy();
-  expect(screen.queryByText('对象已不可用')).toBeNull();
 });
 it('merges growing participation kinds by the exact Agent and Work identities', () => {
   expect(mergeParticipants(
@@ -77,8 +76,8 @@ it('continues canonical source paging after the live graph closes', async () => 
   vi.spyOn(agentCellApi, 'graph').mockImplementation(async (_r, _h, _c, section) => closed ? { status: 'CLOSED', message: '实时工作流视图已关闭' } : page(section, section === 'works' ? [{ agent_id: 'agent:a', work_id:'work:a', work_title:'work:a', status: 'running' }] : []));
   render(<CellSource attempt="attempt:a" root="root:a" host="host:a" cell="cell:a" onGraph={() => {}} />);
   expect(await screen.findByText('const x = 1;')).toBeTruthy();
-  expect(await screen.findByRole('button', { name: '查看协作图' })).toBeTruthy();
-  expect(document.querySelector('.agent-cell-source .file-preview-header')?.textContent).toBe('查看协作图');
+  const graph = await screen.findByRole('button', { name: '查看协作图' });
+  expect(document.querySelector('.agent-cell-source .file-preview-header')?.contains(graph)).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '加载更多' })); closed = true;
   await new Promise(resolve => setTimeout(resolve, 3100));
   await waitFor(() => expect(screen.queryByRole('button', { name: '查看协作图' })).toBeNull());
@@ -160,8 +159,8 @@ it('shows Cell-scoped dependencies without fetching or expanding outside predece
 it('does not present incomplete observation as a complete empty graph', async () => {
   vi.spyOn(agentCellApi, 'graph').mockImplementation(async (_r, _h, _c, section) => page(section, [], 'incomplete'));
   render(<CellGraph root="root:a" host="host:a" cell="cell:a" onAgent={() => {}} onWork={() => {}} />);
-  expect(await screen.findByText('部分参与信息暂不可用')).toBeTruthy();
-  expect(screen.queryByText('暂无子代理编排')).toBeNull();
+  await screen.findByRole('status');
+  expect(document.querySelector('.agent-cell-graph-empty')).toBeNull();
 });
 it('retains a participant name on temporary failure and clears it after confirmed retirement', async () => {
   vi.spyOn(agentCellApi, 'graph').mockImplementation(async (_r, _h, _c, section) => page(section, section === 'participants' ? [{ agent_id: 'agent:a', work_id: null, kinds: ['query'] }] : []));
@@ -169,7 +168,7 @@ it('retains a participant name on temporary failure and clears it after confirme
   render(<CellGraph root="root:a" host="host:a" cell="cell:a" onAgent={() => {}} onWork={() => {}} />);
   expect(await screen.findByText('Researcher')).toBeTruthy();
   await new Promise(resolve => setTimeout(resolve, 3100));
-  expect(await screen.findByText('部分对象暂时无法刷新。')).toBeTruthy();
+  await screen.findByRole('status');
   expect(screen.getByText('Researcher')).toBeTruthy();
   await new Promise(resolve => setTimeout(resolve, 3100));
   await waitFor(() => expect(screen.queryByText('Researcher')).toBeNull());
@@ -183,7 +182,7 @@ it('keeps the graph entry and avoids an empty conclusion when a filtered page ha
   expect(await screen.findByRole('button', { name: '查看协作图' })).toBeTruthy(); source.unmount();
   render(<CellGraph root="root:a" host="host:a" cell="cell:a" onAgent={() => {}} onWork={() => {}} />);
   expect(await screen.findByRole('button', { name: '加载更多' })).toBeTruthy();
-  expect(screen.queryByText('暂无子代理编排')).toBeNull();
+  expect(document.querySelector('.agent-cell-graph-empty')).toBeNull();
 });
 it('rescans expanded graph pages and discovers a later Work after the first page', async () => {
   let added = false;
@@ -196,7 +195,7 @@ it('rescans expanded graph pages and discovers a later Work after the first page
   vi.spyOn(agentCellApi, 'agent').mockImplementation(async (_r, id) => ({ agent: { agent_id: id, title: id, current_work:null, has_running_turn:false, queued_work_count:0 } }));
   render(<CellGraph root="root:a" host="host:a" cell="cell:a" onAgent={() => {}} onWork={() => {}} />);
   expect(await screen.findByText('work:a')).toBeTruthy(); fireEvent.click(screen.getByText('加载更多'));
-  await waitFor(() => expect(screen.queryByText('加载更多')).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', {name:'加载更多'})).toBeNull());
   added = true; await new Promise(resolve => setTimeout(resolve, 3100));
   expect(await screen.findByText('work:b')).toBeTruthy();
 });
@@ -214,7 +213,7 @@ it('retries a Work from a later graph page after a transient detail failure', as
   vi.spyOn(agentCellApi, 'agent').mockImplementation(async (_r, id) => ({ agent: { agent_id: id, title: id, current_work:null, has_running_turn:false, queued_work_count:0 } }));
   render(<CellGraph root="root:a" host="host:a" cell="cell:a" onAgent={() => {}} onWork={() => {}} />);
   expect(await screen.findByText('work:a')).toBeTruthy(); fireEvent.click(screen.getByText('加载更多'));
-  expect(await screen.findByText('部分对象暂时无法刷新。')).toBeTruthy();
+  await screen.findByRole('status');
   await new Promise(resolve => setTimeout(resolve, 3100));
   expect(await screen.findByText('work:b')).toBeTruthy();
 });
@@ -246,8 +245,7 @@ it('preserves the live graph through a temporary refresh failure without calling
  render(<CellGraph root="root:a" host="host:a" cell="cell:a" onAgent={()=>{}} onWork={()=>{}}/>);
  await act(async()=>{});expect(screen.getByText('Researcher')).toBeTruthy();fail=true;
  await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
- expect(screen.getByText('刷新失败：network')).toBeTruthy();expect(screen.getByText('Researcher')).toBeTruthy();
- expect(screen.queryByText('实时工作流视图已关闭')).toBeNull();
+ expect(screen.getByRole('status').textContent).toContain('network');expect(screen.getByText('Researcher')).toBeTruthy();
 });
 
 it('opens historical source with the live graph locator of that exact source attempt only',async()=>{
@@ -261,10 +259,12 @@ it('shows only the running Work title while later Work waits, and keeps message 
     {agent_id:'session:two', title:'Reviewer', current_work:null,queued_work_count:0,has_running_turn:true},
   ],next_cursor:null});
   render(<AgentList root="root:a" onOpen={() => {}} />);
-  expect(await screen.findByText('当前任务：当前调查')).toBeTruthy();
-  expect(screen.getByText('另有 2 项工作排队')).toBeTruthy();
-  expect(screen.getByText('处理中')).toBeTruthy();
-  expect(screen.queryByText('空闲')).toBeNull();
+  const researcher = await screen.findByRole('button', {name:/Researcher/});
+  expect(researcher.textContent).toContain('当前调查');
+  expect(researcher.querySelector('small')?.textContent).toContain('2');
+  const reviewer = screen.getByRole('button', {name:/Reviewer/});
+  expect(reviewer.querySelector('.agent-cell-indicator.is-active')).not.toBeNull();
+  expect(reviewer.querySelector('small')).toBeNull();
 });
 
 it('keeps duplicate Work titles distinct and never substitutes the current Agent task', async () => {

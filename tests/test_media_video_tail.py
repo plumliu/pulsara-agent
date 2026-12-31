@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from dataclasses import replace
 from fractions import Fraction
 import io
-import re
 
 import av
 from PIL import Image
@@ -17,6 +16,7 @@ from pulsara_agent.media.frames import (
     render_frame_page,
 )
 from pulsara_agent.media.source import MediaError, MediaSource, probe_media
+from pulsara_agent.media.worker import MediaWorker
 from tests.test_hardcut_media_contract import _execute
 
 
@@ -129,10 +129,42 @@ def test_valid_intersection_preserves_selection_and_real_intervals(
     assert all(item.position.absolute_time == item.t + 1 for item in selected)
 
 
+@pytest.fixture
+def frame_plans(monkeypatch):
+    plans = []
+    original = MediaWorker.run
+
+    async def observe(self, operation, *args, **kwargs):
+        result = await original(self, operation, *args, **kwargs)
+        if operation is prepare_frame_plan:
+            plans.append(result)
+        return result
+
+    monkeypatch.setattr(MediaWorker, "run", observe)
+    return plans
+
+
+def assert_tail_notice(plans, parts, *, video_end, requested_end, leading_gap):
+    final = plans[-1]
+    assert final.complete and final.video_ended
+    assert all(not plan.complete for plan in plans[:-1])
+    assert (float(final.processed_range[1]), final.requested_range[1]) == (
+        video_end, requested_end,
+    )
+    notices = [part for part in parts[1:] if part.type == "text"]
+    assert parts[-1].type == "text"
+    if leading_gap:
+        prefix, tail = notices
+        assert prefix.value != tail.value
+    else:
+        (tail,) = notices
+    assert parts[-1] is tail
+
+
 @pytest.mark.parametrize("action", ["overview", "detail", "motion"])
 @pytest.mark.parametrize("shift", [0, 2])
 def test_complete_tool_returns_images_and_one_precise_tail_notice(
-    tmp_path, monkeypatch, action, shift
+    tmp_path, monkeypatch, action, shift, frame_plans
 ):
     from pulsara_agent.media import execution
 
@@ -170,15 +202,10 @@ def test_complete_tool_returns_images_and_one_precise_tail_notice(
             max(frame["representative_range"][1] for frame in frames)
             == (shift + 20) / 100
         )
-    tail = [
-        part.value for part in parts if part.type == "text" and "请求尾部" in part.value
-    ]
-    assert len(tail) == 1
-    gap = re.search(r"\[([\d.]+),\s*([\d.]+)\)", tail[0])
-    assert gap is not None
-    assert tuple(map(float, gap.groups())) == ((shift + 20) / 100, 0.5)
-    if shift:
-        assert any(part.type == "text" and "开头缺少" in part.value for part in parts)
+    assert_tail_notice(
+        frame_plans, parts, video_end=(shift + 20) / 100,
+        requested_end=0.5, leading_gap=bool(shift),
+    )
 
 
 @pytest.mark.parametrize("action", ["overview", "detail", "motion"])
@@ -204,7 +231,7 @@ def test_tail_only_tool_request_fails_without_substituting_last_picture(
 
 
 def test_known_endpoint_motion_reports_tail_only_after_its_final_batch(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, frame_plans
 ):
     from pulsara_agent.media import execution
 
@@ -230,15 +257,11 @@ def test_known_endpoint_motion_reports_tail_only_after_its_final_batch(
     assert [frame["t"] for frame in frames] == pytest.approx(
         [float(1 + Fraction(i, 25) - info.timeline_origin) for i in range(4)]
     )
-    notices = [
-        part.value
-        for part in result.content.content
-        if part.type == "text" and "请求尾部" in part.value
-    ]
-    assert len(notices) == 1
-    gap = re.search(r"\[([\d.]+),\s*([\d.]+)\)", notices[0])
-    assert gap is not None
-    assert tuple(map(float, gap.groups())) == (float(info.video_end), info.duration)
+    assert frame_plans[:-1]
+    assert_tail_notice(
+        frame_plans, result.content.content, video_end=float(info.video_end),
+        requested_end=info.duration, leading_gap=info.video_start is not None and info.video_start > 0,
+    )
 
 
 @pytest.mark.parametrize("action", ["overview", "detail", "motion"])
@@ -287,6 +310,6 @@ def test_tail_intersection_does_not_make_an_oversized_detail_request_legal(tmp_p
     path = padded_video(tmp_path / "padded.mkv")
     with MediaSource.open(path) as source:
         info = replace(probe_media(source), duration=3)
-        with pytest.raises(MediaError, match="at most 2 seconds") as error:
+        with pytest.raises(MediaError) as error:
             prepare_frame_plan(source, info, start=0, end=2.1, mode="detail")
     assert error.value.code == "INVALID_RANGE"

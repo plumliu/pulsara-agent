@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { cp, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createPackage, extractFile, listPackage } from '@electron/asar';
 import { getFileMatchers } from 'app-builder-lib/out/fileMatcher';
+
+const frontend = createRequire(path.resolve(__dirname, '../../frontend/package.json'));
+const { JSDOM } = frontend('jsdom');
+const cssTree = frontend('css-tree');
 
 for (const platform of ['win', 'mac', 'linux'] as const) {
 test(`${platform} shell archive keeps only startup fonts and preserves workbench font assets`, async () => {
@@ -25,18 +30,35 @@ test(`${platform} shell archive keeps only startup fonts and preserves workbench
     await createPackage(staging, archive);
     const files = listPackage(archive, { isPack: false }).map(value => value.replaceAll('\\', '/').replace(/^\//, ''));
     const html = extractFile(archive, path.join('assets', 'startup.html')).toString();
-    assert.match(html, /href="startup-fonts.css"/);
-    assert.ok(files.includes('assets/startup-ui/toast.js'));
-    assert.ok(files.includes('assets/startup-ui/toast.css'));
-    assert.match(html, /src="startup-ui\/toast.js"/);
+    const document: Document = new JSDOM(html, {url:'file:///assets/startup.html'}).window.document;
+    const asset = (value: string) => {
+      const url = new URL(value);
+      assert.equal(url.protocol, 'file:');
+      assert.equal(url.host, '');
+      const relative = decodeURIComponent(url.pathname.slice(1));
+      assert.ok(files.includes(relative), `Missing startup resource: ${relative}`);
+      return relative;
+    };
+    const styles = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel~=stylesheet]'), link => asset(link.href));
+    const scripts = Array.from(document.scripts).filter(script => script.src).map(script => asset(script.src));
+    assert.ok(styles.includes('assets/startup-fonts.css'));
+    assert.ok(styles.includes('assets/startup-ui/toast.css'));
+    assert.ok(scripts.includes('assets/startup-ui/toast.js'));
     assert.ok(!files.includes('assets/fonts.css'));
     const css = extractFile(archive, path.join('assets', 'startup-fonts.css')).toString();
-    const startupFonts = [...css.matchAll(/url\("\.\/fonts\/([^"/]+)"\)/g)].map(match => match[1]);
+    const startupFonts: string[] = [];
+    cssTree.walk(cssTree.parse(css), {
+      visit:'Url',
+      enter(this: {atrule?: {name:string}; declaration?: {property:string}}, node: {value:string}) {
+        if (this.atrule?.name === 'font-face' && this.declaration?.property === 'src') {
+          startupFonts.push(asset(new URL(node.value, 'file:///assets/startup-fonts.css').href));
+        }
+      },
+    });
     assert.deepEqual(files.filter(value => value.endsWith('.woff2')).sort(),
-      startupFonts.map(name => 'assets/fonts/' + name).sort());
+      startupFonts.sort());
     for (const name of startupFonts) {
-      assert.deepEqual(extractFile(archive, path.join('assets', 'fonts', name)),
-        await readFile(path.join(root, 'assets/fonts', name)));
+      assert.deepEqual(extractFile(archive, path.normalize(name)), await readFile(path.join(root, name)));
     }
     // A newly introduced workbench font must not silently grow the native shell.
     assert.equal(filter(path.join(root, 'assets/fonts/misans-future.woff2'),

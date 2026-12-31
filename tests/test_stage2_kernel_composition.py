@@ -29,7 +29,6 @@ from pulsara_agent.capability.bundled_skills import (
     EXPECTED_BUNDLED_SKILL_NAMES,
 )
 from pulsara_agent.capability.local_skills import (
-    LOOSE_SKILL_ROOT_ORDER,
     LooseSkillDefinitionProducer,
 )
 from pulsara_agent.capability.provider import SkillProjectionOutput
@@ -254,25 +253,14 @@ def test_kernel_composition_preserves_root_catalog_and_active_skill_prompt(
     composer, binding, _loose = _composer(tmp_path, provider)
     try:
         owner, view = _skill_view(composer)
-        assert owner.source_snapshot.registration.source_contract_fingerprint == (
-            context_fingerprint(
-                "skill-source-contract:v6-local-enablement",
-                {
-                    "producer_kinds": ("LOOSE", "PLUGIN", "BUNDLED"),
-                    "precedence": (
-                        *(item.value for item in LOOSE_SKILL_ROOT_ORDER),
-                        "WORKSPACE_PLUGIN",
-                        "USER_PLUGIN",
-                        "BUNDLED",
-                    ),
-                    "bundled_names": EXPECTED_BUNDLED_SKILL_NAMES,
-                    "local_enablement": (
-                        "exact-path-user-config",
-                        "exact-path-workspace-config",
-                    ),
-                },
-            )
-        )
+        registration = owner.source_snapshot.registration
+        assert registration.source.kind is CapabilitySourceKind.LOCAL_SKILL_CATALOG
+        assert registration.refresh_mode is CapabilitySourceRefreshMode.SAFE_POINT_REFRESHABLE
+        assert {fact.public_name for fact in view.registry_skill_facts
+                if isinstance(fact.origin, BundledSkillOrigin)} == set(EXPECTED_BUNDLED_SKILL_NAMES)
+        review, = (fact for fact in view.registry_skill_facts if fact.public_name == "review")
+        assert review.origin == LooseSkillOrigin(LocalSkillRootKind.WORKSPACE_PULSARA)
+        assert review.skill_path == str(tmp_path / ".pulsara" / "skills" / "review" / "SKILL.md")
         bundled_fact = next(
             item
             for item in view.registry_skill_facts
@@ -340,11 +328,12 @@ def test_enabled_mcp_enters_kernel_resource_activation(
     import pulsara_agent.conversation_kernel.host as kernel_host
 
     activated = False
+    failure = RuntimeError("resource activation observed")
 
     async def observed_activation(_self):
         nonlocal activated
         activated = True
-        raise RuntimeError("resource activation observed")
+        raise failure
 
     monkeypatch.setattr(
         kernel_host.LocalMcpManagementService,
@@ -358,13 +347,14 @@ def test_enabled_mcp_enters_kernel_resource_activation(
 
     async def exercise() -> None:
         try:
-            with pytest.raises(RuntimeError, match="resource activation observed"):
+            with pytest.raises(RuntimeError) as caught:
                 await core.open_session(
                     HostWorkspaceInput(
                         workspace_root=tmp_path,
                         workspace_kind="project",
                     )
                 )
+            assert caught.value is failure
         finally:
             await core.shutdown()
 

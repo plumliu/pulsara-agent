@@ -1,5 +1,6 @@
 """The complete public result is distinct from execution facts and native pages."""
 from contextlib import contextmanager
+import json
 
 import pytest
 
@@ -29,7 +30,8 @@ def test_complete_value_freezes_fields_objects_and_order_without_erasing_null():
                     {"type": "text", "value": "\x00tail\r\n"}]}
     assert "missing" not in public
     assert prepared.result_facts == {"revision": 7}
-    assert "revision" not in project_tool_result_export(public).decode()
+    exported_fields, _ = json.JSONDecoder().raw_decode(project_tool_result_export(public).decode())
+    assert not exported_fields.keys() & prepared.result_facts.keys()
 
 
 @pytest.mark.parametrize("state,expected", [("SUCCESS", "SUCCESS"), ("APPLICATION_ERROR", "ERROR"),
@@ -58,9 +60,20 @@ def test_export_preserves_text_bytes_and_deterministic_structured_projection():
                        ResultPart("target", {"kind": "PATH", "path": "a\nb"}),
                        ResultPart("object", {"b": 2, "a": [1, None]}), ResultPart("text", "after")))
     exported = project_tool_result_export(value).decode()
-    assert '"count": 2' in exported and '"status": "SUCCESS"' in exported
-    assert exported.index("before\r\n") < exported.index(image["image_ref"]) < exported.index('"path":"a\\nb"')
-    assert '{\n  "a": [\n    1,\n    null\n  ],\n  "b": 2\n}\nafter' in exported
+    decoder = json.JSONDecoder()
+    fields, end = decoder.raw_decode(exported)
+    assert fields == {"meta": {"status": "SUCCESS", "count": 2}}
+    prefix = "\nbefore\r\n"
+    assert exported[end:end + len(prefix)] == prefix
+    end += len(prefix)
+    for part in value["content"][1:-1]:
+        item, end = decoder.raw_decode(exported, end)
+        assert item == part["value"]
+        assert exported[end] == "\n"
+        end += 1
+    assert exported[end:] == "after"
+    value["content"][-2]["value"] = {"a": [1, None], "b": 2}
+    assert project_tool_result_export(value).decode() == exported
 
 
 def test_minimal_result_target_rejects_session_next_and_non_result_handles():
@@ -105,15 +118,15 @@ def test_result_reader_requires_actual_accepted_result_and_keeps_internal_facts_
     assert connection.calls[0][1] == (session, workspace, entry)
     assert view.target == target
     row["output_unavailability_reason"] = "BODY_PUBLICATION_UNCONFIRMED"
-    with pytest.raises(ToolOutputContentError, match="UNCONFIRMED"):
+    with pytest.raises(ToolOutputContentError) as unavailable:
         reader.read_result(target)
+    assert unavailable.value.args == (row["output_unavailability_reason"],)
     connection.row = None
     with pytest.raises(KeyError):
         reader.read_result(target)
 
 
 def test_export_preserves_ecmascript_surrogate_code_units_in_json_values():
-    import json
     value = assemble_tool_business_value(public_fields={"data": "\ud800", "ordinary": "中文"},
         content_parts=(ResultPart("object", {"value": "\ud800", "ordinary": "中文"}),), result_state="ERROR")
     exported = project_tool_result_export(value).decode("utf-8")

@@ -31,6 +31,7 @@ it('keeps the pointed world coordinate fixed during wheel zoom and restores the 
   const view = render(<CellGraphMap works={{}} count={1} viewport={viewport}>{content}</CellGraphMap>);
   const surface = screen.getByRole('region', { name: /协作地图/ });
   dimensions(surface);
+  const initial = view.container.querySelector<HTMLElement>('.agent-cell-graph-scale')!.style.transform;
   const wheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100, clientX: 100, clientY: 80 });
   fireEvent(surface, wheel);
   expect(wheel.defaultPrevented).toBe(true);
@@ -39,12 +40,14 @@ it('keeps the pointed world coordinate fixed during wheel zoom and restores the 
   expect(viewport.top + 80 / viewport.zoom!).toBeCloseTo(100);
   expect(screen.getByRole('img', { name: /协作图小地图/ })).toBeTruthy();
   const saved = { ...viewport };
+  const transform = view.container.querySelector<HTMLElement>('.agent-cell-graph-scale')!.style.transform;
+  expect(transform).not.toBe(initial);
   view.unmount();
   const restored = render(<CellGraphMap works={{}} count={1} viewport={viewport}>{content}</CellGraphMap>);
   expect(viewport.left).toBeCloseTo(saved.left);
   expect(viewport.top).toBeCloseTo(saved.top);
   expect(viewport.zoom).toBeCloseTo(saved.zoom!);
-  expect(restored.container.querySelector('.agent-cell-graph-scale')?.getAttribute('style')).toContain(`scale(${saved.zoom})`);
+  expect(restored.container.querySelector<HTMLElement>('.agent-cell-graph-scale')!.style.transform).toBe(transform);
 });
 
 it('pans with the left button on empty space and leaves card clicks and the right button alone', async () => {

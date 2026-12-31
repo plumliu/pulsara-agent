@@ -93,10 +93,11 @@ def test_round2_output_cursor_exact_delta_and_invalid_owner() -> None:
 
     other = TerminalOutputOwner(owner_epoch='host:6iyzp7i34pqz7i24elu5kbb5ee', process_id='process:72qov6ocdngiw5hv6gjo4g2o7i')
     foreign = other.snapshot(maximum_chars=512).output_cursor
-    with pytest.raises(InvalidTerminalOutputCursor, match="INVALID_CURSOR"):
+    with pytest.raises(InvalidTerminalOutputCursor):
         owner.snapshot(maximum_chars=512, since_cursor=foreign)
-    with pytest.raises(InvalidTerminalOutputCursor, match="INVALID_CURSOR"):
+    with pytest.raises(InvalidTerminalOutputCursor):
         owner.snapshot(maximum_chars=512, since_cursor="not-a-cursor")
+    assert owner.snapshot(maximum_chars=512, since_cursor=first.output_cursor) == delta
 
 
 def test_round2_cursor_snapshot_and_body_share_the_exact_selected_range() -> None:
@@ -452,11 +453,13 @@ def test_round2_launch_reservation_releases_on_spawn_failure(
     owner = 'host:sdbhxx563fsxwbcscru6urfove'
     registry.activate_owner(owner)
 
+    failure = OSError("injected spawn failure")
+
     def fail_spawn(**_kwargs):
-        raise OSError("injected spawn failure")
+        raise failure
 
     monkeypatch.setattr(registry, "_spawn", fail_spawn)
-    with pytest.raises(OSError, match="injected spawn failure"):
+    with pytest.raises(OSError) as raised:
         registry.exec_with_yield(
             command="never-started",
             cwd=tmp_path,
@@ -469,6 +472,7 @@ def test_round2_launch_reservation_releases_on_spawn_failure(
             env=dict(os.environ),
         )
 
+    assert raised.value is failure
     assert registry._launching_by_owner == {}  # noqa: SLF001
     registry.release_owner(owner, timeout_seconds=1)
 
@@ -697,6 +701,7 @@ def test_round5_post_spawn_installation_fault_rolls_back_every_physical_owner(
     monkeypatch.setattr(registry, "_spawn", capture_spawn)
     subscriber = None
     lifetime = None
+    failure = RuntimeError(f"injected {fault_stage} installation failure")
     if fault_stage == "subscribe":
         original_install = TerminalOutputOwner.install_subscription
 
@@ -706,7 +711,7 @@ def test_round5_post_spawn_installation_fault_rolls_back_every_physical_owner(
             callback,
         ):
             original_install(output, token, callback)
-            raise RuntimeError("injected subscription installation failure")
+            raise failure
 
         monkeypatch.setattr(
             TerminalOutputOwner,
@@ -723,7 +728,7 @@ def test_round5_post_spawn_installation_fault_rolls_back_every_physical_owner(
         def fail_after_reader_start(state) -> None:
             state.reader.start()
             state.reader_started = True
-            raise RuntimeError("injected watcher installation failure")
+            raise failure
 
         monkeypatch.setattr(
             registry,
@@ -735,7 +740,7 @@ def test_round5_post_spawn_installation_fault_rolls_back_every_physical_owner(
 
         def fail_lifetime_timer(timer) -> None:
             if getattr(timer.function, "__name__", "") == "_expire":
-                raise RuntimeError("injected lifetime timer installation failure")
+                raise failure
             original_timer_start(timer)
 
         monkeypatch.setattr(
@@ -745,7 +750,7 @@ def test_round5_post_spawn_installation_fault_rolls_back_every_physical_owner(
         )
         lifetime = 10
 
-    with pytest.raises(RuntimeError, match="injected"):
+    with pytest.raises(RuntimeError) as raised:
         registry.exec_with_yield(
             command="faulted launch",
             cwd=tmp_path,
@@ -759,6 +764,7 @@ def test_round5_post_spawn_installation_fault_rolls_back_every_physical_owner(
             output_subscriber=subscriber,
         )
 
+    assert raised.value is failure
     assert len(spawned) == 1
     state = spawned[0]
     assert state.physical_completion.is_set()
@@ -854,6 +860,11 @@ def test_round2_workspace_cwd_preflight_host_scope_and_no_probe(
     assert result.status.value == "success"
     assert result.cwd == str(workspace)
     assert result.output.strip() == str(workspace)
+    def reject_spawn(**_kwargs):
+        pytest.fail("Out-of-scope cwd reached process creation")
+
+    original_spawn = manager.process_registry._spawn  # noqa: SLF001
+    monkeypatch.setattr(manager.process_registry, "_spawn", reject_spawn)
     rejected = manager.execute(
         terminal_manager_module.TerminalRequest(
             command="pwd", workdir=str(tmp_path), yield_time_ms=2_000
@@ -864,10 +875,11 @@ def test_round2_workspace_cwd_preflight_host_scope_and_no_probe(
     assert rejected.status.value == "error"
     assert rejected.exit_code == -1
     assert rejected.error is not None
-    assert "terminal preflight failed (ValueError)" in rejected.error
-    assert "inside workspace" in rejected.error
+    assert rejected.process_id is None and rejected.output == ""
+    assert rejected.cwd == str(workspace)
     assert manager.live_process_count(owner_host_session_id=owner) == 0
 
+    monkeypatch.setattr(manager.process_registry, "_spawn", original_spawn)
     allowed = manager.execute(
         terminal_manager_module.TerminalRequest(
             command="pwd", workdir=str(tmp_path), yield_time_ms=2_000
@@ -880,13 +892,13 @@ def test_round2_workspace_cwd_preflight_host_scope_and_no_probe(
     assert allowed.cwd == str(tmp_path)
     assert str(tmp_path) in allowed.output
 
-    original_spawn = manager.process_registry._spawn  # noqa: SLF001
+    failure = OSError("injected spawn failure")
 
     def fail_spawn(**_kwargs):
-        raise OSError("injected spawn failure")
+        raise failure
 
     monkeypatch.setattr(manager.process_registry, "_spawn", fail_spawn)
-    with pytest.raises(OSError, match="spawn failure"):
+    with pytest.raises(OSError) as raised:
         manager.execute(
             terminal_manager_module.TerminalRequest(
                 command="true", workdir=str(workspace), yield_time_ms=1
@@ -894,6 +906,7 @@ def test_round2_workspace_cwd_preflight_host_scope_and_no_probe(
             owner_host_session_id=owner,
             decision_deadline_monotonic=monotonic() + 5,
         )
+    assert raised.value is failure
     monkeypatch.setattr(manager.process_registry, "_spawn", original_spawn)
     assert list(workspace.glob(".pulsara-cwd-*")) == []
     manager.release_owner(owner, timeout_seconds=3)

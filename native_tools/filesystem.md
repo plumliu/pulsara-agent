@@ -492,17 +492,17 @@ next: null
 
 采用本合同后须验证：原生参数仅 target、JS 只接受 PATH；跨工具冻结结果和公开字段完整续接；超长文字／object 中途切分、图片及独立 Target 的顺序；原 tool_result 与后继 NEXT 的连续性；原文件及运行状态变化不回写结果；失败占位、取消与整页未交付不误报完成；来源与实际范围记录不造成第二份正文。本轮仅确定文档合同。
 
-## 2. write_file：创建文本或导出完整工具结果
+## 2. write_file：创建文本、导出完整工具结果或保存原图
 
 ### 2.1 用途与范围
 
-在指定 PATH 创建新文件：content 分支按普通 UTF-8 文本规则写入提供的文字，tool_result_target 分支写入已保存工具结果的完整 UTF-8 文字投影。原生调用与 ROOT Code Mode 的 `tools.write_file` 共用参数、返回值和创建语义；调用角色及权限沿既有入口，不因导出增加访问范围。成功后返回简短说明及必要事实，不回传写入全文。
+原生 `write_file` 和 Code Mode 的 `tools.write_file` 共用同一份参数合同。调用者可在指定 PATH 创建 UTF-8 文本文件、导出完整工具结果的 UTF-8 文字投影，或保存图片资产的原始编码字节。各分支共用文件写入授权、审批、返回值和创建语义。成功后只返回简短说明及必要事实。
 
 保持现有 PATH 支持和权限边界：工作区相对路径、绝对路径及 `~` 路径仍由既有 owner 解析和授权。允许写入的目标可按现有方式创建缺失的父目录；支持绝对路径不等于无条件允许工作区外写入。
 
 write_file 只创建新文件。目标已存在时拒绝，不覆盖、不追加；普通文件、目录、符号链接和悬空符号链接均不能被替换。并发期间目标出现时同样拒绝，继续复用现有原子不覆盖发布机制。不增加 overwrite、append 或其他模式参数。
 
-本节确定 content 与 tool_result_target 两个互斥输入分支；原生结果续读使用第 1.10 节的 read_file NEXT 分支。
+原生结果续读使用第 1.10 节的 read_file NEXT 分支。
 
 ### 2.2 最简参数表
 
@@ -510,9 +510,10 @@ write_file 只创建新文件。目标已存在时拒绝，不覆盖、不追加
 | --- | --- | --- | --- |
 | target | PATH Target | 必填 | `{"kind":"PATH","path":"…"}`；指定要创建的新文件 |
 | content | string | 文本分支必填，无默认值 | 完整的待写入文本；空字符串表示创建空文件 |
-| tool_result_target | 完整工具结果的 SESSION_ENTRY Target | 导出分支必填 | 此前返回的完整 tool_result 引用；导出整份保存结果 |
+| tool_result_target | 完整工具结果的 SESSION_ENTRY Target | 结果导出分支必填 | 此前返回的完整 tool_result 引用，导出整份保存结果 |
+| image_target | IMAGE_REF Target | 原图分支必填 | 已保存的图片项的 value，按原格式写入 |
 
-content 和 tool_result_target 必须且只能提供一个；两个分支都只接受各自列出的字段，混填、都不填、null 或额外字段均拒绝。输入 content 是字符串；返回值的 content 是内容项对象数组。二者承担不同职责，不要求为了统一名称把写入参数也改成数组。
+原生和脚本调用均在 content、tool_result_target、image_target 中恰选一个。混填、都不填、null 或额外字段均拒绝。输入 content 是字符串，返回值的 content 是内容项对象数组。
 
 ```typescript
 type ToolResultTarget = {kind: "SESSION_ENTRY"; entry_id: string};
@@ -521,15 +522,24 @@ interface WriteFilePathContentArgs {
   target: PathTarget;
   content: string;
   tool_result_target?: never;
+  image_target?: never;
 }
 
 interface WriteFilePathToolResultArgs {
   target: PathTarget;
   tool_result_target: ToolResultTarget;
   content?: never;
+  image_target?: never;
 }
 
-type WriteFileArgs = WriteFilePathContentArgs | WriteFilePathToolResultArgs;
+interface WriteImageArgs {
+  target: PathTarget;
+  image_target: {kind: "IMAGE_REF"; image_ref: `image:${string}`};
+  content?: never;
+  tool_result_target?: never;
+}
+
+type WriteFileArgs = WriteFilePathContentArgs | WriteFilePathToolResultArgs | WriteImageArgs;
 ```
 
 content 分支按 UTF-8 编码写入，保留 CRLF、LF 和末尾有／无换行，不进行换行归一化，也不自动补换行或 BOM。若字符串本身以 U+FEFF 开头，该字符照常编码写入。空字符串实际写入 0 字节。
@@ -542,9 +552,11 @@ tool_result_target 的 kind 固定为 SESSION_ENTRY，只含 kind、entry_id；�
 
 导出覆盖该结果的完整确定性文字投影，与模型已读页数无关，不要求先用 NEXT 读完。业务值本身为纯文字时保留其文字字节；结构化结果投影全部公开业务字段及有序正文，不只截取当前页或其中一个字段。text 保留原文字，object 沿共同缩进 JSON 投影，图片保留原位置的 IMAGE_REF 文字引用，不复制图片字节或生成媒体包，也不因当前模型图片能力改变导出内容。内部执行事实不进入公开导出。
 
-tool_result_target 分支按完整投影的 UTF-8 字节写入，不套用 content 分支的 NUL 或二进制扩展名拒绝规则。例如正文含 NUL 时，按其实际投影写入，不删除、替换或截断该字符；目标文件后缀不改变导出编码。两分支共用目标解析与授权、原子不覆盖发布、实际写入及取消结算；返回值和错误语义仍按本章处理。
+tool_result_target 分支按完整投影的 UTF-8 字节写入，不套用 content 分支的 NUL 或二进制扩展名拒绝规则。例如正文含 NUL 时，按其实际投影写入，不删除、替换或截断该字符。目标文件后缀不改变导出编码。
 
 只读取已有保存结果，不重新执行原工具、打开原来源文件或媒体、追取远端下一页或包含尚未产生的输出。导出无法完整取得来源时按错误处理，不发布截短文件；不新增格式选择、恢复游标或自动重试。
+
+image_target 按 [view_image](media.md) 的全局 IMAGE_REF 规则读取并校验原图，必须传完整的 `{kind:"IMAGE_REF",image_ref:…}`。拒绝图片项外壳、观察 ID、路径、坐标和任意字节。文件后缀按实际 MIME 核对，忽略大小写。PNG 用 `.png`，JPEG 用 `.jpg` 或 `.jpeg`，静态 WebP 用 `.webp`。不重拍、不转码。已知图片引用不授予文件写入权限或桌面控制权。Windows 上 PATH 按 Kernel 所在文件系统解析。
 
 ### 2.3 成功返回值与类型
 
@@ -552,7 +564,7 @@ tool_result_target 分支按完整投影的 UTF-8 字节写入，不套用 conte
 | --- | --- | --- |
 | target | PATH Target | 实际创建的文件；工作区内使用相对路径，工作区外使用绝对路径 |
 | meta.status | SUCCESS | 本次文件创建或完整结果导出成功，与来源操作的业务状态分开 |
-| meta.bytes_written | 非负整数 | 此次实际写入的 UTF-8 字节数；包含实际 BOM 字节，空文件为 0 |
+| meta.bytes_written | 非负整数 | 实际写入字节数，文本包含实际 BOM 字节，空文件为 0，原图按已验证的编码字节计 |
 | content | TextPart[] | 简短的创建或导出说明，可包含路径；不回传写入全文 |
 
 删除 files_modified：单文件创建的目标已由 target 表达，不再重复提供一个路径数组。不增加回显全文、行数或其他非必要属性。
@@ -581,7 +593,7 @@ declare function write_file(args: WriteFileArgs): Promise<WriteFilePathSuccess>;
 
 `tools.write_file` 正常完成时返回 WriteFilePathSuccess。走异常通道且确有完整失败业务值时，err.result 为 WriteFilePathFailure；meta 只含 status，实际已知的写入事实进入 content。失败值不返回 bytes_written，不从计划写入的字符串计算属性冒充实际写入事实，也不默认填写 bytes_written:0。
 
-两个分支复用上述返回类型；导出成功的 content 可为“已导出完整工具结果。”，不回显 tool_result_target、来源正文或另加统计。原工具的 ERROR／CANCELLED 结果同样可以导出：文件成功创建时，本次 write_file 为 SUCCESS，导出内容仍保留来源操作的真实业务状态。
+三个分支复用上述返回类型。成功说明可为“已导出完整工具结果。”或“已导出原图。”，不回显来源正文、图片或引用。原工具的 ERROR／CANCELLED 结果同样可以导出。文件成功创建时，本次 write_file 为 SUCCESS，导出内容仍保留来源操作的真实业务状态。
 
 ### 2.4 原生交付与 JS 返回
 
@@ -722,7 +734,31 @@ try {
 }
 ```
 
-### 2.7 错误与取消
+### 2.7 教程：保存已观察的原图
+
+已取得 PNG 图片的 IMAGE_REF 时，可直接调用原生工具。示例中用占位符表示已知图片的完整 ID。
+
+```text
+write_file
+  target: {"kind":"PATH","path":"output/diagram.png"}
+  image_target: {"kind":"IMAGE_REF","image_ref":"image:<图片ID>"}
+```
+
+在已选中窗口的 Cell 中，也可把截图项的 value 传给文件工具。观察本身不创建工作区文件。即使窗口随后改变，输出仍是同一张 PNG。
+
+```javascript
+const shot = await computer.observe({tree: false, screenshot: true})
+const image = shot.content.find(p => p.type === "image")
+if (!image || image.type !== "image") return shot.content
+return await tools.write_file({
+  target: {kind: "PATH", path: "draft.png"},
+  image_target: image.value
+})
+```
+
+图片不可用、内容校验失败、后缀不符或写入被拒绝时，检查错误和目标路径。发布结果不确定时先核实文件，避免重复写入。
+
+### 2.8 错误与取消
 
 错误使用[第 2 节](../archived_docs/PULSARA_NATIVE_TOOL_CONTRACTS_AND_TUTORIAL_DRAFT.zh.md#2-本轮确定的结果表达)的同一合同：meta.status 仅为 ERROR 或 CANCELLED，原因、路径和确有帮助的提示进入 content，不返回 meta.error、`_hint` 或另一组公开错误代码。
 
@@ -780,14 +816,15 @@ write_file 与 edit_file 使用同一提交边界结算取消：提交前取消�
 
 实际写入、确认、结果保存或交付失败时返回 ERROR，content 保留创建事实或不确定性，不自动重新写入，也不把它伪装为普通的“目标未创建”错误。参数或运行时失败没有业务结果时，不伪造 err.result；结果的保存和交付失败沿统一草案处理，不增加公开状态或并列结果字段。
 
-### 2.8 实施核对点
+### 2.9 实施核对点
 
 以下为共同验收要求；已执行范围及结果见[实施计划](../archived_docs/PULSARA_HARD_CUT_IMPLEMENTATION_PLAN.zh.md)与对应验证记录：
 
-- 两个分支的原生与 JS 参数一致；content 与 tool_result_target 恰选一个，混填、都不填及额外字段被拒绝；空 content 可创建空文件。
+- 原生与 JS 调用在 content、tool_result_target 和 image_target 中恰选一个。混填、都不填及额外字段被拒绝。空 content 可创建空文件。
+- image_target 只接受完整 IMAGE_REF，按实际 MIME 核对后缀，逐字节保存原图。缺图、错后缀、撤权或发布前取消时不发布文件。
 - tool_result_target 只导出可读完整工具结果，拒绝 NEXT、普通历史消息及 Cell steer；未读完分页、原业务 ERROR／CANCELLED 不妨碍完整导出，导出状态独立。
-- content 分支保留普通文本校验；导出分支完整写入 UTF-8 投影，不因 NUL 或二进制扩展名拒绝，不删除或替换原字符；目标授权、原子不覆盖及取消边界共用。
-- 结构化值包含全部公开字段和有序正文，图片仅保留引用；不复制原工具结果到本次写入结果，不重执行业务、不读取后续源内容或重新获取图片。
+- content 分支保留普通文本校验。tool_result_target 分支完整写入 UTF-8 投影，不因 NUL 或二进制扩展名拒绝，不删除或替换原字符。
+- tool_result_target 的结构化投影包含全部公开字段和有序正文，图片仅保留引用。不复制原工具结果到本次写入结果，不重执行业务、不读取后续源内容或重新获取图片。
 - 保持路径授权及原子不覆盖创建；已有普通文件、目录、符号链接、悬空链接和并发出现的目标均不被替换。
 - 实际 UTF-8 字节保留 CRLF、LF、末尾换行及显式 U+FEFF；bytes_written 与实际字节一致，无公开文件修订字段。
 - read_file 正文不含被解析的开头 BOM，write_file 不隐式恢复 BOM；脚本显式恢复时按实际字符串编码写入。

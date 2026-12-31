@@ -8,7 +8,9 @@ import json
 import pytest
 
 from pulsara_agent.capability.mcp_management import LocalMcpTarget
+from pulsara_agent.conversation_kernel import native_tool_delivery
 from pulsara_agent.conversation_kernel.tool_outputs import PostgresToolOutputReadPort
+from pulsara_agent.conversation_kernel.tool_permission_prompt import management_permission_prompt
 from pulsara_agent.identity import random_id
 from pulsara_agent.llm.input import MessageRole, PromptContent, join_text_content
 from pulsara_agent.plugins.contracts import InstallLocalPluginRequest, PluginScopeKind
@@ -127,12 +129,12 @@ def test_plugin_disables_only_after_the_current_user_interaction(
             assert not invoked_calls
             (prepared_call,) = prepared_calls
             assert prepared_call is not None
-            assert thaw_json(prepared_call.prepared.intent.target) == target
+            assert prepared_call.prepared.intent.to_dict() == model.arguments
 
             if permission is PermissionMode.ASK_PERMISSIONS:
                 assert card.interaction_kind == "TOOL_CONFIRMATION"
                 assert card.public_options == ("ALLOW", "DENY")
-                assert card.public_prompt.startswith("停用插件")
+                assert card.public_prompt == management_permission_prompt(prepared_call.prepared, workspace)
                 assert target["plugin_path"] in card.public_prompt
                 accepted = await _decide(session, controller, "ALLOW")
                 assert accepted.status == "SUCCEEDED"
@@ -177,28 +179,37 @@ def test_plugin_disables_only_after_the_current_user_interaction(
                 session_id=session.session_id,
                 workspace_id=session.workspace.workspace_key,
             )
-            result = output.read_result(
+            saved = output.read_result(
                 {
                     "kind": "SESSION_ENTRY",
                     "entry_id": row["result_entry_id"],
                 }
-            ).value
-            text = f"已停用插件 {plugin_id}。"
-            assert result == {
-                "target": target,
-                "meta": {"status": "SUCCESS"},
-                "content": ({"type": "text", "value": text},),
-            }
+            )
+            result = saved.value
+            assert set(result) == {"target", "meta", "content"}
+            assert result["target"] == target
+            assert result["meta"] == {"status": "SUCCESS"}
+            part, = result["content"]
+            assert part["type"] == "text" and plugin_id in part["value"]
             (delivered,) = [
                 message
                 for message in model.requests[-1].compiled_input.messages
                 if message.role is MessageRole.TOOL_RESULT
                 and message.tool_call_id == "call:permission"
             ]
+            page = native_tool_delivery.project_native_tool_page(
+                session_id=session.session_id, entry_id=row["result_entry_id"], value=result,
+                image_reader=lambda _ref: pytest.fail("plugin disablement has no image"),
+            )
+            assert page.status == result["meta"]["status"]
+            assert page.page_error is None and page.next is None
+            assert part["value"] in page.body
             native_result = join_text_content(delivered.content)
-            assert "\nmeta:\n  status: SUCCESS\n" in native_result
-            assert text in native_result
-            assert f'"entry_id":"{row["result_entry_id"]}"' in native_result
+            assert row["result_entry_id"] in native_result
+            assert native_result == native_tool_delivery.render_native_tool_page(
+                page, observed_at=saved.observed_at,
+                duration_microseconds=saved.observation_duration_microseconds,
+            )
         finally:
             await core.shutdown()
             if running is not None:

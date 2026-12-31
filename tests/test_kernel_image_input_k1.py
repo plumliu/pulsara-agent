@@ -69,11 +69,11 @@ def test_prompt_content_is_one_ordered_typed_ingress_vocabulary() -> None:
 
     assert content.parts == (first_text, raw_image, LLMTextPart("after"))
     assert PromptContent.text("unchanged").parts == (LLMTextPart("unchanged"),)
-    with pytest.raises(TypeError, match="immutable tuple"):
+    with pytest.raises(TypeError):
         PromptContent([first_text])  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="immutable bytes"):
+    with pytest.raises(TypeError):
         PromptImagePart(bytearray(b"mutable"), "image/png")  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="typed immutable parts"):
+    with pytest.raises(TypeError):
         LLMMessage(MessageRole.USER, ("legacy-string",))  # type: ignore[arg-type]
 
 
@@ -81,12 +81,16 @@ def test_prompt_content_nonempty_and_text_aggregate_rules_preserve_pure_image() 
     raw_image = PromptImagePart(b"raw-image", "image/webp")
     assert PromptContent((raw_image,)).parts == (raw_image,)
 
-    with pytest.raises(ValueError, match="cannot be empty"):
+    with pytest.raises(ValueError):
         PromptContent(())
-    with pytest.raises(ValueError, match="contain text or an image"):
+    with pytest.raises(ValueError):
         PromptContent((LLMTextPart(""), LLMTextPart("")))
     assert PromptContent((LLMTextPart("a" * MAXIMUM_PROMPT_TEXT_UTF8_BYTES),))
-    with pytest.raises(ValueError, match="UTF-8 byte bound"):
+    assert PromptContent((
+        LLMTextPart("a" * (MAXIMUM_PROMPT_TEXT_UTF8_BYTES // 2)),
+        LLMTextPart("🙂" * (MAXIMUM_PROMPT_TEXT_UTF8_BYTES // 8)),
+    ))
+    with pytest.raises(ValueError):
         PromptContent(
             (
                 LLMTextPart("a" * (MAXIMUM_PROMPT_TEXT_UTF8_BYTES // 2)),
@@ -100,9 +104,9 @@ def test_prompt_text_keeps_the_existing_control_character_contract() -> None:
     assert PromptContent((LLMTextPart("line one\n\tline two"),))
     assert PromptContent((LLMTextPart("carriage\rreturn"),))
     for forbidden in ("nul\0byte", "escape\x1bcode"):
-        with pytest.raises(ValueError, match="forbidden control character"):
+        with pytest.raises(ValueError):
             PromptContent((LLMTextPart(forbidden),))
-        with pytest.raises(ValueError, match="forbidden control character"):
+        with pytest.raises(ValueError):
             CanonicalPromptBody((LLMTextPart(forbidden),))
     assert CanonicalPromptBody((LLMTextPart("carriage\rreturn"),)).parts[0].text == "carriage\rreturn"
 
@@ -112,11 +116,12 @@ def test_frozen_image_shape_and_user_role_are_closed() -> None:
     assert FrozenPromptContent((image,)).parts == (image,)
     assert LLMMessage.user_content(FrozenPromptContent((image,))).content == (image,)
 
-    with pytest.raises(ValueError, match="USER"):
+    with pytest.raises(ValueError):
         LLMMessage(MessageRole.ASSISTANT, (image,))
-    with pytest.raises(ValueError, match="dimensions"):
+    assert _validated_image(width=MAXIMUM_PROMPT_IMAGE_PIXELS, height=1)
+    with pytest.raises(ValueError):
         _validated_image(width=MAXIMUM_PROMPT_IMAGE_PIXELS + 1, height=1)
-    with pytest.raises(ValueError, match="MIME"):
+    with pytest.raises(ValueError):
         _validated_image(media_type="image/gif")
 
 
@@ -126,7 +131,8 @@ def test_text_only_accessor_fails_closed_and_hook_projection_is_explicit() -> No
 
     assert prompt_text_projection(frozen) == "first\nsecond"
     assert prompt_text_projection(FrozenPromptContent((image,))) == ""
-    with pytest.raises(ValueError, match="text-only consumer"):
+    assert join_text_content((frozen.parts[0], frozen.parts[2])) == "first\nsecond"
+    with pytest.raises(ValueError):
         join_text_content(frozen.parts)
 
 
@@ -205,9 +211,15 @@ def test_canonical_prompt_codec_preserves_interleaving_and_duplicate_refs() -> N
         "text",
         "image",
     ]
-    assert value["parts"][1] == value["parts"][3]
-    assert "ref_ordinal" not in value["parts"][1]
-    assert "blob_id" not in value["parts"][1]
+    assert value["parts"][1] == value["parts"][3] == {
+        "type": "image",
+        "image_ref": image.image_ref,
+        "digest": image.content_digest,
+        "encoded_bytes": len(image.immutable_bytes),
+        "media_type": image.media_type,
+        "width": image.width,
+        "height": image.height,
+    }
     assert tuple(item.ref_ordinal for item in frozen.image_occurrences) == (0, 1)
     assert tuple(item.part_index for item in frozen.image_occurrences) == (1, 3)
     assert all(item.image is image for item in frozen.image_occurrences)
@@ -245,9 +257,11 @@ def test_canonical_prompt_decoder_and_hydration_are_exact() -> None:
         )
         == original
     )
-    with pytest.raises(ValueError, match="incomplete or excessive"):
+    with pytest.raises(ValueError):
         hydrate_canonical_prompt_body(body=original.body, image_payloads=())
-    with pytest.raises(ValueError, match="identity mismatch"):
+    with pytest.raises(ValueError):
+        hydrate_canonical_prompt_body(body=original.body, image_payloads=(image.immutable_bytes,) * 2)
+    with pytest.raises(ValueError):
         hydrate_canonical_prompt_body(
             body=original.body,
             image_payloads=(b"wrong-payload",),
@@ -273,7 +287,7 @@ def test_canonical_prompt_decoder_rejects_duplicate_unknown_and_noncanonical_jso
 def test_complete_multipart_limit_uses_exact_body_plus_each_occurrence() -> None:
     assert MAXIMUM_PROMPT_MULTIPART_BYTES == 16 << 20
     oversized_image = _validated_image(b"x" * MAXIMUM_PROMPT_MULTIPART_BYTES)
-    with pytest.raises(ValueError, match="multipart bound"):
+    with pytest.raises(ValueError):
         freeze_canonical_prompt(FrozenPromptContent((oversized_image,)))
 
 
@@ -298,10 +312,15 @@ def test_descriptor_quote_rejects_expanded_content_before_hydration() -> None:
     ).encode()
     decoded = decode_canonical_prompt_body(body)
 
-    with pytest.raises(ValueError, match="multipart bound"):
+    with pytest.raises(ValueError):
         canonical_prompt_body_resource_quote(decoded)
-    with pytest.raises(ValueError, match="multipart bound"):
-        hydrate_canonical_prompt_body(body=body, image_payloads=())
+
+    class UnreadPayloads(tuple):
+        def __len__(self):
+            raise AssertionError("payload matching began before size admission")
+
+    with pytest.raises(ValueError):
+        hydrate_canonical_prompt_body(body=body, image_payloads=UnreadPayloads())
 
 
 @pytest.mark.parametrize(

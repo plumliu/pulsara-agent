@@ -204,7 +204,7 @@ def test_model_secret_template_update_requires_confirmation_only_for_new_destina
                 proposed = prefill["config"]
                 assert proposed["transport"]["endpoint"] == "https://new.example/mcp"
                 assert "retained-test-credential" not in json.dumps(prefill)
-                with pytest.raises(ValueError, match="确认"):
+                with pytest.raises(ValueError):
                     await form.prepare_submission({"config": proposed})
                 await form.prepare_submission(
                     {"config": {**proposed, "transport": original["transport"]}}
@@ -212,7 +212,7 @@ def test_model_secret_template_update_requires_confirmation_only_for_new_destina
                 await form.prepare_submission(
                     {"config": proposed, "retain_credentials_confirmed": True}
                 )
-                with pytest.raises(ValueError, match="requires user input"):
+                with pytest.raises(ValueError):
                     await call.execute()
                 assert config_guard(owner.mcp.inspect(target)) == config_guard(
                     created.config
@@ -410,13 +410,14 @@ def test_hook_approval_requires_nonempty_normalized_definitions(tmp_path, config
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(config))
         try:
-            with pytest.raises(ValueError, match="complete current Hook definitions"):
+            with pytest.raises(ValueError):
                 await owner.prepare(
                     {
                         "action": "TRUST_HOOK_SOURCE",
                         "target": hook_target(owner, scope="USER"),
                     }
                 )
+            assert json.loads(path.read_text()) == config
         finally:
             await owner.mcp.aclose()
 
@@ -444,7 +445,7 @@ def test_plugin_connection_form_keeps_target_and_reprepares_native_overlay(
         )
         form = call.form("configure")
         assert thaw_json(form.public_projection)["prefill"]["target"] == target
-        with pytest.raises(ValueError, match="unsupported capability submission"):
+        with pytest.raises(ValueError):
             await form.prepare_submission(
                 {"target": {**target, "server_id": "foreign"}, "overlay": None}
             )

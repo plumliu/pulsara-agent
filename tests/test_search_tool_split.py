@@ -36,6 +36,17 @@ def text(result):
     return ''.join(values(result, 'text'))
 
 
+def assert_invalid_expression(result, expression):
+    validation = subprocess.run(
+        [private_ripgrep(), '--no-config', '--color', 'never', '-e', expression, '--', '-'],
+        input=b'', capture_output=True,
+    )
+    assert validation.returncode == 2 and validation.stderr
+    assert result.status is ToolResultState.ERROR
+    assert not values(result, 'object') and not values(result, 'target')
+    assert validation.stderr.decode() in text(result)
+
+
 @pytest.fixture
 def tree(tmp_path):
     for name in ['A.py', 'z.py', 'src/a.py', 'src/deep/a.py', 'colon:name.py', 'new\nline.py', 'other.txt']:
@@ -82,7 +93,7 @@ def test_single_file_filter_leading_option_and_invalid_regex(tree):
     assert len(values(invoke(tool, pattern='needle', target={'kind':'PATH','path':'src'}, file_glob='*.py'), 'object')) == 4
     assert [item['path'] for item in values(invoke(FindFilesTool(tree), glob='*.py', target={'kind':'PATH','path':'colon:name.py'}), 'target')] == ['colon:name.py']
     invalid = invoke(tool, pattern='(', file_glob='no-match')
-    assert invalid.status is ToolResultState.ERROR and 'regex' in text(invalid)
+    assert_invalid_expression(invalid, '(')
 
 
 @pytest.mark.parametrize('tool_type,arguments', [
@@ -131,7 +142,7 @@ def test_private_backend_config_ignore_hidden_binary_symlink(tree, monkeypatch):
         actual = len(values(result, 'target')) if mode == 'files_only' else sum(item['count'] for item in values(result, 'object')) if mode == 'count' else len(values(result, 'object'))
         assert actual == (6 if mode == 'files_only' else 18 if mode == 'count' else 12)
     invalid = invoke(tool, pattern='(?=needle)')
-    assert invalid.status is ToolResultState.ERROR and 'regex' in text(invalid)
+    assert_invalid_expression(invalid, '(?=needle)')
 
 
 @pytest.mark.parametrize('snapshot', [False, True])
@@ -144,7 +155,7 @@ def test_terminal_private_path_venv_child_and_dependency_failure(tree, monkeypat
     try:
         environment = owner.build(cwd=tree)
         assert environment.values['PATH'].split(os.pathsep)[0] == str(private_ripgrep().parent)
-        assert subprocess.check_output(['/bin/sh', '-c', 'cd src; /bin/sh -c "rg --version"'], env=environment.values, cwd=tree).startswith(b'ripgrep 15.2.0')
+        assert subprocess.check_output(['/bin/sh', '-c', 'cd src; /bin/sh -c "rg --version"'], env=environment.values, cwd=tree) == subprocess.check_output([private_ripgrep(), '--version'])
         monkeypatch.setattr('pulsara_agent.terminal_process.environment.private_ripgrep', lambda: (_ for _ in ()).throw(RipgrepUnavailable('test unavailable')))
         fallback = owner.build(cwd=tree)
         assert fallback.diagnostic['ripgrep_error'] == 'test unavailable'
@@ -177,11 +188,12 @@ def test_private_dependency_visible_error_without_path_fallback(tmp_path, monkey
     if condition != 'missing':
         executable.write_bytes(b'not an executable' if condition == 'not-an-executable' else b'#!/bin/sh\nprintf "ripgrep 1.0\\n"\n')
         executable.chmod(0o644 if condition == 'nonexecutable' else 0o755)
-    with pytest.raises(RipgrepUnavailable, match='内置搜索依赖不可用'):
+    with pytest.raises(RipgrepUnavailable) as caught:
         private_ripgrep()
+    assert isinstance(caught.value.__cause__, ValueError if condition == 'wrong-version' else OSError)
 
 
-def test_find_files_external_scope_and_edit_uses_ordinary_file_permission(tmp_path):
+def test_find_files_external_scope_and_edit_uses_ordinary_file_permission(tmp_path, monkeypatch):
     from pulsara_agent.tools.builtins.filesystem import EditFileTool
     workspace = tmp_path / 'workspace'
     external = tmp_path / 'external'
@@ -191,8 +203,12 @@ def test_find_files_external_scope_and_edit_uses_ordinary_file_permission(tmp_pa
     path.write_text('needle\n')
     found = invoke(FindFilesTool(workspace), glob='*.py', target={'kind':'PATH','path':'../external'})
     assert [item['path'] for item in values(found, 'target')] == [str(path)]
-    broad = invoke(FindFilesTool(workspace), glob='*', target={'kind':'PATH','path':'/'})
-    assert broad.status is ToolResultState.ERROR and 'specific search root' in text(broad)
+    with monkeypatch.context() as context:
+        context.setattr('pulsara_agent.tools.builtins.filesystem_search.private_ripgrep',
+                        lambda: pytest.fail('broad root must be rejected before enumeration'))
+        broad = invoke(FindFilesTool(workspace), glob='*', target={'kind':'PATH','path':'/'})
+    assert broad.status is ToolResultState.ERROR and not values(broad, 'target')
+    assert broad.business_value.public_fields['target'] == {'kind': 'PATH', 'path': '/'}
     (workspace / 'sample.py').write_text('needle\n')
     assert [item['path'] for item in values(invoke(FindFilesTool(workspace), glob='*.py'), 'target')] == ['sample.py']
     result = invoke(EditFileTool(workspace), target={'kind':'PATH','path':'sample.py'}, old_text='needle', new_text='changed')

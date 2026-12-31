@@ -13,6 +13,7 @@ from pulsara_agent.conversation_kernel.compaction.contracts import (
 )
 from pulsara_agent.conversation_kernel.direct_model import DirectKernelModelPort
 from pulsara_agent.conversation_kernel.host import KernelHostCore
+from pulsara_agent.conversation_kernel.repository_errors import ConversationKernelConflict
 from pulsara_agent.identity import random_id
 from pulsara_agent.llm.adapters.openai.chat_completions import (
     build_chat_completions_payload,
@@ -377,14 +378,19 @@ def test_manual_settings_edit_before_command_acceptance_rejects_frozen_target(
         entered, release = Event(), Event()
         accept = root.repository.accept_manual_compaction_command
         candidates = []
+        conflicts = []
 
         def gated_accept(guard, *, candidate, deadline_monotonic):
             candidates.append(candidate)
             entered.set()
             assert release.wait(20), "manual admission test barrier timed out"
-            return accept(
-                guard, candidate=candidate, deadline_monotonic=deadline_monotonic
-            )
+            try:
+                return accept(
+                    guard, candidate=candidate, deadline_monotonic=deadline_monotonic
+                )
+            except ConversationKernelConflict as error:
+                conflicts.append(error)
+                raise
 
         monkeypatch.setattr(
             root.repository, "accept_manual_compaction_command", gated_accept
@@ -405,7 +411,8 @@ def test_manual_settings_edit_before_command_acceptance_rejects_frozen_target(
             release.set()
             outcome = await asyncio.wait_for(pending, 20)
             assert outcome.disposition.value == "FAILED"
-            assert outcome.public_code == "manual compaction model selection changed"
+            (conflict,) = conflicts
+            assert outcome.public_code == str(conflict)
             assert len(candidates) == 1
             assert not model.summary.calls and not model.root_requests
             assert not _rows(

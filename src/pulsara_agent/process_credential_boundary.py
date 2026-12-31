@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import inspect
+import ipaddress
 import os
 from threading import Lock
 from time import monotonic
@@ -290,7 +291,7 @@ class ProcessCredentialBoundary:
 
 
 class _ProcessCredentialClientBoundary:
-    """Shared admission only; the selected HTTP library still owns networking."""
+    """Shared admission and local routing for both SDK transports."""
 
     def __init__(
         self,
@@ -304,6 +305,19 @@ class _ProcessCredentialClientBoundary:
         self._credential_header_names = frozenset(
             item.lower() for item in credential_header_names
         )
+
+    def _transport_for_url(self, url: httpx.URL | httpx2.URL):
+        # Local services and callbacks must stay on this machine even
+        # when system proxy discovery omits NO_PROXY. Check each redirect too.
+        # HTTPX owns routing and DNS for all other targets.
+        if url.host == "localhost":
+            return self._transport
+        try:
+            if ipaddress.ip_address(url.host).is_loopback:
+                return self._transport
+        except ValueError:
+            pass
+        return super()._transport_for_url(url)
 
     def _validate_transport_credentials(self, request, guard: ProcessCredentialGuard) -> None:
         """Transport-owned credentials, if any, join the same admission gate."""

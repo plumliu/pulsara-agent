@@ -49,8 +49,9 @@ def test_stale_install_never_freezes_a_native_observation():
     owner, candidate = prepared()
     owner.discard(candidate)
     called = []
-    with pytest.raises(ProviderInputContinuityConflict, match="exact-join"):
+    with pytest.raises(ProviderInputContinuityConflict):
         owner.install(candidate=candidate, execution=object(), before_install=lambda: called.append(True))
+    assert not owner._issued_permits
     assert called == []
     assert owner.current_view(candidate.scope) is None
 
@@ -63,8 +64,9 @@ def test_safe_point_rejects_a_revoked_basis_before_native_freeze():
     safe = ProviderSafePointCoordinator(repository=object(), guard=object())
     basis = SimpleNamespace(_owner=safe, _state="REVOKED")
     called = []
-    with pytest.raises(RuntimeError, match="revoked"):
+    with pytest.raises(RuntimeError):
         safe.install_provider_input_candidate(basis, owner, candidate=candidate,
             execution=object(), before_install=lambda: called.append(True))
+    assert not owner._issued_permits
     assert called == []
     assert owner.current_view(candidate.scope) is None

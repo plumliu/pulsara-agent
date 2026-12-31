@@ -16,6 +16,7 @@ from pulsara_agent.capability.source_query import (
     query_output_schema,
     read_mcp_resource_output_schema,
 )
+from pulsara_agent.computer_use.schema import COMPUTER_METHODS
 from pulsara_agent.conversation_kernel.decision_tools import decision_output_schema
 from pulsara_agent.conversation_kernel.subagents.collaboration_contracts import (
     collaboration_output_schema,
@@ -35,6 +36,16 @@ from pulsara_agent.web.contracts import WEB_TOOL_NAMES, web_result_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api"
+
+# The order here is by task. Only the declaration and runtime owners define methods.
+COMPUTER_TOPICS = {
+    "start": ("select", "observe", "invoke", "setValue", "click", "typeText", "pressKey"),
+    "windows": ("status", "apps", "windows", "launch", "show", "activate"),
+    "search": ("find", "elementAt", "waitFor", "pixels"),
+    "controls": ("actions", "actionSchema", "perform", "selectText"),
+    "pointer": ("move", "scroll", "drag", "paste"),
+    "handoff": ("down", "up", "releaseAll", "handoff"),
+}
 
 
 def _business_schema(name: str) -> tuple[str, dict[str, object]]:
@@ -66,13 +77,44 @@ def _type_name(name: str) -> str:
     return "".join(part.title() for part in name.split("_"))
 
 
-def _render_declarations(entries: list[dict[str, object]]) -> dict[str, str]:
+def _render_declarations(entries: list[dict[str, object]]) -> dict:
     process = subprocess.run(
         ["node", str(ROOT / "tools/render_code_mode_types.mjs")],
         input=json.dumps(entries, ensure_ascii=False),
         capture_output=True, text=True, check=True, cwd=ROOT,
     )
     return json.loads(process.stdout)
+
+
+def _computer_pages(declarations: dict, documents: dict[str, str]) -> list[str]:
+    """Preserve authored instructions and refresh only each topic's TS block."""
+    methods = declarations["methods"]
+    grouped = [name for names in COMPUTER_TOPICS.values() for name in names]
+    if methods.keys() != set(COMPUTER_METHODS) or sorted(grouped) != sorted(methods):
+        raise ValueError("Computer topics, TypeScript API and runtime methods disagree")
+    lines = [
+        "## Desktop applications", "",
+        "In ROOT bypass-permissions Cells use `computer` directly. Start with "
+        "`return (await computer.select(\"App Name\")).content` for one running window.", "",
+    ]
+    for topic, names in COMPUTER_TOPICS.items():
+        path = f"computer/{topic}.md"
+        source = (OUTPUT / path).read_text(encoding="utf-8")
+        title = source.splitlines()[0].removeprefix("# ")
+        lines.append(f"- [{title}]({path}) — " + ", ".join(f"`{name}`" for name in names))
+        signatures = "\n".join(f"    {methods[name]}" for name in names)
+        block = "declare namespace PulsaraComputer {\n  interface API {\n" + signatures + "\n  }\n}"
+        before, after = re.split(r"```ts\n.*?```", source, flags=re.DOTALL)
+        documents[path] = before + f"```ts\n{block}\n```" + after
+    documents["computer/types.md"] = (
+        "# Shared computer types\n\n"
+        "Each [topic](../index.md#desktop-applications) supplies part of the same API. "
+        "Copy full IDs from current results. The type prefixes alone do not validate IDs.\n\n"
+        "```ts\n" + declarations["globals"] + "\n"
+        "declare namespace PulsaraComputer {\n" + declarations["types"] + "\n}\n```\n"
+    )
+    lines.extend(["- [Shared types and result fields](computer/types.md)", ""])
+    return lines
 
 
 def _with_statuses(schema: dict, statuses: list[str]) -> dict:
@@ -184,7 +226,7 @@ def reference_documents() -> dict[str, str]:
     documents = {}
     schemas, tools = [], {}
     families: dict[str, list[str]] = defaultdict(list)
-    for name in sorted(CODE_MODE_SHARED_TOOL_NAMES):
+    for name in sorted(CODE_MODE_SHARED_TOOL_NAMES - {"computer"}):
         descriptor = execution_catalog_entry(name, code_mode=True).descriptor
         if descriptor.input_schema is None:
             raise ValueError(f"No argument declaration for tools.{name}")
@@ -218,13 +260,14 @@ def reference_documents() -> dict[str, str]:
     for name, shared_failure in tools.items():
         type_name = _type_name(name)
         documents[f"{name}.md"] = _tool_page(
-            name, declarations[f"{type_name}Args"], shared_failure=shared_failure,
+            name, declarations["tools"][f"{type_name}Args"], shared_failure=shared_failure,
         )
     lines = [
         "# Code Mode API reference", "",
         "Read the tool's inputs and result before writing a call. The declarations "
         "are TypeScript for reference; write JavaScript in the Cell. See "
         "[shared output and error rules](../results-and-errors.md).", "",
+        *_computer_pages(declarations["computer"], documents),
     ]
     for family, names in sorted(families.items()):
         lines.extend([f"## {family}", ""])
@@ -242,14 +285,16 @@ def main() -> None:
     if args.check:
         stale = [name for name, body in documents.items()
                  if not (OUTPUT / name).is_file() or (OUTPUT / name).read_text() != body]
-        extra = sorted(path.name for path in OUTPUT.glob("*.md") if path.name not in documents)
+        extra = sorted(path.relative_to(OUTPUT).as_posix() for path in OUTPUT.rglob("*.md")
+                       if path.relative_to(OUTPUT).as_posix() not in documents)
         if stale or extra:
             raise SystemExit(f"Code Mode API reference differs: changed={stale}, extra={extra}")
     else:
         OUTPUT.mkdir(parents=True, exist_ok=True)
         for name, body in documents.items():
             (OUTPUT / name).write_text(body)
-    print(f"Code Mode API reference: {len(documents) - 1} tools")
+    print(f"Code Mode API reference: {len(CODE_MODE_SHARED_TOOL_NAMES - {'computer'})} tools, "
+          f"{len(COMPUTER_METHODS)} computer methods")
 
 
 if __name__ == "__main__":

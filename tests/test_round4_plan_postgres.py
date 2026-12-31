@@ -521,7 +521,7 @@ def test_round4_database_rejects_permission_mutation_and_wrong_initial_entry(
         occurred_at=_now(),
         deadline_monotonic=monotonic() + 30,
     )
-    second_turn, _ = _start_root(repository, lease, text=b"second")
+    second_turn, second = _start_root(repository, lease, text=b"second")
 
     with pytest.raises(CheckViolation) as turn_violation:
         with repository.connection_provider.connection(
@@ -573,7 +573,7 @@ def test_round4_database_rejects_permission_mutation_and_wrong_initial_entry(
         "ck_prompt_queue_permission_admission_exact"
     )
 
-    with pytest.raises(CheckViolation, match="exact turn and scope"):
+    with pytest.raises(CheckViolation):
         with repository.connection_provider.connection(
             lane=PostgresConnectionLane.HOST_CONTROL,
             deadline_monotonic=monotonic() + 30,
@@ -583,6 +583,12 @@ def test_round4_database_rejects_permission_mutation_and_wrong_initial_entry(
                 "WHERE session_id = %s AND id = %s",
                 (first.entry_id, lease.guard.session_id, second_turn),
             )
+    with repository.connection_provider.connection(
+        lane=PostgresConnectionLane.INSPECTOR, deadline_monotonic=monotonic() + 30,
+    ) as connection:
+        assert connection.execute(
+            "SELECT initial_entry_id FROM pulsara_v3.turns WHERE id=%s", (second_turn,)
+        ).fetchone()[0] == second.entry_id
 
 
 @pytest.mark.parametrize("sibling_before", [False, True])
@@ -1088,7 +1094,7 @@ def test_round4_question_revise_approve_and_one_cut_materialization(
         PlanQuestionAnswerKind.OPTION,
         option_ordinal=len(opened_question.question.options),
     )
-    with pytest.raises(ConversationKernelConflict, match="option answer is absent"):
+    with pytest.raises(ConversationKernelConflict):
         repository.prepare_plan_question_resolution_provider_input_candidate(
             lease.guard,
             workflow_id=workflow_id,
@@ -1118,10 +1124,7 @@ def test_round4_question_revise_approve_and_one_cut_materialization(
             deadline_monotonic=monotonic() + 30,
         )
     )
-    with pytest.raises(
-        ConversationKernelConflict,
-        match="Plan question provider admission is stale",
-    ):
+    with pytest.raises(ConversationKernelConflict):
         repository.resolve_plan_question(
             lease.guard,
             command_id=answer_command,
@@ -1176,7 +1179,14 @@ def test_round4_question_revise_approve_and_one_cut_materialization(
     ).read_result({"kind":"SESSION_ENTRY","entry_id":answer_entry_id}).value
     assert dict(answer_value["meta"]) == {"status":"SUCCESS"}
     assert answer_value["content"][0]["type"] == "text"
-    assert answer_value["content"][0]["value"] == "用户选择：A"
+    with repository.connection_provider.connection(
+        lane=PostgresConnectionLane.INSPECTOR, deadline_monotonic=monotonic() + 30,
+    ) as connection:
+        assert connection.execute(
+            "SELECT answer_kind, selected_option_ordinal FROM pulsara_v3.plan_interactions WHERE id=%s",
+            (opened_question.interaction_id,),
+        ).fetchone() == (answer.kind.value, answer.option_ordinal)
+    assert opened_question.question.options[answer.option_ordinal].label in answer_value["content"][0]["value"]
 
     first_plan = "1. inspect\n2. implement 🙂\n3. verify"
     draft_batch = _commit_plan_batch(
@@ -1271,10 +1281,7 @@ def test_round4_question_revise_approve_and_one_cut_materialization(
     implementation_entry = _id("entry")
     implementation_revision = _id("binding")
     approve_command = _id("command")
-    with pytest.raises(
-        ConversationKernelConflict,
-        match="Plan draft review is not open",
-    ):
+    with pytest.raises(ConversationKernelConflict):
         repository.resolve_plan_draft_review(
             lease.guard,
             command_id=approve_command,

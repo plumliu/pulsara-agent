@@ -18,7 +18,7 @@ const labels: Record<string, [title: string, pending: string, completed: string]
   exec_process: ['运行命令', '命令正在执行', '已执行命令'],
   query_processes: ['查看命令', '正在读取命令状态', '已读取命令状态'],
   manage_process: ['管理命令', '正在处理命令进程', '已查看命令状态'],
-  exec_cell: ['运行脚本', '正在接纳脚本', '脚本已接纳'],
+  exec_cell: ['运行脚本', '正在启动脚本', '脚本已接纳'],
   query_cells: ['查看脚本', '正在读取脚本状态与源码', '已读取脚本信息'],
   manage_cell: ['管理脚本', '正在处理脚本', '已处理脚本'],
   query_agents: ['查看任务', '正在读取任务状态', '已读取任务状态'],
@@ -149,6 +149,7 @@ export function builtinToolSummary(trace: ToolTrace): {title:string;subtitle:str
         detail=Object.hasOwn(args,'target') ? cellDetail(meta) ?? detail
           : `本次列出 ${content.filter(part=>part.type === 'object').length} 个脚本`;
         break;
+      case 'exec_cell':
       case 'manage_cell': detail=cellDetail(meta) ?? detail; break;
       case 'query_memory':
         detail=Object.hasOwn(args,'target') ? '已读取记忆' : `本次找到 ${content.filter(part=>part.type === 'object').length} 条相关记忆`;

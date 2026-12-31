@@ -47,8 +47,13 @@ def test_thumbnail_uses_exact_owner_chunks_and_checks_owner_after_render():
             bridge.denied = True
             return b'PNG'
         owner.screenshots.render = revoked
-        with pytest.raises(ValueError, match='owner changed'):
+        with pytest.raises(ValueError):
             await owner.read('connection', target(bridge))
+        assert bridge.denied
+        assert bridge.calls[-1] == ('connection', {
+            'entry_id': target(bridge)['entry_id'], 'visualization_ordinal': 0,
+            'offset_bytes': 0, 'limit_bytes': 1,
+        })
         await owner.aclose()
     asyncio.run(run())
 
@@ -166,8 +171,9 @@ def test_video_reference_never_enters_html_screenshot_worker():
         owner = VisualizationPreviews(bridge)
         owner.screenshots.render = AsyncMock()
         try:
-            with pytest.raises(ValueError, match='requires HTML'):
+            with pytest.raises(ValueError):
                 await owner.read('connection', target(bridge))
+            assert len(bridge.calls) == 1 and bridge.calls[0][1]['offset_bytes'] == 0
             owner.screenshots.render.assert_not_called()
         finally:
             await owner.aclose()
@@ -190,16 +196,18 @@ def test_snapshot_thumbnail_binds_current_media_and_releases_directory_on_failur
         files.read_content = read
         owner = VisualizationPreviews(files, lambda:'http://127.0.0.1:8080')
         tokens = []
+        failure = ValueError('screenshot failed')
         async def screenshot(html, **kwargs):
             token = kwargs['resource_prefix'].split('/')[-3]
             tokens.append(token)
             assert (await files.require_file_preview('one', token)).resources_only
             assert b'<h1>saved</h1>' in html
-            raise ValueError('screenshot failed')
+            raise failure
         owner.screenshots.render = screenshot
         try:
-            with pytest.raises(ValueError, match='screenshot failed'):
+            with pytest.raises(ValueError) as raised:
                 await owner.read('one', target(bridge))
+            assert raised.value is failure
             with pytest.raises(FilePreviewError) as expired:
                 await files.require_file_preview('one', tokens[0])
             assert expired.value.code == 'PREVIEW_EXPIRED'

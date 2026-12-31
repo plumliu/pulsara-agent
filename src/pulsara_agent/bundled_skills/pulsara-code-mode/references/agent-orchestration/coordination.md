@@ -62,9 +62,10 @@ console.log(await tools.query_agents({target: workB}));
 
 Read `work_status` for the assignment state and `final` or `diagnostic` when
 present. A queued Work may be waiting for a dependency or an available Agent.
-Use native `manage_cell` with `action:"wait"` when a later step needs the script
-to end. Its `cell_status` tracks the script and `pending_calls` counts unsettled
-script tool calls. Use the Work Target to inspect progress while the script waits.
+`exec_cell` reports the script state in `meta.cell_status` and counts unsettled
+script tool calls in `meta.pending_calls`. If the script is still queued or running
+and a later step needs it to end, use `manage_cell({target,action:"wait"})`.
+Use the Work Target to inspect progress while the script waits.
 
 A successful `wait_agent` reports `meta.wait_reason` and every input target in
 order, even on `first` or timeout. Continue waiting with the Work Targets whose

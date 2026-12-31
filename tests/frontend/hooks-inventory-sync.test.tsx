@@ -37,13 +37,15 @@ it('refreshes expanded read-only rules after accepted inventory and source-list 
   api.list.mockResolvedValue({sources: [{...source, definition_count: 2}], details: []});
   api.config.mockReturnValueOnce(pending.promise);
   view.rerender(<HooksPanel {...props} inventory={{changed: true}}/>);
-  await screen.findByText('正在读取规则…');
+  await screen.findByRole('status');
+  expect(api.config).toHaveBeenCalledTimes(2);
   expect(screen.queryByText('echo old')).toBeNull();
-  expect(screen.queryByText('暂无规则')).toBeNull();
+  expect((screen.getByRole('button', {name: '添加配置'}) as HTMLButtonElement).disabled).toBe(true);
   expect(count).toHaveBeenLastCalledWith(2);
   await act(async () => pending.resolve(config(['echo new', 'echo second'])));
   expect(await screen.findByText('echo new')).toBeTruthy();
   expect(screen.getByText('echo second')).toBeTruthy();
+  expect(screen.queryByRole('status')).toBeNull();
   api.config.mockResolvedValue(config(['echo refreshed']));
   view.rerender(<HooksPanel {...props} refresh={1}/>);
   expect(await screen.findByText('echo refreshed')).toBeTruthy();
@@ -97,7 +99,7 @@ it.each(['source', 'list'] as const)('does not present stale rules as complete a
   } else {api.list.mockRejectedValue(new Error('来源暂时不可读取'));}
   view.rerender(<HooksPanel {...props} inventory={{failed: true}}/>);
   await waitFor(() => expect(screen.queryByText('echo old')).toBeNull());
-  expect(screen.queryByText('暂无规则')).toBeNull();
+  expect((screen.getByRole('button', {name: '添加配置'}) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
   if (failure === 'list') expect(count).toHaveBeenLastCalledWith(undefined);
   expect(api.config).toHaveBeenCalledTimes(1);

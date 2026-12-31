@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
+import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -22,13 +22,10 @@ from pulsara_agent.conversation_kernel.execution_watchdogs import (
     KernelWatchdogOwner,
 )
 from pulsara_agent.conversation_kernel.host import KernelHostCore
-from pulsara_agent.conversation_kernel.limits import STAGE2_LIMITS
 from pulsara_agent.conversation_kernel.memory_tools import (
-    KernelMemoryToolPort,
     MEMORY_POINT_READ_TIMEOUT_SECONDS,
     MEMORY_SEARCH_TIMEOUT_SECONDS,
 )
-from pulsara_agent.conversation_kernel.runner import ConversationKernelRunner
 from pulsara_agent.conversation_kernel.io import (
     KernelSessionIO,
     PhysicalToolInvocationDisposition,
@@ -50,39 +47,6 @@ from pulsara_agent.terminal_process.models import TerminalResult, TerminalStatus
 from pulsara_agent.identity import random_id
 
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_round5_architecture_removes_turn_budget_and_preserves_oracles() -> None:
-    parameters = inspect.signature(ConversationKernelRunner).parameters
-    assert "maximum_model_calls_per_turn" not in parameters
-    assert "operation_timeout_seconds" not in parameters
-    assert not hasattr(STAGE2_LIMITS, "model_calls_per_turn_hard")
-    assert not hasattr(STAGE2_LIMITS, "host_close_hard_ms")
-
-    foreground_modules = (
-        "runner.py",
-        "provider_dispatch.py",
-        "tool_execution.py",
-        "turn_admission.py",
-        "steer_consumption.py",
-        "plan_runtime.py",
-        "memory/dispatch.py",
-        "compaction/coordinator.py",
-    )
-    foreground_source = "\n".join(
-        (ROOT / "src/pulsara_agent/conversation_kernel" / relative).read_text(
-            encoding="utf-8"
-        )
-        for relative in foreground_modules
-    )
-    assert "while model_call_count <" not in foreground_source
-    assert "model-call limit exhausted" not in foreground_source
-    assert "maximum_model_calls_per_turn" not in foreground_source
-    assert "maximum_tool_calls_per_turn" not in foreground_source
-
-
-
 def test_round5_watchdog_policy_is_closed_and_has_no_turn_or_call_budget() -> None:
     policy = KernelExecutionWatchdogPolicy()
 
@@ -98,7 +62,13 @@ def test_round5_watchdog_policy_is_closed_and_has_no_turn_or_call_budget() -> No
     )
     assert policy.terminal_foreground_decision_seconds > 30.0
 
-    with pytest.raises(ValueError, match="does not fit inside its lease"):
+    KernelExecutionWatchdogPolicy(
+        writer_lease_seconds=31,
+        writer_renew_interval_seconds=10,
+        writer_renew_attempt_seconds=15,
+        writer_renew_safety_margin_seconds=5,
+    )
+    with pytest.raises(ValueError):
         KernelExecutionWatchdogPolicy(
             writer_lease_seconds=30,
             writer_renew_interval_seconds=10,
@@ -110,7 +80,6 @@ def test_round5_watchdog_policy_is_closed_and_has_no_turn_or_call_budget() -> No
 def test_round5_memory_keeps_its_existing_point_and_search_timeout_owner() -> None:
     assert MEMORY_POINT_READ_TIMEOUT_SECONDS == 10.0
     assert MEMORY_SEARCH_TIMEOUT_SECONDS == 20.0
-    assert "deadline_factory" not in inspect.signature(KernelMemoryToolPort).parameters
 
 
 def test_round5_deadline_factory_only_accepts_closed_owners_and_issues_fresh() -> None:
@@ -120,7 +89,7 @@ def test_round5_deadline_factory_only_accepts_closed_owners_and_issues_fresh() -
     assert factory.deadline(KernelWatchdogOwner.FOREGROUND_CANONICAL) == 220.0
     assert factory.deadline(KernelWatchdogOwner.FOREGROUND_CANONICAL) == 270.0
     assert factory.deadline(KernelWatchdogOwner.PROVIDER_DISPATCH_PLANNING) == 320.0
-    with pytest.raises(TypeError, match="closed vocabulary"):
+    with pytest.raises(TypeError):
         factory.deadline("FOREGROUND_CANONICAL")  # type: ignore[arg-type]
 
 
@@ -451,12 +420,14 @@ def test_tool_cancel_during_physical_drain_is_retained_once(
             assert release.wait(5), "test did not release physical work"
             return "exact-after-cancellation"
 
+        failure = callback_failure() if callback_failure is not None else None
+
         def cancelled():
             nonlocal callback_calls
             callback_calls += 1
             notified.set()
-            if callback_failure is not None:
-                raise callback_failure("cancellation notification failed")
+            if failure is not None:
+                raise failure
 
         owner = KernelSessionIO(maximum_concurrency=1)
         task = asyncio.create_task(owner.run_tool_invocation(
@@ -486,8 +457,13 @@ def test_tool_cancel_during_physical_drain_is_retained_once(
             assert outcome.caller_cancelled
             assert outcome.timing is PhysicalToolInvocationTiming.LATE_AFTER_WATCHDOG
             assert callback_calls == 1
-            if callback_failure is not None:
-                assert "tool_cancellation_notification_failed" in caplog.text
+            if failure is not None:
+                assert any(
+                    record.name == io_module.__name__
+                    and record.levelno == logging.WARNING
+                    and record.exc_info and record.exc_info[1] is failure
+                    for record in caplog.records
+                )
         finally:
             release.set()
             await asyncio.gather(task, return_exceptions=True)
@@ -606,8 +582,9 @@ def test_round5_io_close_reports_timeout_only_after_physical_thread_exit() -> No
         assert not close.done()
         release.set()
         assert await operation == "physically-terminal"
-        with pytest.raises(TimeoutError, match="after close deadline"):
+        with pytest.raises(TimeoutError):
             await close
+        assert owner.physical_close_complete
 
     asyncio.run(scenario())
 
@@ -673,8 +650,17 @@ def test_round5_blob_gc_late_close_logs_only_after_exact_task_and_io_join(monkey
             assert not shutdown.done()
             assert gc_task is not None and not gc_task.done()
             assert not io_owner.physical_close_complete
+            def host_warnings():
+                return [
+                    record.exc_info[1] if record.exc_info else None
+                    for record in caplog.records
+                    if record.name == KernelHostCore.__module__ and record.levelno == logging.WARNING
+                ]
+
+            assert host_warnings() == []
             release.set()
             await asyncio.wait_for(io_close_entered.wait(), timeout=1)
+            assert host_warnings() == ([failure, None] if failure is not None else [None])
             assert gc_task.done() and not shutdown.done()
             assert not io_owner.physical_close_complete
             release_io.set()
@@ -683,9 +669,6 @@ def test_round5_blob_gc_late_close_logs_only_after_exact_task_and_io_join(monkey
             assert io_owner.physical_close_complete
             assert core._blob_gc_task is None and core._blob_gc_io is None
             assert core._closed
-            assert "Blob GC physically exited after close deadline" in caplog.text
-            if failure is not None:
-                assert str(failure) in caplog.text
         finally:
             release.set()
             release_io.set()

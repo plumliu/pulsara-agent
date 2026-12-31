@@ -73,10 +73,18 @@ def test_lock_inode_must_be_private_regular_and_not_linked(layout):
     os.link(lock, home / "other-link")
     facts = module.PostgresFacts(binary, "readVersion")
     try:
-        with pytest.raises(ValueError, match="single-link"):
+        with pytest.raises(ValueError):
             facts.acquire()
+        assert lock.samefile(home / "other-link")
     finally:
         facts.close()
+    (home / "other-link").unlink()
+    admitted = module.PostgresFacts(binary, "readVersion")
+    try:
+        admitted.acquire()
+        assert os.fstat(admitted.kernel_fd).st_ino == lock.stat().st_ino
+    finally:
+        admitted.close()
 
 
 def test_remove_rechecks_current_pg_and_preserves_outside_inode(layout):
@@ -103,8 +111,10 @@ def test_remove_rechecks_current_pg_and_preserves_outside_inode(layout):
     facts = module.PostgresFacts(binary, "removeDataDirectory")
     facts.acquire()
     try:
-        with pytest.raises(module.OperationError, match="fresh stopped"):
+        with pytest.raises(module.OperationError) as failure:
             facts.perform({"operation": "removeDataDirectory"})
+        assert failure.value.code == "PG_NOT_STOPPED"
+        assert failure.value.execution == "not-submitted"
         assert data.is_dir()
     finally:
         facts.close()
@@ -122,12 +132,18 @@ def test_commands_reject_arbitrary_program_arguments_and_protect_wrong_instance(
     home, binary = layout
     data = stopped_data(home)
     facts = module.PostgresFacts(binary, "run:pg_ctl:start")
-    with pytest.raises(ValueError, match="does not match"):
+    with pytest.raises(ValueError):
         facts.validate_arguments("pg_ctl", ["start", "-D", "/somewhere/else"])
+    status = module.PostgresFacts(binary, "run:pg_ctl:status")
+    status.validate_arguments("pg_ctl", ["status", "-D", str(data)])
+    with pytest.raises(ValueError):
+        status.validate_arguments("pg_ctl", ["status", "-D", "/somewhere/else"])
     (data / "postmaster.pid").write_text("123\n/wrong\n0\n5432\n/wrong/socket\n")
     (data / "postmaster.pid").chmod(0o600)
-    with pytest.raises(ValueError, match="differs"):
+    with pytest.raises(ValueError):
         facts.verify_instance()
+    (data / "postmaster.pid").write_text(f"123\n{data}\n0\n5432\n{facts.socket}\n")
+    facts.verify_instance()
 
 
 def test_local_command_outcomes_and_inherited_descriptors(layout):

@@ -229,7 +229,7 @@ it('a canonical archive cannot be undone by an older global list', async () => {
   fireEvent.click(screen.getByRole('button', { name: '切换会话侧栏' }));
   fireEvent.click(screen.getByLabelText(`${initialSession.title} 更多操作`));
   fireEvent.click(await screen.findByRole('menuitem', { name: '归档会话' }));
-  await screen.findByText('会话已归档');
+  await waitFor(() => expect(screen.queryByLabelText(`${initialSession.title} 更多操作`)).toBeNull());
   await act(async () => stale.resolve([{ ...initialSession, canArchive: true }]));
   expect(screen.queryByLabelText(`${initialSession.title} 更多操作`)).toBeNull();
   expect(adapter.sessions).toHaveLength(0);

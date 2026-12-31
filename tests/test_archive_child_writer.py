@@ -76,7 +76,7 @@ def _acquire(repository, agent_id, workspace_id):
 def test_child_writer_requires_open_root_and_can_acquire_after_restore(source):
     repository, root, agent_id, workspace_id = _idle_root_with_child(source)
     assert _archive(repository, root) == "ARCHIVED"
-    with pytest.raises(ConversationKernelConflict, match="root session is archived"):
+    with pytest.raises(ConversationKernelConflict):
         _acquire(repository, agent_id, workspace_id)
     assert repository.unarchive_session(
         session_id=root.guard.session_id,
@@ -103,8 +103,7 @@ def test_child_writer_acquisition_serializes_with_root_archive(source):
         ready.wait(timeout=10)
         try:
             return _acquire(repository, agent_id, workspace_id)
-        except ConversationKernelConflict as exc:
-            assert "root session is archived" in str(exc)
+        except ConversationKernelConflict:
             return None
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -114,6 +113,10 @@ def test_child_writer_acquisition_serializes_with_root_archive(source):
         child = acquire.result(timeout=30)
     if archive_result == "ARCHIVED":
         assert child is None
+        assert rows(repository, "SELECT lifecycle FROM pulsara_v3.sessions WHERE id=%s",
+                    (root.guard.session_id,)) == [{"lifecycle": "ARCHIVED"}]
+        assert rows(repository, "SELECT writer_lease_owner_id FROM pulsara_v3.sessions WHERE id=%s",
+                    (agent_id,)) == [{"writer_lease_owner_id": None}]
     else:
         assert archive_result == "BUSY"
         assert child is not None

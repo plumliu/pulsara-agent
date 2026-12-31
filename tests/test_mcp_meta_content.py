@@ -42,8 +42,12 @@ def test_formal_images_validate_individually_with_audience_and_opaque_structured
         assert status == 'ERROR'
         assert [part.type for part in value.content] == ['text', 'image', 'text', 'image', 'text']
         assert value.content[0].value == 'before' and value.content[-1].value == 'after'
-        assert '未交付实际图片' in value.content[2].value
-        assert len(images) == 2 and all(item.image_ref for item in images)
+        assert 'hidden' not in value.content[2].value and 'broken' not in value.content[2].value
+        assert [part.value['image_ref'] for part in value.content if part.type == 'image'] == [
+            item.image_ref for item in images
+        ]
+        assert all(item.image_ref for item in images)
+        assert [item.immutable_bytes for item in images] == [image.getvalue(), image.getvalue()]
         assert json.loads(encode_tool_public_json(value.public_fields))['structuredContent'] == structured
         Draft202012Validator(call_mcp_tool_output_schema()).validate(assemble_tool_business_value(
             public_fields=value.public_fields, content_parts=value.content, result_state=status))
@@ -57,7 +61,13 @@ def test_resource_text_and_binary_keep_full_contents_and_order():
             {'uri': 'fixture://bytes', 'mimeType': 'application/octet-stream', 'blob': 'AAEC'},
         ]}, validator=None, deadline=monotonic()+10)
         assert status == 'SUCCESS' and not images
-        assert [part.value for part in value.content] == ['资源：fixture://text\n', 'alpha\nbeta\n', '资源：fixture://bytes\nMIME：application/octet-stream\n', 'Base64：AAEC']
+        text_header, text, binary_header, binary = value.content
+        assert all(part.type == 'text' for part in value.content)
+        assert 'fixture://text' in text_header.value
+        assert text.value == 'alpha\nbeta\n'
+        assert 'fixture://bytes' in binary_header.value
+        assert 'application/octet-stream' in binary_header.value
+        assert base64.b64encode(bytes([0, 1, 2])).decode() in binary.value
         Draft202012Validator(read_mcp_resource_output_schema()).validate(assemble_tool_business_value(
             public_fields=value.public_fields, content_parts=value.content, result_state=status))
     asyncio.run(scenario())
@@ -78,15 +88,19 @@ def test_recognizable_damaged_resource_image_without_mime_keeps_placeholder_and_
         image = BytesIO()
         Image.new('RGB',(2,2),'red').save(image,format='PNG')
         validator = HostPromptImageValidator()
+        damaged = base64.b64encode(image.getvalue()[:40]).decode()
         try:
             value, images, state = await adapt_resource_result({'contents':[
-                {'uri':'fixture://broken','blob':base64.b64encode(image.getvalue()[:40]).decode()},
+                {'uri':'fixture://broken','blob':damaged},
                 {'uri':'fixture://text','text':'preserved'},
             ]},validator=validator,deadline=monotonic()+20)
         finally:
             await validator.aclose()
         assert state == 'ERROR' and not images
-        assert '未交付实际图片' in value.content[1].value
+        assert [part.type for part in value.content] == ['text', 'text', 'text', 'text']
+        assert 'fixture://broken' in value.content[0].value
+        assert damaged not in value.content[1].value
+        assert 'fixture://text' in value.content[2].value
         assert value.content[-1].value == 'preserved'
     asyncio.run(scenario())
 
@@ -98,8 +112,9 @@ def test_bm25_search_returns_tool_matches_first_and_contiguous_first_description
     results = search_mcp('读取', tools=[first,second], servers=[server])
     assert [item[0] for item in results] == ['tool','service']
     assert results[0][1] is first
-    assert '读取文档' in results[0][2]
-    assert results[0][2].startswith('…') and results[0][2].endswith('…')
+    excerpt = results[0][2]
+    assert 'x读取文档y' in excerpt
+    assert first.description[:600] not in excerpt and first.description[-600:] not in excerpt
     assert search_mcp('notfound', tools=[first,second], servers=[server]) == []
 
 
@@ -124,11 +139,10 @@ def test_bm25_name_only_hit_keeps_short_description_when_available(description):
 
 
 def test_bm25_name_only_hit_excerpts_the_start_of_a_long_description():
-    description = 'Download a page from its address. ' * 40
+    description = 'Download a page from its address. ' * 40 + 'Last detail.'
     tool = N(server_id='docs', remote_tool_name='quasar', description=description)
 
     [(_, _, excerpt)] = search_mcp('quasar', tools=[tool], servers=[])
 
-    assert excerpt.endswith('…')
-    assert description.startswith(excerpt[:-1])
-    assert 0 < len(excerpt) < len(description)
+    assert excerpt.startswith(description[:400])
+    assert 'Last detail.' not in excerpt

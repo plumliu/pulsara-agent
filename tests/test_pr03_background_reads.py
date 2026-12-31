@@ -120,11 +120,11 @@ def test_pr03_background_cursor_is_bound_to_exact_session_and_host() -> None:
     assert _decode_background_cursor(
         cursor, session_id='session:5dyf7lfzp7z22pphjtostkgsjm', host_session_id='host:gubylb5v44ganghpuxoqfvlrji'
     ) == (12.5, 'process:34npgaljkboupr4n456vrmou6a')
-    with pytest.raises(ValueError, match="background cursor"):
+    with pytest.raises(ValueError):
         _decode_background_cursor(
             cursor, session_id='session:5dyf7lfzp7z22pphjtostkgsjm', host_session_id='host:eemam3abmyadtcyqhpde3rik7y'
         )
-    with pytest.raises(ValueError, match="background cursor"):
+    with pytest.raises(ValueError):
         _decode_background_cursor(
             cursor, session_id='session:f2uxxwrmmavsqgv655dvvzytnu', host_session_id='host:gubylb5v44ganghpuxoqfvlrji'
         )

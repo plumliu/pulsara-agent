@@ -8,6 +8,7 @@ from pathlib import Path
 from time import monotonic
 
 import pytest
+import yaml
 from psycopg.rows import dict_row
 
 from pulsara_agent.identity import random_id
@@ -25,6 +26,13 @@ pytestmark = pytest.mark.postgres
 @pytest.fixture(autouse=True)
 def private_home(tmp_path, monkeypatch):
     monkeypatch.setenv("PULSARA_HOME", str(tmp_path / "home"))
+
+
+def _tool_status(message):
+    # Only the metadata header is structured. The tool body can contain arbitrary text.
+    text, = text_part_values(message.content)
+    header, _, _ = text.partition("\ncontent:\n")
+    return yaml.safe_load(header)["meta"]["status"]
 
 
 class _BlockingModel(_DetachedDraftModel):
@@ -50,13 +58,15 @@ class _BlockingModel(_DetachedDraftModel):
             assert current.system_prompt == original.system_prompt
             assert current.tools == original.tools
             rendered = '\n'.join(part for message in current.messages for part in text_part_values(message.content))
-            assert '被用户取消' not in rendered
             assert current.messages[:len(original.messages)] == original.messages
             suffix = current.messages[len(original.messages):]
             results = [message for message in suffix if message.role == 'tool_result']
             assert [message.tool_call_id for message in results] == [
                 'call:configuration' if self.capability else 'call:first-write',
                 'call:second-write',
+            ]
+            assert [_tool_status(message) for message in results] == [
+                'CANCELLED' if self.capability else 'SUCCESS', 'SUCCESS',
             ]
             supplement_index = next(i for i, message in enumerate(suffix)
                                     if 'STEER_KEEP_WORKING' in text_part_values(message.content))
@@ -295,9 +305,13 @@ if __name__ == "__main__":
                 current = request.compiled_input
                 assert original.system_prompt == current.system_prompt
                 assert original.tools == current.tools
-                rendered = '\n'.join(text for message in current.messages for text in text_part_values(message.content))
-                assert '被用户取消' not in rendered
-                assert rendered.index('effect completed') < rendered.index('SDK_STEER_INPUT')
+                result, = (message for message in current.messages
+                           if message.role == 'tool_result' and message.tool_call_id == 'call:external-effect')
+                assert _tool_status(result) == 'SUCCESS'
+                assert 'effect completed' in text_part_values(result.content)[0]
+                steer, = (message for message in current.messages if message.role == 'user'
+                          and 'SDK_STEER_INPUT' in text_part_values(message.content))
+                assert current.messages.index(result) < current.messages.index(steer)
                 self.finished.set()
                 events = _text('external action completed')
             for event in events:
@@ -579,10 +593,16 @@ def test_queue_to_plan_question_steer_survives_lost_commit_response(
             retry = await session.steer_queued_prompt(command_id=command_id,
                 source_queue_item_id=queued.prompt_delivery.queue_item_id, target_turn_id=target)
             assert retry.prompt_delivery.queue_status == 'CONSUMED'
-            rendered = '\n'.join(text for message in model.requests[-1].compiled_input.messages for text in text_part_values(message.content))
-            assert rendered.count('QUEUE_QUESTION_REDIRECT') == 1
-            assert '被用户取消' not in rendered
-            assert rendered.index('Use the first path') < rendered.index('QUEUE_QUESTION_REDIRECT')
+            messages = model.requests[-1].compiled_input.messages
+            answer, = (message for message in messages
+                       if message.role == 'tool_result' and message.tool_call_id == 'call:steer-question')
+            assert _tool_status(answer) == 'SUCCESS'
+            assert 'Use the first path' in text_part_values(answer.content)[0]
+            redirect, = (message for message in messages if message.role == 'user'
+                         and 'QUEUE_QUESTION_REDIRECT' in text_part_values(message.content))
+            assert messages.index(answer) < messages.index(redirect)
+            assert sum(text.count('QUEUE_QUESTION_REDIRECT') for message in messages
+                       for text in text_part_values(message.content)) == 1
             with session.repository.connection_provider.connection(lane=PostgresConnectionLane.INSPECTOR,
                 row_factory=dict_row, deadline_monotonic=monotonic()+10) as connection:
                 assert connection.execute('SELECT effective_permission_mode, permission_overlay FROM pulsara_v3.turns WHERE session_id=%s AND id=%s',

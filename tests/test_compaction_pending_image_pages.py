@@ -239,15 +239,16 @@ def test_business_assistant_consumption_releases_image_tail_floor():
 
 
 def test_pending_image_cannot_be_summarized_after_losing_its_batch():
-    canonical, source, _, _, _ = _pending_page()
-    with pytest.raises(CompactionPlanningError, match="not complete"):
+    canonical, source, _, groups, _ = _pending_page()
+    assert minimum_pending_image_tool_groups(source_view=source, complete_tool_groups=groups)
+    with pytest.raises(CompactionPlanningError):
         minimum_pending_image_tool_groups(source_view=source, complete_tool_groups=())
     canonical.items = tuple(
         item
         for item in canonical.items
         if item.item_kind is not Kind.ASSISTANT_TOOL_REQUEST
     )
-    with pytest.raises(CompactionPlanningError, match="whole assistant tool batch"):
+    with pytest.raises(CompactionPlanningError):
         pending_image_tool_group_start_sequence(
             canonical,
             consumed_through_sequence=source.latest_assistant_input_through_sequence,

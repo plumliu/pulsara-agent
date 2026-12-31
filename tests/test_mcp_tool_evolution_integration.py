@@ -85,7 +85,7 @@ def test_actual_tool_refreshes_preserve_unaffected_ref_and_frozen_builtin_tools(
                 await refresh()
                 rejected=await authorize(port,old['changing'],{'value':'old'})
                 assert rejected.kind is KernelToolAuthorizationKind.TOOL_UNAVAILABLE
-                assert 'not dispatched' in rejected.public_message
+                assert not port._mcp_dispatch_permits
                 assert not calls
                 stable=await invoke(port,'query_capabilities',{'kind':'MCP','target':{'kind':'MCP_TOOL','server_id':'catalog','remote_tool_name':'stable'}})
                 assert stable['content'][0]['value']['invocation']['target']==old['stable']
@@ -235,6 +235,11 @@ def _tool_records(result):
     ]
 
 
+def _assert_no_matches(result):
+    assert result["meta"] == {"status": "SUCCESS"}
+    assert [part["type"] for part in result["content"]] == ["text"]
+
+
 def test_dense_only_cell_query_uses_schema_and_reference_from_refreshed_catalog(tmp_path):
     async def scenario():
         dense = _BlockedDenseScores()
@@ -324,7 +329,7 @@ def test_search_discards_stale_dense_scores_after_catalog_change(tmp_path, chang
 
             assert result["meta"] == {"status": "SUCCESS"}
             if change == "scope":
-                assert result["content"] == [{"type": "text", "value": "没有找到匹配的 MCP 工具或服务。"}]
+                _assert_no_matches(result)
                 root = await invoke(port, "query_capabilities", {"kind": "MCP", "target": {
                     "kind": "MCP_TOOL", "server_id": "catalog", "remote_tool_name": "changing",
                 }})
@@ -379,7 +384,7 @@ def test_keyword_search_rechecks_schema_after_ranking(tmp_path, monkeypatch, den
                 result = await asyncio.wait_for(pending, 5)
 
             assert result["meta"] == {"status": "ERROR"}
-            assert any("本次搜索不完整" in part["value"] for part in result["content"] if part["type"] == "text")
+            assert any(part["type"] == "text" for part in result["content"])
             records = {record["target"]["remote_tool_name"]: record for record in _tool_records(result)}
             expected_calls = [("changing", {"value": True})]
             if query == "orchid":
@@ -437,10 +442,8 @@ def test_query_rechecks_current_facts_after_credential_capture(tmp_path, monkeyp
                 result = await asyncio.wait_for(pending, 5)
 
             if query_kind == "dense":
-                assert result == {
-                    "meta": {"status": "SUCCESS"},
-                    "content": [{"type": "text", "value": "没有找到匹配的 MCP 工具或服务。"}],
-                }
+                _assert_no_matches(result)
+                assert not calls
                 assert dense.requests == [
                     ("orchidectomy", {"changing\nOrchid operations", "stable\nOrchid inventory"}),
                 ]
@@ -461,17 +464,16 @@ def test_query_rechecks_current_facts_after_credential_capture(tmp_path, monkeyp
 def test_cancelling_pending_dense_query_preserves_query_cancellation(tmp_path):
     async def scenario():
         dense = _BlockedDenseScores()
-        async with _hybrid_search_catalog(tmp_path, dense) as (port, _, _, _):
+        async with _hybrid_search_catalog(tmp_path, dense) as (port, _, _, calls):
             arguments = {"kind": "MCP", "query": "orchid"}
             async with asyncio.TaskGroup() as group:
                 pending = group.create_task(invoke(port, "query_capabilities", arguments))
                 await asyncio.wait_for(dense.entered.wait(), 5)
                 pending.cancel()
                 result = await asyncio.wait_for(pending, 5)
-            assert result == {
-                "meta": {"status": "CANCELLED"},
-                "content": [{"type": "text", "value": "能力查询已取消。"}],
-            }
+            assert result["meta"] == {"status": "CANCELLED"}
+            assert [part["type"] for part in result["content"]] == ["text"]
+            assert not calls
 
             dense.result = {}
             dense.release.set()
@@ -526,10 +528,8 @@ def test_cold_native_query_warms_pg_for_dense_only_cell_query(
         try:
             async with _hybrid_search_catalog(tmp_path, dense) as (port, _, _, calls):
                 cold = await asyncio.wait_for(invoke(port, "query_capabilities", arguments), 5)
-                assert cold == {
-                    "meta": {"status": "SUCCESS"},
-                    "content": [{"type": "text", "value": "没有找到匹配的 MCP 工具或服务。"}],
-                }
+                _assert_no_matches(cold)
+                assert not calls
                 await asyncio.wait_for(warming.wait(), 5)
                 documents, = embedding_requests
                 assert sorted(documents) == [candidate_text, distractor_text]

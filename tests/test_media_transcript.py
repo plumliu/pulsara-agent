@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from functools import wraps
+from io import BytesIO
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -259,7 +260,9 @@ async def test_real_pyav_wav_extract_and_timestamp_map_pipeline(tmp_path):
     calls = []
 
     async def transcribe(_config, data, *, duration, **_):
-        assert data.startswith(b"RIFF")
+        with wave.open(BytesIO(data)) as audio:
+            assert audio.getnframes() / audio.getframerate() == pytest.approx(duration)
+            assert audio.getnchannels() == 1 and audio.getsampwidth() == 2
         calls.append(duration)
         return AsrTranscript(
             "spoken", (AsrTimestamp(0.1, 0.3, "spoken", "A"),), "segment"
@@ -423,12 +426,15 @@ async def test_joined_waiter_retains_first_accepted_deadline_and_does_not_resubm
 async def test_cache_read_failure_is_not_an_empty_cache_and_never_submits_asr():
     h = Harness()
 
+    failure = OSError("database read failed")
+
     def fail(*_args, **_kwargs):
-        raise OSError("database read failed")
+        raise failure
 
     h.cache.query_ranges = fail
-    with pytest.raises(OSError, match="database read failed"):
+    with pytest.raises(OSError) as exc:
         await h.service().read(Source(), info(), {}, memory_domain_id="default")
+    assert exc.value is failure
     assert not h.requests and not h.extractions
 
 
@@ -454,8 +460,10 @@ async def test_work_close_stops_claims_and_settles_prepared_source_cleanup():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert work.physical_close_complete and cleaned == [True]
-    with pytest.raises(MediaError, match="closing"):
+    with pytest.raises(MediaError) as exc:
         await work.run(key, 0, 1, prepare)
+    assert exc.value.code == "CANCELLED"
+    assert work.physical_close_complete and cleaned == [True]
 
 
 @run_async
@@ -479,17 +487,20 @@ async def test_partial_claim_preparation_failure_does_not_leak_new_work():
     task = asyncio.create_task(work.run(key, 1, 2, middle))
     await accepted.wait()
 
+    failure = OSError("clone failed")
+
     def failing(a, _b):
         if a == 2:
-            raise OSError("clone failed")
+            raise failure
 
         async def wait():
             await asyncio.Event().wait()
 
         return PreparedTranscriptWork(wait(), lambda: cleaned.append("first-gap"))
 
-    with pytest.raises(OSError, match="clone failed"):
+    with pytest.raises(OSError) as exc:
         await work.run(key, 0, 3, failing)
+    assert exc.value is failure
     assert cleaned == ["first-gap"]
     assert len(work._active) == 1
     release.set()
@@ -633,21 +644,20 @@ async def test_original_deadline_after_valid_response_preserves_original_during_
     service = h.service()
     service.deadline = monotonic() + 0.03
 
+    save_started = asyncio.Event()
+
     async def cache(operation, *args, **kwargs):
-        if operation.__name__ == "save_success":
+        if operation == h.cache.save_success:
+            save_started.set()
             await asyncio.Event().wait()
         return await direct(operation, *args, **kwargs)
 
     service.run_asr_cache = cache
     page = await service.read(Source(), info(180), {}, memory_domain_id="default")
-    assert (
-        not page.errors
-        and page.processed_to == page.requested_range[1]
-        and not page.errors
-    )
+    assert not page.errors and page.processed_to == page.requested_range[1]
     assert page.entries[0].text == "confirmed"
     assert len(h.requests) == 1 and not h.cache.blocks
-    assert "cache persistence could not be confirmed" in page.diagnostics[0]
+    assert save_started.is_set() and page.diagnostics
 
 
 @run_async

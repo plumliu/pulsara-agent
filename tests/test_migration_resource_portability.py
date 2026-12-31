@@ -34,9 +34,12 @@ def test_text_resources_have_the_existing_lf_identity_and_execution(tmp_path, mo
     # still rejected against the already selected immutable definition.
     baseline = roots["pulsara_agent.storage.migrations.sql"] / definition.resource_name
     baseline.write_bytes(baseline.read_bytes() + b"-- changed SQL body\n")
-    with pytest.raises(ValueError, match="SQL checksum mismatch"):
+    with pytest.raises(ValueError):
         definition.resource_bytes()
+    definition.verify_auxiliary_resources()
+    baseline.write_bytes(canonical[definition.resource_name].replace(b"\n", line_ending))
     auxiliary = roots["pulsara_agent.storage.migrations.resources"] / definition.grant_resource_name
     auxiliary.write_bytes(auxiliary.read_bytes() + b" ")
-    with pytest.raises(ValueError, match="resource checksum mismatch"):
+    with pytest.raises(ValueError):
         definition.verify_auxiliary_resources()
+    assert definition.resource_bytes() == canonical[definition.resource_name]

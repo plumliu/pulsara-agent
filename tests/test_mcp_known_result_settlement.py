@@ -149,6 +149,7 @@ if __name__=='__main__': server.run()
         import pulsara_agent.conversation_kernel.tool_runtime as tool_runtime
         from pulsara_agent.conversation_kernel.image_validation import (
             HostPromptImageValidator,
+            PromptImageValidationError,
         )
 
         entered = asyncio.Event()
@@ -163,11 +164,16 @@ if __name__=='__main__': server.run()
 
         monkeypatch.setattr(tool_runtime, "_kernel_result_from_mcp_known", capture)
         validate = HostPromptImageValidator.freeze_local_image
+        image_failures = []
 
         async def delayed(self, payload, **kwargs):
             entered.set()
             await release.wait()
-            return await validate(self, payload, **kwargs)
+            try:
+                return await validate(self, payload, **kwargs)
+            except PromptImageValidationError as exc:
+                image_failures.append((payload, validator_closed.is_set(), exc))
+                raise
 
         monkeypatch.setattr(HostPromptImageValidator, "freeze_local_image", delayed)
         close_validator = HostPromptImageValidator.aclose
@@ -276,14 +282,17 @@ if __name__=='__main__': server.run()
                             "text",
                             "text",
                         ]
-                        assert "未交付实际图片" in value["content"][2]["value"]
+                        (bad_image, closed, failure), = image_failures
+                        assert bad_image == b"broken image" and not closed
+                        assert str(failure) in value["content"][2]["value"]
                 if outcome_kind == "shutdown":
-                    assert not any(part["type"] == "image" for part in value["content"])
-                    assert any(
-                        "validator is closed" in part["value"]
-                        and "未交付实际图片" in part["value"]
-                        for part in value["content"]
+                    (bad_image, closed, failure), = image_failures
+                    assert bad_image == image.getvalue() and closed
+                    assert [part["type"] for part in value["content"]] == (
+                        ["text", "text", "text"] if remote_kind == "tool" else ["text", "text"]
                     )
+                    assert str(failure) in value["content"][1]["value"]
+                    assert encoded not in value["content"][1]["value"]
                 elif has_images:
                     images = [
                         part for part in value["content"] if part["type"] == "image"

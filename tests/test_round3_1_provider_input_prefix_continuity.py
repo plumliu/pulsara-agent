@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import ast
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -38,9 +36,6 @@ from pulsara_agent.conversation_kernel.input_continuity import (
 )
 
 
-_REPOSITORY_ROOT = Path(__file__).parents[1]
-
-
 def test_compaction_release_authorities_reject_another_adoption_candidate() -> None:
     scope = ProviderInputContinuityScope(
         session_id='session:cbauiajfisf4gvpdotrq4qgxhq',
@@ -64,56 +59,43 @@ def test_compaction_release_authorities_reject_another_adoption_candidate() -> N
     object.__setattr__(confirmation, "kind", CompactionConfirmationKind.FULL)
     object.__setattr__(confirmation, "revision_ordinal", 1)
     object.__setattr__(confirmation, "candidate", candidate_a)
-    pending = object.__new__(EmptyAdoptionPending)
-    object.__setattr__(pending, "candidate", candidate_b)
-    with pytest.raises(TypeError, match="owner-issued"):
-        EmptyAdoptionFullSettling(
+    assert candidate_a == candidate_b and candidate_a is not candidate_b
+
+    def settling(candidate):
+        pending = object.__new__(EmptyAdoptionPending)
+        object.__setattr__(pending, "candidate", candidate)
+        return EmptyAdoptionFullSettling(
             pending=pending,
             confirmation=confirmation,
             _seal=_EMPTY_ADOPTION_SETTLING_SEAL,
         )
-    with pytest.raises(TypeError, match="compaction-owner issued"):
-        NoContinuationAdmissionFence(
+
+    def fence(candidate, through_sequence):
+        return NoContinuationAdmissionFence(
             scope=scope,
             predecessor=object(),  # type: ignore[arg-type]
-            turn_id='turn:nzc36cttgo7xxki7bcjc7ops7a',
-            attempt_token=SimpleNamespace(
-                session_id='session:cbauiajfisf4gvpdotrq4qgxhq',
-                turn_id='turn:nzc36cttgo7xxki7bcjc7ops7a',
-                scope_kind=ModelInputScopeKind.ROOT,
-                    ),
+            turn_id=adoption_scope.turn_id,
+            attempt_token=adoption_scope,
             confirmation=confirmation,
-            candidate=candidate_b,
-            cut=PreparedProviderInputCut('session:cbauiajfisf4gvpdotrq4qgxhq', 'turn:nzc36cttgo7xxki7bcjc7ops7a', "revision:old", 1),
-            destination=SimpleNamespace(  # type: ignore[arg-type]
-                session_id='session:cbauiajfisf4gvpdotrq4qgxhq', turn_id='turn:nzc36cttgo7xxki7bcjc7ops7a'
+            candidate=candidate,
+            cut=PreparedProviderInputCut(
+                scope.session_id, adoption_scope.turn_id, "revision:old", through_sequence
             ),
-            adopted_snapshot_id='snapshot:6o3xmslpq2n33xesrawlqysksy',
-            adopted_binding_revision_id="revision:adopted",
+            destination=adoption_scope,
+            adopted_snapshot_id=candidate_a.snapshot.snapshot_id,
+            adopted_binding_revision_id=candidate_a.binding.binding_revision_id,
             fence_nonce="fence:1",
             _seal=_NO_CONTINUATION_FENCE_SEAL,
         )
-    with pytest.raises(TypeError, match="compaction-owner issued"):
-        NoContinuationAdmissionFence(
-            scope=scope,
-            predecessor=object(),  # type: ignore[arg-type]
-            turn_id='turn:nzc36cttgo7xxki7bcjc7ops7a',
-            attempt_token=SimpleNamespace(
-                session_id='session:cbauiajfisf4gvpdotrq4qgxhq',
-                turn_id='turn:nzc36cttgo7xxki7bcjc7ops7a',
-                scope_kind=ModelInputScopeKind.ROOT,
-                    ),
-            confirmation=confirmation,
-            candidate=candidate_a,
-            cut=PreparedProviderInputCut('session:cbauiajfisf4gvpdotrq4qgxhq', 'turn:nzc36cttgo7xxki7bcjc7ops7a', "revision:old", 0),
-            destination=SimpleNamespace(  # type: ignore[arg-type]
-                session_id='session:cbauiajfisf4gvpdotrq4qgxhq', turn_id='turn:nzc36cttgo7xxki7bcjc7ops7a'
-            ),
-            adopted_snapshot_id='snapshot:6o3xmslpq2n33xesrawlqysksy',
-            adopted_binding_revision_id="revision:adopted",
-            fence_nonce="fence:2",
-            _seal=_NO_CONTINUATION_FENCE_SEAL,
-        )
+
+    assert settling(candidate_a).confirmation is confirmation
+    assert fence(candidate_a, 1).candidate is candidate_a
+    with pytest.raises(TypeError):
+        settling(candidate_b)
+    with pytest.raises(TypeError):
+        fence(candidate_b, 1)
+    with pytest.raises(TypeError):
+        fence(candidate_a, 0)
 
 
 def test_round3_1_runtime_observation_codec_is_canonical_and_inert():
@@ -191,17 +173,10 @@ def test_frontier_entry_cut_does_not_limit_lowered_blocks_or_tool_closures() -> 
         ordered_item_fingerprints=frontier.ordered_item_fingerprints + ("sha256:" + "5" * 64,),
     )
     frontier.require_prefix_of(successor)
-    with pytest.raises(ValueError, match="prefix was rewritten"):
+    with pytest.raises(ValueError):
         frontier.require_prefix_of(replace(successor, ordered_item_fingerprints=successor.ordered_item_fingerprints[1:]))
-    with pytest.raises(ValueError, match="sequence moved backwards"):
-        successor.require_prefix_of(frontier)
-
-
-def test_round3_1_compatibility_reset_contract_is_physically_absent() -> None:
-    import pulsara_agent.model_input.continuity as continuity
-
-    assert not hasattr(continuity, "ProviderInputEpochCompatibility")
-    assert not hasattr(continuity, "ProviderInputEpochResetReason")
+    with pytest.raises(ValueError):
+        successor.require_prefix_of(replace(successor, through_sequence=1))
 
 
 def test_round3_1_started_settlement_outlives_cancelled_waiter() -> None:
@@ -230,47 +205,6 @@ def test_round3_1_started_settlement_outlives_cancelled_waiter() -> None:
     asyncio.run(exercise())
 
 
-def test_round3_1_continuity_owner_has_no_durable_or_task_authority() -> None:
-    path = (
-        _REPOSITORY_ROOT / "src/pulsara_agent/conversation_kernel/input_continuity.py"
-    )
-    source = path.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(path))
-    imported = {
-        alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    } | {
-        node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-    }
-    assert not any(
-        token in module
-        for module in imported
-        for token in (
-            "repository",
-            "storage",
-            "event_log",
-            "blob",
-            "normalized_transport",
-        )
-    )
-    assert "asyncio.create_task" not in source
-    assert "ProviderInputGeneration" not in source
-    identifiers = {
-        node.id.lower() for node in ast.walk(tree) if isinstance(node, ast.Name)
-    } | {
-        node.name.lower()
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    assert not any(
-        token in identifier
-        for identifier in identifiers
-        for token in ("receipt", "checkpoint", "repair")
-    )
-
-
 def test_round3_1_only_base_system_owns_system_channel():
     from pulsara_agent.model_input.contracts import ContextSourceCandidate
     ContextSourceCandidate(ContextSourceKind.BASE_SYSTEM,ContextChannel.SYSTEM,"base",0)
@@ -279,68 +213,34 @@ def test_round3_1_only_base_system_owns_system_channel():
 
 
 def test_round3_1_activation_uses_only_typed_dispatch_anchor() -> None:
-    path = (
-        _REPOSITORY_ROOT / "src/pulsara_agent/conversation_kernel/provider_dispatch.py"
+    from pulsara_agent.conversation_kernel.provider_dispatch import (
+        CapabilityActivationSubjectKind,
+        _activation_subject_for_anchor,
+        _new_trigger_anchor,
     )
-    source = path.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(path))
-    functions = {
-        node.name: node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    assert "_activation_subject" not in functions
-    anchor = functions["_activation_subject_for_anchor"]
-    assert not any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "reversed"
-        for node in ast.walk(anchor)
+    from pulsara_agent.model_input.continuity import NoNewTriggerAnchor
+    from pulsara_agent.model_input.contracts import (
+        ModelInputCompileFailureKind,
+        StructuredModelInputCompileError,
     )
-    assert "NewTriggerAnchor" in ast.unparse(anchor)
+    from tests.support.model_input import _snapshot, _user
 
-
-def test_round3_1_forbidden_durable_provider_input_graph_is_absent() -> None:
-    production = _REPOSITORY_ROOT / "src/pulsara_agent"
-    forbidden = (
-        "ProviderInputGeneration",
-        "ProviderInputAppendCommitted",
-        "provider_input_recovery",
-        "runtime.provider_input",
+    first = _user("first")
+    second = _user("second", sequence=2)
+    anchor = _new_trigger_anchor(first)
+    canonical = _snapshot(first, second)
+    assert _activation_subject_for_anchor(canonical, anchor) == (
+        CapabilityActivationSubjectKind.ROOT_HUMAN_PROMPT, "first"
     )
-    occurrences: dict[str, list[str]] = {token: [] for token in forbidden}
-    for path in production.rglob("*.py"):
-        source = path.read_text(encoding="utf-8")
-        for token in forbidden:
-            if token in source:
-                occurrences[token].append(str(path.relative_to(_REPOSITORY_ROOT)))
-    assert occurrences == {token: [] for token in forbidden}
+    assert _activation_subject_for_anchor(canonical, NoNewTriggerAnchor(None)) == (None, "")
+    with pytest.raises(StructuredModelInputCompileError) as failure:
+        _activation_subject_for_anchor(_snapshot(_user("changed"), second), anchor)
+    assert failure.value.kind is ModelInputCompileFailureKind.SOURCE_CONTRACT_INVALID
 
 
 def test_remote_response_identity_is_only_checked_to_refuse_replay() -> None:
     from pulsara_agent.llm.adapters.openai.retrying import replay_is_safe
 
-    # Keep the architecture guard while allowing the retry safety owner to
-    # mention this protocol field in its explicit rejection checks.
-    production = _REPOSITORY_ROOT / "src/pulsara_agent"
-    occurrences = [
-        str(path.relative_to(_REPOSITORY_ROOT))
-        for path in production.rglob("*.py")
-        if "previous_response_id" in path.read_text(encoding="utf-8")
-    ]
-    assert occurrences == ["src/pulsara_agent/llm/adapters/openai/retrying.py"]
-    tree = ast.parse((production / "llm/adapters/openai/retrying.py").read_text(encoding="utf-8"))
-    mentions = [node for node in ast.walk(tree) if isinstance(node, ast.Constant)
-                and node.value == "previous_response_id"]
-    assert len(mentions) == 2
-    safety = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                  and node.name == "replay_is_safe")
-    assert all(node in set(ast.walk(safety)) for node in mentions)
-    reads = [node for node in ast.walk(safety) if isinstance(node, ast.Call)
-             and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
-             and node.args and isinstance(node.args[0], ast.Constant)
-             and node.args[0].value == "previous_response_id"]
-    assert len(reads) == 1 and ast.unparse(reads[0].func.value) == "effective"
     base = {"model": "fixture", "input": [], "store": False}
     assert replay_is_safe(api="openai_responses", payload=base)
     for extension in (

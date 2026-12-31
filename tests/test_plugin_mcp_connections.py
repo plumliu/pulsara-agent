@@ -166,13 +166,13 @@ async def test_model_preparation_rejoins_existing_state_before_expanding_process
         )
         assert outcome.disposition.value == "STALE"
     elif action == "connection":
-        with pytest.raises(McpManagementConflict, match="model preparation"):
+        with pytest.raises(McpManagementConflict):
             await service.replace_plugin_mcp_connection_overlay(
                 replace(edit, prepared_current=prepared),
                 connections=connections,
             )
     else:
-        with pytest.raises(McpManagementConflict, match="model preparation"):
+        with pytest.raises(McpManagementConflict):
             await service.install_local_plugin(
                 InstallLocalPluginRequest(
                     source,
@@ -518,7 +518,10 @@ async def test_plugin_destination_change_and_stale_package_never_reuse_secret_si
         overlay=replace(request.overlay, endpoint="https://new.example.org/mcp"),
         secret_changes=(),
     )
-    with pytest.raises(ValueError, match="确认"):
+    store = service._store()
+    layout = store.layout(request.identity)
+    original = store.read_state(layout)
+    with pytest.raises(ValueError):
         await service.replace_plugin_mcp_connection_overlay(
             updated, connections=connections
         )
@@ -527,6 +530,8 @@ async def test_plugin_destination_change_and_stale_package_never_reuse_secret_si
             replace(updated, expected_package_install_id='package:wnlip5pcf7g2nnvxf2tditv6k4'),
             connections=connections,
         )
+    assert store.read_state(layout) == original
+    assert connections.settings.resolve_mcp_secret(request.secret_changes[0].binding) == request.secret_changes[0].value
     result = await service.replace_plugin_mcp_connection_overlay(
         replace(updated, retain_credentials_confirmed=True), connections=connections
     )

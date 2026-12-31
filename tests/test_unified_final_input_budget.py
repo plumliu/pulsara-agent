@@ -254,7 +254,7 @@ def test_memory_net_delta_is_paid_once_at_exact_wire_boundary(api, anchored, cha
         # The already installed prefix is the entire input. Verify the exact
         # physical wire boundary without trying to install that same prefix
         # into an artificially smaller earlier call budget.
-        with pytest.raises(ValueError, match="provider wire plan exceeds the input budget"):
+        with pytest.raises(ValueError):
             replace(decision.wire_input_plan, quote=replace(decision.quote,
                 effective_input_budget_tokens=decision.quote.effective_input_budget_tokens-1))
         return

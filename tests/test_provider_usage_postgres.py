@@ -1,9 +1,7 @@
 """Canonical usage is per logical execution and independent from visible replies."""
-from pulsara_agent.identity import derive_id
 from pulsara_agent.identity import random_id
 from dataclasses import replace
 from time import monotonic
-from uuid import uuid4
 
 import psycopg
 import pytest
@@ -127,6 +125,7 @@ def test_real_host_three_calls_use_old_input_anchor_across_missing_usage(tmp_pat
     from pulsara_agent.workspace_identity import HostWorkspaceInput
     from tests.support.model_config import test_model_runtime, test_model_binding
     runtime = test_model_runtime(wire_api="openai_chat_completions", postgres_dsn=stage2_migrated_postgres_database.runtime_dsn)
+    runtime.settings.value = replace(runtime.settings.read(), input_suggestions_enabled=True)
     monkeypatch.setenv('PULSARA_HOME', str(tmp_path/'product-home'))
     monkeypatch.setattr(host_module.LocalMcpManagementService, 'load_configs', lambda *_args, **_kwargs: ())
     requests = []
@@ -165,7 +164,7 @@ def test_real_host_three_calls_use_old_input_anchor_across_missing_usage(tmp_pat
         try:
             await session.update_model_call_binding(test_model_binding(runtime))
             for i in range(3):
-                result = await session.run_turn(PromptContent.text(f'question{i+1}'), command_id=derive_id("command", "test-fixture", 'command:bmlvqxpm2wdk24ikbvykya7xxa'+uuid4().hex))
+                result = await session.run_turn(PromptContent.text(f'question{i+1}'), command_id=random_id("command"))
                 assert result.final_text == f'reply{i+1}'
             # Advisory calls use separate fixture output and must not become
             # foreground usage rows or replace the reported input anchor.
@@ -197,7 +196,7 @@ def test_real_host_three_calls_use_old_input_anchor_across_missing_usage(tmp_pat
                 maximum_recent_human_messages=1, maximum_recent_human_text_utf8_bytes=8192)
             await _seed_completed_history(session, segments=3, repetitions=1000)
             before_compaction_preview = await session.read_context_usage()
-            outcome = await session.compact_context(command_id=derive_id("command", "test-fixture", 'command:tz45pyeg2cm2fw6qdkje2gupse'+uuid4().hex))
+            outcome = await session.compact_context(command_id=random_id("command"))
             assert outcome.disposition is CompactionDisposition.COMPACTED, outcome
             assert all(slot.usage_anchor is None for slot in session._input_continuity._slots.values())
             after_compaction_preview = await session.read_context_usage()
@@ -207,7 +206,7 @@ def test_real_host_three_calls_use_old_input_anchor_across_missing_usage(tmp_pat
             # The summary call is excluded from AGENT_MODEL_LOOP history. The
             # actual adopted successor starts with a new heuristic wire quote.
             assert len((await core.read_provider_call_usage_page(session_id=session.session_id)).usages) == 3
-            result = await session.run_turn(PromptContent.text('after compaction'), command_id=derive_id("command", "test-fixture", 'command:bmlvqxpm2wdk24ikbvykya7xxa'+uuid4().hex))
+            result = await session.run_turn(PromptContent.text('after compaction'), command_id=random_id("command"))
             assert result.final_text == 'reply5'
             assert requests[-1].quote.budget_source == 'heuristic'
             assert len((await core.read_provider_call_usage_page(session_id=session.session_id)).usages) == 4

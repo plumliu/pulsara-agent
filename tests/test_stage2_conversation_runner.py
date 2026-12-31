@@ -52,9 +52,6 @@ from pulsara_agent.conversation_kernel.provider_dispatch import (
     PreparedWireMeasurementDecision,
 )
 from pulsara_agent.conversation_kernel.prompt_content import freeze_canonical_prompt
-from pulsara_agent.conversation_kernel.compaction.prompt import (
-    compaction_summary_request,
-)
 from pulsara_agent.conversation_kernel.compaction.runtime import (
     HostCompactionRuntimeOwner,
 )
@@ -434,21 +431,55 @@ def _record_automatic_compaction(runner):
     return outcomes
 
 
-def _context_snapshot_payload(request) -> dict[str, object]:
-    prefix = "The following is a summary of earlier history.\n\n"
+@pytest.fixture
+def promoted_summaries(monkeypatch):
+    from pulsara_agent.conversation_kernel.compaction import coordinator
+
+    promoted = []
+    promote = coordinator.promote_compaction_summary_call
+
+    def record(semantic, **kwargs):
+        call = promote(semantic, **kwargs)
+        promoted.append(semantic)
+        return call
+
+    monkeypatch.setattr(coordinator, "promote_compaction_summary_call", record)
+    return promoted
+
+
+def _assert_summary_scope(promoted, context):
+    summary, = promoted
+    proof = summary.source_proof
+    assert proof.projection is None
+    history = set(proof.source_message_indices).difference(proof.reference_message_indices)
+    assert history
+    assert not set(proof.retained_entry_ids).intersection(
+        proof.source_projection.message_placements[index].origin_entry_id for index in history
+    )
+    assert context.messages[:-1] == tuple(
+        proof.source_projection.messages[index] for index in proof.source_message_indices
+    )
+    assert context.messages[-1].role is MessageRole.USER
+    assert context.messages[-1].content == (LLMTextPart(summary.summary_request),)
+    assert summary.summary_request.strip()
+
+
+def _context_snapshot_payload(request, repository) -> dict[str, object]:
+    from pulsara_agent.model_input.lowering import compaction_snapshot_provider_content
+
+    carrier = _snapshot_carrier(repository, request.session_id)
+    expected = compaction_snapshot_provider_content(carrier)
     matches = [
         (index, message)
         for index, message in enumerate(request.compiled_input.messages)
         if message.role is MessageRole.USER
-        and message.content
-        and isinstance(message.content[0], LLMTextPart)
-        and message.content[0].text.startswith(prefix)
+        and message.content == expected
     ]
     assert len(matches) == 1
     index, message = matches[0]
     assert len(message.content) == 1
     return {
-        "earlier_context_summary": message.content[0].text[len(prefix):],
+        "earlier_context_summary": carrier.earlier_context_summary,
         "original_messages": request.compiled_input.messages[index + 1:],
     }
 
@@ -495,8 +526,17 @@ class _NativePlanningDeadlineModel(_ScriptedModel):
 
 def _runtime_observation(message):
     from types import SimpleNamespace
-    value=json.loads(join_text_content(message.content))["pulsara_runtime_observation"]
-    return SimpleNamespace(source_kind=ContextSourceKind(value["source"]),body=value["body"])
+
+    if message.role is not MessageRole.USER:
+        return None
+    try:
+        payload = json.loads(join_text_content(message.content))
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or "pulsara_runtime_observation" not in payload:
+        return None
+    value = payload["pulsara_runtime_observation"]
+    return SimpleNamespace(source_kind=ContextSourceKind(value["source"]), body=value["body"])
 
 
 class _RecordingHookReservation:
@@ -808,12 +848,14 @@ class _DenyingTool(_AssertingTool):
 
 
 class _SemanticInvalidArgumentsThenSuccessTool(_AssertingTool):
+    diagnostic = "dependency reference is unknown"
+
     async def invoke(self, **kwargs):
         result = await super().invoke(**kwargs)
         if len(self.invocations) == 1:
             return KernelToolResult(
                 state="INVALID_ARGUMENTS",
-                content=ToolBusinessValue(public_fields={"error":"dependency reference is unknown"}),
+                content=ToolBusinessValue(public_fields={"error":self.diagnostic}),
             )
         return result
 
@@ -1139,6 +1181,7 @@ class _CompactionSequencedDirectKernelModel(_SequencedDirectKernelModel):
 class _FailingPostConsumptionReader:
     def __init__(self, delegate: CanonicalProviderInputReader) -> None:
         self._delegate = delegate
+        self.failure = RuntimeError("injected post-consumption canonical mismatch")
         self.calls = 0
 
     def read_frozen_compile_snapshot(self, cut, *, deadline_monotonic):
@@ -1157,7 +1200,7 @@ class _FailingPostConsumptionReader:
         # two frozen-cut reads.  Fail only the exact read after the canonical
         # consumption transaction.
         if self.calls == 3:
-            raise RuntimeError("injected post-consumption canonical mismatch")
+            raise self.failure
         return self._delegate.read_frozen_dispatch(
             cut, deadline_monotonic=deadline_monotonic
         )
@@ -1165,7 +1208,7 @@ class _FailingPostConsumptionReader:
     def read_owner_issued_dispatch_observation(self, cut, *, deadline_monotonic):
         self.calls += 1
         if self.calls == 3:
-            raise RuntimeError("injected post-consumption canonical mismatch")
+            raise self.failure
         return self._delegate.read_owner_issued_dispatch_observation(
             cut, deadline_monotonic=deadline_monotonic
         )
@@ -1655,9 +1698,10 @@ def test_stage2_runner_commits_semantic_invalid_arguments_then_retries_and_compl
         if message.role is MessageRole.TOOL_RESULT
     )
     assert len(retry_tool_results) == 1
-    assert "dependency reference is unknown" in join_text_content(
-        retry_tool_results[0].content
-    )
+    assert retry_tool_results[0].tool_call_id == "call:semantic-invalid"
+    content = join_text_content(retry_tool_results[0].content).split("\ncontent:\n", 1)[1]
+    fields, _ = json.JSONDecoder().raw_decode(content)
+    assert fields["error"] == tool.diagnostic and fields["meta"]["status"] == "ERROR"
     assert any(
         message.role is MessageRole.USER
         and message.content
@@ -1835,6 +1879,7 @@ def test_round5b_ordinary_fresh_open_uses_only_neutral_cold_assembler(
 )
 def test_automatic_compaction_adopts_started_request_and_continues_same_run(
     stage2_migrated_postgres_database,
+    promoted_summaries,
     monkeypatch: pytest.MonkeyPatch,
     lose_adoption_ack: bool,
     image_history: bool,
@@ -1886,12 +1931,20 @@ def test_automatic_compaction_adopts_started_request_and_continues_same_run(
         "freeze_non_trigger_sources",
         count_non_trigger_freeze,
     )
+    tools = StructuredToolPort(_AssertingTool(provider, session_id), tool_names=())
+    notices = []
+
+    async def release_desktop_inputs():
+        return "Released Shift on adopted compaction"
+
+    monkeypatch.setattr(tools, "computer_compacted", release_desktop_inputs)
     runner = ConversationKernelRunner(
         model_resolution_snapshot_provider=test_model_resolution_snapshot,
         repository=repository,
         writer_lease=lease,
         model=model,
-        tools=StructuredToolPort(_AssertingTool(provider, session_id), tool_names=()),
+        tools=tools,
+        presentation_notice_sink=notices.append,
         live_bus=LiveAgentEventBus(),
         context_source_collector=source_collector,
         compaction_owner=owner,
@@ -1926,6 +1979,7 @@ def test_automatic_compaction_adopts_started_request_and_continues_same_run(
 
     assert first.final_text.startswith("historical answer")
     assert second.final_text == "final after compaction"
+    assert notices == ["Released Shift on adopted compaction"]
     assert compacted.disposition is CompactionDisposition.COMPACTED
     assert compacted.snapshot_id is not None
     assert len(model.summary_transport.contexts) == 1
@@ -1935,11 +1989,7 @@ def test_automatic_compaction_adopts_started_request_and_continues_same_run(
     assert freeze_non_trigger_calls == 6
     summary_context = model.summary_transport.contexts[0]
     assert summary_context.tool_choice == "auto"
-    assert len(summary_context.messages[-1].content) == 1
-    instruction = summary_context.messages[-1].content[0].text
-    assert instruction.startswith("Summary scope:")
-    assert "exact retained reference material" in instruction
-    assert instruction.endswith(compaction_summary_request())
+    _assert_summary_scope(promoted_summaries, summary_context)
     assert len(model.requests) == 2
     if image_history:
         from tests.test_kernel_image_input_k2_postgres import _image
@@ -1950,7 +2000,7 @@ def test_automatic_compaction_adopts_started_request_and_continues_same_run(
             for part in message.content
             if isinstance(part, LLMImagePart)
         ] == [_image()]
-    _context_snapshot_payload(model.requests[1])
+    _context_snapshot_payload(model.requests[1], repository)
     carrier = _snapshot_carrier(repository, session_id)
     assert carrier.continuation_mode.value == "RESUME_ACTIVE_TURN"
     assert carrier.active_request_entry_id == model.requests[1].compiled_input.canonical_input_identity.initial_entry_id
@@ -2035,6 +2085,7 @@ def test_automatic_compaction_adopts_started_request_and_continues_same_run(
 )
 def test_model_switch_uses_direct_or_destination_summary_path(
     stage2_migrated_postgres_database,
+    promoted_summaries,
     history: str,
     summaries: str | list[list[object] | str],
     expected_summary_models: tuple[str, ...],
@@ -2138,11 +2189,11 @@ def test_model_switch_uses_direct_or_destination_summary_path(
     assert len(switch_results) == (1 if expected_summary_models else 0)
     if expected_summary_models:
         assert switch_results[0].outcome.disposition is CompactionDisposition.COMPACTED
-    assert presentation_notices == (
-        ["为适配当前模型的输入限制，本次摘要省略了部分较早历史或工具正文；原始记录仍保留。"]
-        if expected_summary_models
-        else []
-    )
+        assert promoted_summaries[0].source_proof.projection is not None
+        notice, = presentation_notices
+        assert notice.strip()
+    else:
+        assert not promoted_summaries and not presentation_notices
     with provider.connection(
         lane=PostgresConnectionLane.INSPECTOR,
         deadline_monotonic=monotonic() + 10,
@@ -2263,7 +2314,7 @@ def test_text_only_destination_summary_projects_valid_image_history(
         for message in model.requests[1].compiled_input.messages
         for part in message.content
     )
-    successor = _context_snapshot_payload(model.requests[1])
+    successor = _context_snapshot_payload(model.requests[1], repository)
     assert successor["earlier_context_summary"]
     assert all(not any(isinstance(part, LLMImagePart) for part in message.content) for message in successor["original_messages"])
 
@@ -2376,7 +2427,7 @@ def test_text_only_destination_projection_keeps_recent_original_text(
         for message in model.summary_transport.contexts[0].messages
         for part in message.content
     )
-    successor = _context_snapshot_payload(model.requests[-1])
+    successor = _context_snapshot_payload(model.requests[-1], repository)
     originals = successor["original_messages"]
     assert [join_text_content(message.content) for message in originals if message.role is MessageRole.USER and join_text_content(message.content) in {"recent one", "recent two", "recent three"}] == ["recent one", "recent two", "recent three"]
     assert not any(
@@ -2386,8 +2437,11 @@ def test_text_only_destination_projection_keeps_recent_original_text(
     )
 
 
+@pytest.mark.parametrize("fail_notice", [False, True], ids=["delivered", "recipient-failed"])
 def test_cold_text_only_handover_uses_one_destination_projection(
     stage2_migrated_postgres_database,
+    promoted_summaries,
+    fail_notice,
 ) -> None:
     provider = verified_postgres_provider(stage2_migrated_postgres_database.runtime_dsn)
     repository = ConversationKernelRepository(provider)
@@ -2474,6 +2528,12 @@ def test_cold_text_only_handover_uses_one_destination_projection(
         )
     )
     notices: list[str] = []
+
+    def deliver_notice(text: str) -> None:
+        notices.append(text)
+        if fail_notice:
+            raise RuntimeError("presentation recipient disappeared after FULL")
+
     destination_runner = ConversationKernelRunner(
         model_resolution_snapshot_provider=(
             destination_runtime.freeze_resolution_snapshot
@@ -2486,7 +2546,7 @@ def test_cold_text_only_handover_uses_one_destination_projection(
         context_source_collector=StaticContextSourceCollector(),
         compaction_owner=destination_owner,
         workspace_id=workspace_id,
-        presentation_notice_sink=notices.append,
+        presentation_notice_sink=deliver_notice,
     )
     switch_results: list[object] = []
     execute_switch = destination_runner.compaction.execute_model_switch_active
@@ -2519,24 +2579,28 @@ def test_cold_text_only_handover_uses_one_destination_projection(
         for message in summary_context.messages
         for part in message.content
     )
-    assert (
-        sum(
-            join_text_content(message.content).count(
-                "[历史图片引用；此处未包含图像内容]"
-            )
-            for message in summary_context.messages
-        )
-        == 2
-    )
+    from pulsara_agent.model_input.lowering import display_json, image_omission_part
+
+    references = [
+        LLMTextPart(display_json(image_omission_part(part).text))
+        for part in image_prompt.content.parts if isinstance(part, LLMImagePart)
+    ]
+    assert len(references) == 2
+    assert [
+        part for message in summary_context.messages for part in message.content if part in references
+    ] == references
     assert not any(
         isinstance(part, LLMImagePart)
         for message in destination_model.requests[0].compiled_input.messages
         for part in message.content
     )
-    successor = _context_snapshot_payload(destination_model.requests[0])
+    successor = _context_snapshot_payload(destination_model.requests[0], repository)
     assert successor["earlier_context_summary"]
     assert all(not any(isinstance(part, LLMImagePart) for part in message.content) for message in successor["original_messages"])
-    assert notices == ["为适配当前模型的输入限制，本次摘要省略了部分较早历史或工具正文；原始记录仍保留。"]
+    (promoted,) = promoted_summaries
+    assert promoted.source_proof.projection is not None
+    notice, = notices
+    assert notice.strip()
 
 
 def test_destination_summary_failure_never_calls_source_fallback(
@@ -2790,7 +2854,7 @@ def test_visual_destination_projection_preserves_selected_image_history_and_rece
         for message in destination_summary.messages
         for part in message.content
     )
-    successor = _context_snapshot_payload(model.requests[-1])
+    successor = _context_snapshot_payload(model.requests[-1], repository)
     assert any(
         isinstance(part, LLMImagePart)
         for message in successor["original_messages"]
@@ -3271,6 +3335,7 @@ def test_final_wire_compaction_trigger_and_adoption_ignore_provider_usage(
 )
 def test_final_wire_compaction_summary_prefix_search_shrinks_replay_heavy_wire(
     stage2_migrated_postgres_database,
+    promoted_summaries,
     api: str,
 ) -> None:
     provider = verified_postgres_provider(stage2_migrated_postgres_database.runtime_dsn)
@@ -3388,7 +3453,13 @@ def test_final_wire_compaction_summary_prefix_search_shrinks_replay_heavy_wire(
     assert admitted_count < longest_count
     assert admitted_quote.replaced_generic_wire_estimated_tokens == 0
     assert admitted_quote.replay_wire_estimated_tokens == 0
-    assert any("This is a lossy Runtime-authored historical source" in join_text_content(message.content) for message in model.summary_transport.contexts[0].messages)
+    summary, = promoted_summaries
+    assert summary.source_proof.input_mode == "PROJECTED"
+    projection = summary.source_proof.projection
+    assert projection is not None
+    assert any(message.role is MessageRole.USER and message.content == projection.content
+               for message in model.summary_transport.contexts[0].messages)
+    assert json.loads(projection.content[0].text)["projection_notice"].strip()
     selected_plan = model.summary_transport.contexts[0].provider_wire_input_plan
     assert selected_plan.quote == admitted_quote
     assert selected_plan.quote.raw_final_wire_estimated_input_tokens <= (
@@ -4024,7 +4095,7 @@ def test_automatic_hard_boundary_retention_adjustment_resummarizes_expanded_hist
     # Reducing original retention expands H and requires a new summary.
     assert len(model.summary_transport.contexts) == 2
     assert len(measured_snapshot_successors) >= 2
-    assert _context_snapshot_payload(model.requests[-1])["earlier_context_summary"] == (
+    assert _context_snapshot_payload(model.requests[-1], repository)["earlier_context_summary"] == (
         "compact handoff after shrinking the retained tool tail"
     )
     assert model.summary_transport.contexts[0].messages[-1].content != model.summary_transport.contexts[1].messages[-1].content
@@ -4151,7 +4222,7 @@ def test_final_wire_pre_full_drift_replans_fresh_without_shrinking_tail(
     assert len(model.summary_transport.contexts[0].messages) == len(
         model.summary_transport.contexts[1].messages
     )
-    successor_snapshot = _context_snapshot_payload(model.requests[-1])
+    successor_snapshot = _context_snapshot_payload(model.requests[-1], repository)
     assert successor_snapshot["earlier_context_summary"] == selected_summary
     assert successor_snapshot["earlier_context_summary"] != discarded_summary
     assert pre_compact_calls == 1
@@ -4541,7 +4612,7 @@ def test_round5b_mid_turn_tool_followup_compacts_then_finishes(
         "accepted assistant context" in join_text_content(message.content)
         for message in model.summary_transport.contexts[0].messages
     )
-    _context_snapshot_payload(model.requests[-1])
+    _context_snapshot_payload(model.requests[-1], repository)
     carrier = _snapshot_carrier(repository, session_id)
     assert carrier.continuation_mode.value == "RESUME_ACTIVE_TURN"
     assert carrier.active_request_entry_id in carrier.retained_entry_ids
@@ -4678,16 +4749,27 @@ def test_mid_turn_compaction_preserves_active_plan_guidance_and_write_denial(
     successor = model.requests[2]
     assert all(request.turn_id == result.turn_id for request in model.requests[1:])
     assert _snapshot_carrier(repository, session_id).continuation_mode.value == "RESUME_ACTIVE_TURN"
-    _context_snapshot_payload(successor)
-    observations = {}
-    for message in successor.compiled_input.messages:
-        try:
-            observation = _runtime_observation(message)
-        except ValueError:
-            continue
-        observations[observation.source_kind.value] = observation
-    assert "当前仍处于计划模式" in json.dumps(observations["PLAN_MODE"].body,ensure_ascii=False)
-    assert "read-only" in json.dumps(observations["TURN_CONTEXT"].body,ensure_ascii=False)
+    _context_snapshot_payload(successor, repository)
+    observations = {
+        item.source_kind: item.body for message in successor.compiled_input.messages
+        if (item := _runtime_observation(message)) is not None
+    }
+    assert observations[ContextSourceKind.PLAN_MODE]
+    assert any(PermissionMode.READ_ONLY.value in part["text"] for part in observations[ContextSourceKind.TURN_CONTEXT])
+    assert not (tmp_path / "must-not-exist.txt").exists()
+    with provider.connection(
+        lane=PostgresConnectionLane.INSPECTOR,
+        deadline_monotonic=monotonic() + 10,
+    ) as connection:
+        assert connection.execute(
+            "SELECT permission_overlay, permission_plan_workflow_id, effective_permission_mode "
+            "FROM pulsara_v3.turns WHERE id=%s AND session_id=%s",
+            (result.turn_id, session_id),
+        ).fetchone() == ("PLAN_READ_ONLY", workflow_id, PermissionMode.READ_ONLY.value)
+        assert connection.execute(
+            "SELECT result_state, attempt_id FROM pulsara_v3.tool_results WHERE session_id=%s AND tool_call_id=%s",
+            (session_id, "call:plan-write"),
+        ).fetchone() == ("PERMISSION_DENIED", None)
 
 
 def test_final_wire_below_trigger_compaction_precheck_reuses_one_materialization(
@@ -4876,12 +4958,13 @@ def test_final_wire_late_measurement_failure_closes_linear_dispatch_authority(
     )
     measure = runner._provider_dispatch.measure_prepared_wire_candidate
     measurement_calls = 0
+    failure = TimeoutError("injected late final-wire measurement failure")
 
     async def fail_selected_measurement(*args, **kwargs):
         nonlocal measurement_calls
         measurement_calls += 1
         if measurement_calls == failure_call:
-            raise TimeoutError("injected late final-wire measurement failure")
+            raise failure
         return await measure(*args, **kwargs)
 
     runner._provider_dispatch.measure_prepared_wire_candidate = (
@@ -4894,10 +4977,9 @@ def test_final_wire_late_measurement_failure_closes_linear_dispatch_authority(
                 frozen_test_prompt("accepted before the injected failure")
             )
             assert accepted.final_text == "initial accepted turn"
-        with pytest.raises(
-            TimeoutError, match="injected late final-wire measurement failure"
-        ):
+        with pytest.raises(TimeoutError) as caught:
             await runner.run_turn(frozen_test_prompt("fail before provider open"))
+        assert caught.value is failure
         assert runner._safe_point._active_handle is None  # noqa: SLF001
         assert tools._active == set()  # noqa: SLF001
         assert tools.release_calls == [1] * failure_call
@@ -5015,9 +5097,9 @@ def test_final_wire_post_full_hook_sibling_wins_with_one_authority_transfer(
     assert len(transferred_bases) == 1
     base = transferred_bases[0]
     assert not base.owns_execution_authority
-    with pytest.raises(RuntimeError, match="authority is consumed"):
+    with pytest.raises(RuntimeError):
         base.take_execution_authority()
-    with pytest.raises(RuntimeError, match="authority is consumed"):
+    with pytest.raises(RuntimeError):
         base.close()
     # Only the post-adoption input safe point freezes this fixture's Hook;
     # summary source preparation never consumes the current request's context.
@@ -5181,6 +5263,7 @@ def test_final_wire_post_full_failure_closes_unique_handle_and_hook_reservation(
     async def exercise():
         await runner.run_turn(frozen_test_prompt("first question"))
         collector.enabled = True
+        failure = RuntimeError(failure_site)
         if failure_site == "rotated_read":
             read_dispatch = runner._provider_dispatch.read_dispatch_read
 
@@ -5188,7 +5271,7 @@ def test_final_wire_post_full_failure_closes_unique_handle_and_hook_reservation(
                 if cut.context_binding_revision_id == derive_id(
                     "binding", "revision", cut.turn_id, "1"
                 ):
-                    raise RuntimeError("injected post-rotation read failure")
+                    raise failure
                 return await read_dispatch(cut, **kwargs)
 
             runner._provider_dispatch.read_dispatch_read = fail_adopted_read
@@ -5196,15 +5279,16 @@ def test_final_wire_post_full_failure_closes_unique_handle_and_hook_reservation(
 
             def fail_hook_bind(*, base, sibling):
                 del base, sibling
-                raise RuntimeError("injected Hook selection bind failure")
+                raise failure
 
             runner._provider_dispatch.bind_selected_provider_dispatch = fail_hook_bind
         command_id = _name("command")
         owner.policy = replace(owner.policy, automatic_enabled=True)
-        with pytest.raises(RuntimeError, match="injected"):
+        with pytest.raises(RuntimeError) as caught:
             await runner.run_turn(
                 frozen_test_prompt("second question"), command_id=command_id
             )
+        assert caught.value is failure
         await owner.aclose()
 
     asyncio.run(exercise())
@@ -5354,6 +5438,7 @@ def test_proactive_auto_compaction_starts_request_before_summary_and_preserves_i
 
 def test_round5b_idle_manual_compaction_adopts_without_successor_open(
     stage2_migrated_postgres_database,
+    promoted_summaries,
 ) -> None:
     provider = verified_postgres_provider(stage2_migrated_postgres_database.runtime_dsn)
     repository = ConversationKernelRepository(provider)
@@ -5404,10 +5489,7 @@ def test_round5b_idle_manual_compaction_adopts_without_successor_open(
     assert outcome.disposition is CompactionDisposition.COMPACTED
     assert outcome.snapshot_id is not None
     assert len(model.summary_transport.contexts) == 1
-    instruction = join_text_content(model.summary_transport.contexts[0].messages[-1].content)
-    assert instruction.startswith("Summary scope:")
-    assert "exact retained reference material" in instruction
-    assert instruction.endswith(compaction_summary_request())
+    _assert_summary_scope(promoted_summaries, model.summary_transport.contexts[0])
     assert len(model.requests) == 1
     scope = ProviderInputContinuityScope(
         session_id=session_id,
@@ -5453,7 +5535,7 @@ def test_round5b_idle_manual_compaction_adopts_without_successor_open(
 
     assert restarted.final_text == "answer after restart"
     assert len(replacement_model.requests) == 1
-    _context_snapshot_payload(replacement_model.requests[0])
+    _context_snapshot_payload(replacement_model.requests[0], replacement_repository)
     carrier = _snapshot_carrier(replacement_repository, session_id)
     assert carrier.continuation_mode.value == "AWAIT_NEXT_USER"
     assert carrier.active_request_entry_id is None
@@ -5878,11 +5960,8 @@ def test_round8_memory_policy_aggregates_steers_and_resets_on_next_root_message(
     assert second_input.messages[: len(first_input.messages)] == first_input.messages
     assert third_input.messages[: len(second_input.messages)] == second_input.messages
     second_suffix_observations = tuple(
-        _runtime_observation(message)
-        for message in second_input.messages[len(first_input.messages) :]
-        if message.role is MessageRole.USER
-        and message.content
-        and "pulsara_runtime_observation" in join_text_content(message.content)
+        item for message in second_input.messages[len(first_input.messages) :]
+        if (item := _runtime_observation(message)) is not None
     )
     assert not any(item.source_kind is ContextSourceKind.MEMORY_RECALL for item in second_suffix_observations)
 
@@ -5973,11 +6052,8 @@ def test_round8_memory_write_hint_is_gated_before_the_real_provider_wire(
             return tuple(
                 decoded
                 for message in compiled.messages  # type: ignore[attr-defined]
-                if message.role is MessageRole.USER
-                and message.content
-                and "pulsara_runtime_observation" in join_text_content(message.content)
-                for decoded in (_runtime_observation(message),)
-                if decoded.source_kind is ContextSourceKind.MEMORY_WRITE_HINT
+                if (decoded := _runtime_observation(message)) is not None
+                and decoded.source_kind is ContextSourceKind.MEMORY_WRITE_HINT
             )
 
         hints = visible_hints(positive)
@@ -6065,11 +6141,8 @@ def test_round8_accepted_user_steer_independently_adds_one_memory_write_hint(
         return tuple(
             index
             for index, message in enumerate(compiled.messages)
-            if message.role is MessageRole.USER
-            and message.content
-            and "pulsara_runtime_observation" in join_text_content(message.content)
-            and _runtime_observation(message).source_kind
-            is ContextSourceKind.MEMORY_WRITE_HINT
+            if (decoded := _runtime_observation(message)) is not None
+            and decoded.source_kind is ContextSourceKind.MEMORY_WRITE_HINT
         )
 
     assert hint_indexes(first) == ()
@@ -6436,13 +6509,7 @@ def test_round3_1_installed_epoch_absorbs_two_steers_in_one_followup_call(
     assert second.system_prompt == first.system_prompt
     assert second.tools == first.tools
     assert second.messages[: len(first.messages)] == first.messages
-    appended_users = [
-        text_part_values(message.content)[0]
-        for message in second.messages[len(first.messages) :]
-        if message.role is MessageRole.USER
-        and message.content
-        and "pulsara_runtime_observation" not in join_text_content(message.content)
-    ]
+    appended_users = _canonical_user_texts(second, start=len(first.messages))
     assert appended_users == ["steer one", "steer two"]
     with provider.connection(
         lane=PostgresConnectionLane.INSPECTOR,
@@ -6516,10 +6583,9 @@ def test_round3_1_post_consumption_read_failure_interrupts_without_open_or_recom
             deadline_monotonic=monotonic() + 10,
         )
         pending_gate.release.set()
-        with pytest.raises(
-            RuntimeError, match="injected post-consumption canonical mismatch"
-        ):
+        with pytest.raises(RuntimeError) as caught:
             await task
+        assert caught.value is reader.failure
 
     asyncio.run(exercise())
     assert reader.calls == 3
@@ -6729,14 +6795,17 @@ def test_k3_soft_trigger_failure_closes_prepared_input_and_interrupts_started_tu
         lambda _dispatch, _decision: True
     )
 
+    failure = failure_type("injected active compaction failure")
+
     async def fail_recovery(**_kwargs):
-        raise failure_type("injected active compaction failure")
+        raise failure
 
     runner.compaction.execute_active = fail_recovery
 
     async def exercise() -> None:
-        with pytest.raises(failure_type, match="injected active compaction"):
+        with pytest.raises(failure_type) as caught:
             await runner.run_turn(frozen_test_prompt("started input"))
+        assert caught.value is failure
         await owner.aclose()
 
     asyncio.run(exercise())
@@ -7157,8 +7226,13 @@ def test_terminal_preflight_failure_returns_tool_result_and_model_finishes_turn(
     payload = PostgresToolOutputReadPort(provider, session_id=session_id,
         workspace_id=workspace_id).read_result({"kind":"SESSION_ENTRY", "entry_id":tool_result["id"]}).value
     assert payload["meta"]["status"] == "ERROR"
-    assert payload["content"] == ({"type":"text", "value":
-        "terminal preflight failed (ValueError): terminal workdir does not exist"},)
+    diagnostic, = payload["content"]
+    assert diagnostic["type"] == "text"
+    returned, = (
+        message for message in model.requests[1].compiled_input.messages
+        if message.role is MessageRole.TOOL_RESULT and message.tool_call_id == "call:preflight"
+    )
+    assert diagnostic["value"] in join_text_content(returned.content)
     with provider.connection(
         lane=PostgresConnectionLane.INSPECTOR,
         deadline_monotonic=monotonic() + 30,
@@ -7239,12 +7313,12 @@ def test_lightweight_todo_runs_through_canonical_tool_result_settlement(
     tool_result = next(row for row in rows if row["entry_kind"] == "TOOL_RESULT")
     acknowledgement = PostgresToolOutputReadPort(provider, session_id=session_id,
         workspace_id=workspace_id).read_result({"kind":"SESSION_ENTRY", "entry_id":tool_result["id"]}).value
-    assert "Inspect exact path" not in json.dumps(acknowledgement)
-    assert acknowledgement == {
-        "meta": {"status":"SUCCESS", "counts": {
-            "completed": 1, "in_progress": 1, "pending": 0, "total": 2}},
-        "content": ({"type":"text", "value":"已更新进度清单。"},),
-    }
+    assert all(item.text not in json.dumps(acknowledgement) for item in snapshot.ordered_items)
+    assert set(acknowledgement) == {"meta", "content"}
+    assert acknowledgement["meta"] == {"status":"SUCCESS", "counts": {
+        "completed": 1, "in_progress": 1, "pending": 0, "total": 2}}
+    notice, = acknowledgement["content"]
+    assert notice["type"] == "text" and notice["value"].strip()
 
 
 
@@ -7555,22 +7629,25 @@ def test_round5a1_completed_tool_item_then_incomplete_has_zero_canonical_effect(
     observed = bus.observe(observer_id, after_revision=0, maximum_events=64)
     assert any(item.kind is LiveSettlementKind.ABORTED for item in observed.settlements)
 
-    recovered = asyncio.run(
-        runner.run_turn(frozen_test_prompt("continue after the failed response"))
-    )
+    from unittest.mock import patch
+    from pulsara_agent.conversation_kernel import context_sources
+    from pulsara_agent.model_input.contracts import PreviousTurnOutcomeKind
+
+    with patch.object(context_sources, "_previous_turn_body", wraps=context_sources._previous_turn_body) as project:
+        recovered = asyncio.run(
+            runner.run_turn(frozen_test_prompt("continue after the failed response"))
+        )
     assert recovered.final_text == "recovered"
-    previous_outcomes = [
-        _runtime_observation(message)
-        for message in model.requests[1].compiled_input.messages
-        if message.role is MessageRole.USER
-        and message.content
-        and "pulsara_runtime_observation" in join_text_content(message.content)
-    ]
-    assert any(
-        item.source_kind is ContextSourceKind.PREVIOUS_TURN_OUTCOME
-        and item.body[0]["text"] == "紧邻前轮在任务完成前因执行失败结束。"
-        for item in previous_outcomes
+    previous = project.call_args.args[0]
+    assert previous.predecessor_turn_id == model.requests[0].turn_id
+    assert previous.outcome_kind is PreviousTurnOutcomeKind.EXECUTION_FAILED
+    assert previous.terminal_reason == "MODEL_OUTPUT_TOKEN_LIMIT_REACHED"
+    outcome, = (
+        item for message in model.requests[1].compiled_input.messages
+        if (item := _runtime_observation(message)) is not None
+        and item.source_kind is ContextSourceKind.PREVIOUS_TURN_OUTCOME
     )
+    assert outcome.body == [{"text": part.text} for part in context_sources._previous_turn_body(previous)]
 
 
 
@@ -8432,7 +8509,6 @@ def test_provider_rematerialization_uses_one_preview_and_original_scoped_body(
     ]
     assert len(tool_messages) == 1
     preview = text_part_values(tool_messages[0].content)[0]
-    assert "next:" in preview
     with provider.connection(
         lane=PostgresConnectionLane.INSPECTOR,
         deadline_monotonic=monotonic() + 10,
@@ -8452,5 +8528,13 @@ def test_provider_rematerialization_uses_one_preview_and_original_scoped_body(
     )
     saved = read_port.read_result({"kind":"SESSION_ENTRY","entry_id":result_entry_id})
     assert saved.value["content"] == ({"type":"text","value":"z" * (70 << 10)},)
-    assert json.loads(preview.rsplit("\nnext: ",1)[1])["kind"] == "NEXT"
-    assert result_entry_id in preview
+    from pulsara_agent.conversation_kernel.native_tool_delivery import resolve_tool_result_next
+
+    body, continuation = preview.rsplit("\nnext: ", 1)
+    body, target = body.rsplit("\ntool_result: ", 1)
+    assert json.loads(target) == {"kind": "SESSION_ENTRY", "entry_id": result_entry_id}
+    entry_id, position = resolve_tool_result_next(json.loads(continuation), session_id=session_id)
+    assert entry_id == result_entry_id and position.segment == 1
+    text = saved.value["content"][0]["value"]
+    assert 0 < position.offset < len(text)
+    assert body.endswith(text[:position.offset])

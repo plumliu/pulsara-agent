@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 
 import pytest
 
@@ -23,17 +24,23 @@ def test_schema_reuses_wire_node_budget_without_a_second_setting():
     assert not hasattr(DEFAULT_MCP_WIRE_BOUNDS, "maximum_schema_nodes")
     assert not hasattr(DEFAULT_MCP_WIRE_BOUNDS, "maximum_sse_event_data_bytes")
     assert not hasattr(DEFAULT_MCP_WIRE_BOUNDS, "maximum_buffered_transport_bytes_per_slot")
-    with pytest.raises(McpSchemaBoundExceeded, match="node"):
-        validate_schema({"type": "object"}, replace(
+    schema = {"type": "object"}
+    validate_schema(schema, replace(DEFAULT_MCP_WIRE_BOUNDS, maximum_wire_json_nodes=3))
+    with pytest.raises(McpSchemaBoundExceeded):
+        validate_schema(schema, replace(
             DEFAULT_MCP_WIRE_BOUNDS, maximum_wire_json_nodes=2,
         ))
 
 
 def test_schema_byte_and_depth_admission_are_preserved():
-    with pytest.raises(McpSchemaBoundExceeded, match="byte"):
-        validate_schema({"description": "x" * DEFAULT_MCP_WIRE_BOUNDS.maximum_schema_utf8_bytes}, DEFAULT_MCP_WIRE_BOUNDS)
+    schema = {"description": "x" * DEFAULT_MCP_WIRE_BOUNDS.maximum_schema_utf8_bytes}
+    with pytest.raises(McpSchemaBoundExceeded):
+        validate_schema(schema, DEFAULT_MCP_WIRE_BOUNDS)
+    encoded_bytes = len(json.dumps(schema, separators=(",", ":")).encode())
+    validate_schema(schema, replace(DEFAULT_MCP_WIRE_BOUNDS, maximum_schema_utf8_bytes=encoded_bytes))
     nested = {}
     for _ in range(DEFAULT_MCP_WIRE_BOUNDS.maximum_schema_depth):
         nested = {"nested": nested}
-    with pytest.raises(McpSchemaBoundExceeded, match="depth"):
+    with pytest.raises(McpSchemaBoundExceeded):
         validate_schema(nested, DEFAULT_MCP_WIRE_BOUNDS)
+    validate_schema(nested["nested"], DEFAULT_MCP_WIRE_BOUNDS)

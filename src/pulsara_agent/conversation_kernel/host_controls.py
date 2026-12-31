@@ -430,6 +430,17 @@ class _HostControlOperations:
         async with self._lock:
             self._finish_control_attempt_locked(attempt, outcome)
 
+    def _interrupt_root_task(
+        self, target_turn_id: str, task: asyncio.Task[KernelRunResult]
+    ) -> tuple[tuple[str, str], ...]:
+        # Run once while this task owns the ROOT slot. Joining it is asynchronous
+        # and must never revoke the selection or inputs of a later ROOT.
+        origins = self._computer.stop()
+        self._code_mode.mark_turn_stopped(target_turn_id)
+        if not task.done() and task.cancelling() == 0:
+            task.cancel()
+        return origins
+
     async def request_stop_turn(
         self,
         *,
@@ -465,16 +476,11 @@ class _HostControlOperations:
                 if intent is None:
                     raise RuntimeError("active ROOT task lacks cancellation intent")
                 intent.install_cause(ForegroundCancellationCause.USER_REQUEST)
-                # Stop is effective before any Cell VM/side-effect join can
-                # block. Mark the whole turn on this owner loop first, so a
-                # later Cell cannot publish while an earlier one is joining.
-                self._code_mode.mark_turn_stopped(target_turn_id)
-                if task.cancelling() == 0:
-                    task.cancel()
+                origins = self._interrupt_root_task(target_turn_id, task)
                 pending = self._pending_control_outcome(request)
                 attempt = self._install_control_attempt_locked(request, pending)
                 attempt.task = asyncio.create_task(
-                    self._execute_stop_turn_attempt(attempt, task),
+                    self._execute_stop_turn_attempt(attempt, task, origins),
                     name=f"kernel-user-stop:{target_turn_id}",
                 )
                 return pending
@@ -508,14 +514,12 @@ class _HostControlOperations:
                 # chain still owns the handoff. Stop that exact chain; its
                 # admitted child settles the successor under the first cause.
                 intent.install_cause(ForegroundCancellationCause.USER_REQUEST)
-                self._code_mode.mark_turn_stopped(target_turn_id)
-                if task.cancelling() == 0:
-                    task.cancel()
+                origins = self._interrupt_root_task(target_turn_id, task)
                 attempt = self._install_control_attempt_locked(
                     request, self._pending_control_outcome(request)
                 )
                 attempt.task = asyncio.create_task(
-                    self._execute_stop_turn_attempt(attempt, task),
+                    self._execute_stop_turn_attempt(attempt, task, origins),
                     name=f"kernel-stop-plan-successor:{target_turn_id}",
                 )
                 return attempt.outcome
@@ -579,8 +583,12 @@ class _HostControlOperations:
             await original_settlement.wait()
             async with self._lock:
                 task = self._active_task if self._active_turn_id == target else None
-            if task is not None and not task.done():
-                await self._execute_stop_turn_attempt(attempt, task)
+                if task is not None and not task.done():
+                    origins = self._interrupt_root_task(target, task)
+                else:
+                    task = None
+            if task is not None:
+                await self._execute_stop_turn_attempt(attempt, task, origins)
                 return
             await self._drain_start_settlement(
                 asyncio.create_task(
@@ -639,14 +647,13 @@ class _HostControlOperations:
             self._finish_control_attempt_locked(attempt, outcome)
 
     async def _execute_stop_turn_attempt(
-        self, attempt: _UserControlAttempt, task: asyncio.Task[KernelRunResult]
+        self,
+        attempt: _UserControlAttempt,
+        task: asyncio.Task[KernelRunResult],
+        origins: tuple[tuple[str, str], ...],
     ) -> None:
         try:
-            # A starting-turn admission may bind its task after Stop was
-            # accepted. It uses the same early cancellation boundary here.
-            self._code_mode.mark_turn_stopped(attempt.request.target.target_id)
-            if not task.done() and task.cancelling() == 0:
-                task.cancel()
+            await self._computer.release_stopped(origins)
             await self._code_mode.stop_turn(attempt.request.target.target_id)
             await asyncio.gather(task, return_exceptions=True)
             await self._settle_active_root_task(task)

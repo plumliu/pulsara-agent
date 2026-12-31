@@ -226,10 +226,10 @@ def test_process_loss_pending_agent_starts_before_discovery_and_preserves_scope(
                 assert {'query_capabilities','call_mcp_tool','read_mcp_resource'} <= names
                 assert not any(name.startswith('mcp__') for name in names)
                 initial_catalog = json.dumps(requests[0]['messages'][2], ensure_ascii=False)
-                assert '当前已启用的 MCP 服务' in initial_catalog and '- fixture' in initial_catalog
-                assert root_only_id not in initial_catalog
                 catalog=child._tools._mcp_current.catalog_for_scope(ModelInputScopeKind.SUBAGENT)
-                assert 'fixture' in {item.server_id for item in catalog.servers}
+                assert shared.server_id in {item.server_id for item in catalog.servers}
+                assert shared.server_id in initial_catalog
+                assert root_only_id not in initial_catalog
                 assert root_only_id not in {item.server_id for item in catalog.servers}
                 assert not names.intersection({'query_schedules', 'manage_schedule', 'run_agent'})
                 if not root_only_ready:

@@ -55,6 +55,7 @@ from pulsara_agent.llm.input import (
     LLMImagePart,
     LLMMessage,
     LLMTextPart,
+    image_reference_text,
     llm_content_logical_bytes,
 )
 from pulsara_agent.llm.errors import ModelTargetCapabilityMismatch
@@ -124,7 +125,7 @@ def test_compaction_recovery_requires_the_exact_admitted_writer_owner() -> None:
         owner_task = asyncio.current_task()
         assert owner_task is not None
 
-        with pytest.raises(RuntimeError, match="not the exact owner"):
+        with pytest.raises(RuntimeError):
             await host._install_compaction_fence(
                 scope,
                 CompactionTrigger.AUTO_ACTIVE_CONTEXT,
@@ -132,7 +133,8 @@ def test_compaction_recovery_requires_the_exact_admitted_writer_owner() -> None:
                 owner_task,
                 foreign,
             )
-        with pytest.raises(RuntimeError, match="admitted writer"):
+        assert not host._compaction.is_fenced(scope_kind=scope.scope_kind)
+        with pytest.raises(RuntimeError):
             await host._install_compaction_fence(
                 scope,
                 CompactionTrigger.AUTO_ACTIVE_CONTEXT,
@@ -140,6 +142,7 @@ def test_compaction_recovery_requires_the_exact_admitted_writer_owner() -> None:
                 owner_task,
                 None,
             )
+        assert not host._compaction.is_fenced(scope_kind=scope.scope_kind)
 
         await host._install_compaction_fence(
             scope,
@@ -156,7 +159,7 @@ def test_compaction_recovery_requires_the_exact_admitted_writer_owner() -> None:
         )
         await host._release_compaction_write_reservation(exact)
 
-        with pytest.raises(RuntimeError, match="idle ROOT admission is busy"):
+        with pytest.raises(RuntimeError):
             await host._install_compaction_fence(
                 scope,
                 CompactionTrigger.AUTO_ACTIVE_CONTEXT,
@@ -164,10 +167,11 @@ def test_compaction_recovery_requires_the_exact_admitted_writer_owner() -> None:
                 owner_task,
                 None,
             )
+        assert not host._compaction.is_fenced(scope_kind=scope.scope_kind)
         host._external_new_turn_accepting = False
         host._active_task = owner_task
         host._active_turn_id = "turn:tgnq76so2tupmonbxpxhivfuya"
-        with pytest.raises(RuntimeError, match="active ROOT target changed"):
+        with pytest.raises(RuntimeError):
             await host._install_compaction_fence(
                 scope,
                 CompactionTrigger.AUTO_ACTIVE_CONTEXT,
@@ -175,10 +179,12 @@ def test_compaction_recovery_requires_the_exact_admitted_writer_owner() -> None:
                 owner_task,
                 None,
             )
+        assert not host._compaction.is_fenced(scope_kind=scope.scope_kind)
 
         not_owner = asyncio.create_task(asyncio.sleep(0))
+        host._active_turn_id = scope.turn_id
         host._active_task = not_owner
-        with pytest.raises(RuntimeError, match="ROOT task ownership changed"):
+        with pytest.raises(RuntimeError):
             await host._install_compaction_fence(
                 scope,
                 CompactionTrigger.AUTO_ACTIVE_CONTEXT,
@@ -186,6 +192,7 @@ def test_compaction_recovery_requires_the_exact_admitted_writer_owner() -> None:
                 owner_task,
                 None,
             )
+        assert not host._compaction.is_fenced(scope_kind=scope.scope_kind)
         await not_owner
 
         host._active_task = owner_task
@@ -355,36 +362,21 @@ def test_v2_final_wire_traversal_rejects_source_or_payload_drift() -> None:
     source = _message(_image(b"abc"))
     item = responses_semantic_wire_group(source)[0]
 
-    with pytest.raises(ValueError, match="base64 differs"):
-        estimator.estimate_final_wire_json_components(
-            fixed_context={},
-            ordered_input_items=(item,),
-            ordered_input_sources=(_message(_image(b"abd")),),
+    def estimate(sources):
+        return estimator.estimate_final_wire_json_components(
+            fixed_context={}, ordered_input_items=(item,), ordered_input_sources=sources,
         )
-    with pytest.raises(ValueError, match="MIME"):
-        estimator.estimate_final_wire_json_components(
-            fixed_context={},
-            ordered_input_items=(item,),
-            ordered_input_sources=(_message(_image(b"abc", media_type="image/jpeg")),),
-        )
-    with pytest.raises(ValueError, match="do not align"):
-        estimator.estimate_final_wire_json_components(
-            fixed_context={},
-            ordered_input_items=(item,),
-            ordered_input_sources=(),
-        )
-    with pytest.raises(ValueError, match="validated semantic source"):
-        estimator.estimate_final_wire_json_components(
-            fixed_context={},
-            ordered_input_items=(item,),
-            ordered_input_sources=(None,),
-        )
-    with pytest.raises(ValueError, match="validated semantic source"):
-        estimator.estimate_final_wire_json_components(
-            fixed_context={},
-            ordered_input_items=(item,),
-            ordered_input_sources=(_message(LLMTextPart("not an image")),),
-        )
+
+    assert estimate((source,)).visual_image_tokens > 0
+    for drifted in (
+        (_message(_image(b"abd")),),
+        (_message(_image(b"abc", media_type="image/jpeg")),),
+        (),
+        (None,),
+        (_message(LLMTextPart("not an image")),),
+    ):
+        with pytest.raises(ValueError):
+            estimate(drifted)
 
 
 def test_v3_fact_preserves_d1_and_formal_wire_accounting() -> None:
@@ -443,10 +435,7 @@ def test_dry_wire_measurement_closes_text_only_target_before_adoption() -> None:
         messages=(_message(_image()),),
     )
 
-    with pytest.raises(
-        ModelTargetCapabilityMismatch,
-        match="does not declare image input",
-    ):
+    with pytest.raises(ModelTargetCapabilityMismatch) as mismatch:
         freeze_provider_wire_measurement(
             call=call,
             binding=binding,
@@ -455,10 +444,7 @@ def test_dry_wire_measurement_closes_text_only_target_before_adoption() -> None:
             replay_hydration=None,
         )
 
-    mismatch = ModelTargetCapabilityMismatch(
-        "model target does not declare image input"
-    )
-    assert not _can_retry_compaction_with_smaller_tail(mismatch)
+    assert not _can_retry_compaction_with_smaller_tail(mismatch.value)
 
 
 def test_large_image_tail_charges_descriptor_and_full_payload_separately() -> None:
@@ -548,19 +534,13 @@ def test_text_only_projection_p_preserves_order_occurrences_and_is_idempotent() 
         None,
     )
     projected = project_destination_dialogue_plan_for_text_only_handover(plan)
+    image = source.parts[1]
+    ref = LLMTextPart(image_reference_text(
+        image_ref=image.image_ref, media_type=image.media_type,
+        width=image.width, height=image.height,
+    ))
     assert projected.units[0].entries[0].content == (
-        LLMTextPart("before"),
-        LLMTextPart(
-            "[历史图片引用；此处未包含图像内容]\n"
-            f'target={{"kind":"IMAGE_REF","image_ref":"{_image(b"same").image_ref}"}}\n'
-            "media_type: image/png; width: 512; height: 512"
-        ),
-        LLMTextPart("between"),
-        LLMTextPart(
-            "[历史图片引用；此处未包含图像内容]\n"
-            f'target={{"kind":"IMAGE_REF","image_ref":"{_image(b"same").image_ref}"}}\n'
-            "media_type: image/png; width: 512; height: 512"
-        ),
+        source.parts[0], ref, source.parts[2], ref,
     )
     assert (
         project_destination_dialogue_plan_for_text_only_handover(projected) == projected

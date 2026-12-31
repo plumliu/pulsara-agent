@@ -1,6 +1,6 @@
 # 从源码构建 Pulsara
 
-[English](DEVELOPMENT.md) · [安装说明](INSTALL.zh-CN.md) · [下载 0.2.0-alpha.4](https://github.com/plumliu/pulsara-agent/releases/tag/v0.2.0-alpha.4)
+[English](DEVELOPMENT.md) · [安装说明](INSTALL.zh-CN.md) · [下载](https://github.com/plumliu/pulsara-agent/releases)
 
 修改代码前请阅读 [AGENTS.md](AGENTS.md)。原生资源在目标系统构建；Windows 使用 WSL2 Ubuntu 中构建的 Linux 资源，以及 Windows 中构建的 Electron 界面。
 
@@ -32,6 +32,8 @@ mise run --jobs 1 desktop:package
 
 DMG 位于 `desktop/release`。只生成未封装应用时，先运行 `mise run --jobs 1 desktop:verify`，再运行 `mise exec -- npm --prefix desktop run package:dir`。递归 ad-hoc 签名与严格应用包校验交给 electron-builder（`mac.identity: "-"`）；不要设为 `null` 跳过签名，否则可能保留缺少资源封装的 Electron 链接器签名。预览版沿用现有非 hardened runtime 行为。Developer ID 签名与 Apple 公证需要单独配置。
 
+本地开发 Computer Use 时，安装桌面依赖后运行 `npm --prefix desktop run prepare:computer`。`npm --prefix desktop start` 已包含这一步。脚本构建 Swift helper，核验仓库内的 Electron 应用，并为新安装后只有链接器签名的 `desktop/node_modules` 内的 Electron 应用补齐 ad-hoc 签名。已有有效签名和缓存的 Electron ZIP 保持不变。用 `desktop/native/computer-use/build.sh test` 运行隔离的 Swift 测试。实机测试见 [macOS 验收说明](computer_use/rig/README.zh.md)。
+
 上传 DMG 前，运行 `hdiutil verify`，只读挂载，并用 `ditto` 将应用复制出来，对复制后的应用执行 `codesign --verify --deep --strict --verbose=2`，同时确认存在 `Contents/_CodeSignature/CodeResources`。签名后不得再修改应用。Gatekeeper 信任是另一项检查，ad-hoc 签名不提供 Developer ID 身份或 Apple 公证。
 
 隔离首次启动时，使用真实规范路径下的私有数据目录，路径长度须满足 Unix socket 限制。macOS 的 `/var`、`/tmp` 是 `/private/var`、`/private/tmp` 的别名，后端会拒绝带路径别名的运行目录。版本检查使用随包 Python/CLI 入口；`--pulsara-cli` 是 Linux 可执行包装器的参数，不是 macOS 图形应用参数。
@@ -61,7 +63,7 @@ EXE 位于 `desktop/release/Pulsara-<版本>-windows-x64.exe`。构建会校验 
 
 ## 原生 Ubuntu
 
-0.2.0-alpha.4 不发布 Ubuntu deb，原生 x64/arm64 桌面验收仍延期。本地构建先安装 mise，再以普通用户运行：
+Ubuntu 原生 x64/arm64 桌面验收仍延期。本地构建先安装 mise，再以普通用户运行：
 
 ```sh
 sudo apt update
@@ -72,7 +74,7 @@ mise install
 mise run desktop:bootstrap
 mise exec -- .venv/bin/python -m playwright install-deps chromium
 mise run --jobs 1 desktop:package
-sudo apt install ./desktop/release/Pulsara-0.2.0-alpha.4-linux-amd64.deb
+sudo apt install ./desktop/release/Pulsara-0.3.0-linux-amd64.deb
 ```
 
 ARM64 用户换用 arm64 文件名。容器构建使用同一任务图：
@@ -86,6 +88,16 @@ docker buildx build --platform linux/arm64 --target installer \
 amd64 使用 `linux/amd64` 和独立输出目录。Docker 只用于构建，不是运行依赖。
 
 ## 增量构建与检查
+
+macOS 日常调试先退出安装版，再用 `mise run desktop:dev`。它重建应用资源，复用项目内签名有效的 Electron 宿主。只要 Electron.app 不变，改前端、Python 或 Swift 不会重签宿主。授权归属于开发宿主，与安装版隔离。重装依赖或升级 Electron 后需复查。开发宿主能加载项目代码，只给可信开发环境授权。
+
+反复测试安装包时，若已有稳定的签名证书，运行 `security find-identity -v -p codesigning`，用相同的证书标识替换下方变量。资源准备好后执行 `npm --prefix desktop run package:dir -- --mac --arm64 --publish never --config.mac.identity="$SIGNING_IDENTITY" --config.forceCodeSigning=true`。用 `codesign -d -r- /Applications/Pulsara.app` 和新包核对指定要求。未指定身份的预览包采用 ad-hoc 签名，重新构建后系统可能要求重新授权。参阅 [Apple TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)。
+
+如果更换签名后系统开关仍开着，重启后 Pulsara 的「设置 → 通用 → 系统权限」却仍缺少屏幕录制权限，请在 macOS「隐私与安全 → 录屏与系统录音」中移除旧的 Pulsara 条目，用加号重新添加当前的 `/Applications/Pulsara.app`，按系统提示重新打开并复查。单纯切换开关可能保留旧签名要求。
+
+验收时实际截取一个测试窗口。即使预检通过，macOS 在直接捕捉窗口时仍可能显示绕过系统窗口选择器的提醒。Pulsara 按目标窗口 ID 请求静态图片，不采集音频。系统提醒由 macOS 管理。
+
+运行 `npm --prefix frontend ci` 后，用 `.venv/bin/python tools/generate_code_mode_sdk.py` 生成 [Code Mode 参考文档](src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/index.md)。桌面操作的说明和示例直接在主题页编辑。生成器从 [computer.d.ts](computer_use/computer.d.ts) 更新各页 TypeScript 声明，核对运行时方法覆盖并生成导航。运行 `.venv/bin/python -m pytest -q tests/test_computer_use_docs.py` 可离线联编 Cell 示例，验证权限切换时的输入前缀连续性。桌面安装、原生操作与真实模型任务须按[验收要求](PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md#12-覆盖与验收)单独验证。
 
 `src/pulsara_agent/desktop_app/static/` 由 Vite 生成，不受 Git 追踪，也不进入源码归档。`desktop:application` 依赖 `desktop:renderer`，桌面打包会先生成前端，再创建应用 wheel；Hatch 显式把生成目录加入 wheel，缺少前端时明确报错，避免生成没有界面的安装包。开发用 editable 安装可先于前端构建。单独构建 wheel 时，按原流程准备原生依赖，运行 `npm --prefix frontend ci` 和 `npm --prefix frontend run build:desktop`，再用 uv 构建 wheel。
 
@@ -120,10 +132,10 @@ Electron 壳只打包启动页需要的 Inter、Noto Sans SC 和 Gelasio。工�
 
 ## 发布
 
-0.2.0-alpha.4 发布本地构建的 macOS ARM64 DMG。Python 和 CLI 版本为 `0.2.0a4`，桌面端与 npm 元数据使用 `0.2.0-alpha.4`。设置页根据 Python 运行时版本显示 `0.2.0`。Python 包、运行时常量、npm 包及锁文件需保持一致。
+当前源码版本为 `0.3.0`。Python 包、CLI、Electron、前端和锁文件需对应同一版本。正式版直接使用相同的版本号。预发布版将 npm 的 `-alpha.N`、`-beta.N`、`-rc.N` 分别对应到 Python 的 `aN`、`bN`、`rcN`。
 
-GitHub Actions 仅手动触发。Native Desktop Packages 工作流与 `release_artifacts.py assemble/draft` 要求四个平台安装包，因此本次 macOS 发布使用本地 electron-builder 构建和 GitHub CLI。提交版本及文档、推送对应标签后，使用 `--verify-tag` 创建草稿。仅上传 `Pulsara-0.2.0-alpha.4-macos-arm64.dmg`，核对远端文件名与大小，再以 `--prerelease=false --latest` 发布并标记 Latest。已发布的标签与资产保持不变。
+用 `mise exec -- uv run --no-sync python desktop/scripts/release_artifacts.py check --tag v0.3.0` 核对版本。加上 `--resources desktop/resources` 可同时检查随包 Python。
 
-版本一致性检查：`mise exec -- uv run --no-sync python desktop/scripts/release_artifacts.py check --tag v0.2.0-alpha.4`。
+手动触发的 Native Desktop Packages 工作流和 `release_artifacts.py assemble/draft` 需要四个平台安装包。草稿按标签区分正式版与预发布版。公开发布要单独确认。仅在本机安装 macOS 应用时，用 electron-builder 的 `--mac --arm64 --dir --publish never` 构建并校验签名即可。
 
 桌面重置与显式卸载遵循 [当前维护合同](archived_docs/DESKTOP_DATA_RESET_IMPLEMENTATION.zh.md)。启动页的 toast 复用工作台组件，`npm --prefix frontend run build:startup` 生成桌面启动资源；Windows 资源任务也会构建该入口。`mise exec -- .venv/bin/python desktop/scripts/smoke_reset.py` 使用临时 home 和随包 PostgreSQL 验证不兼容基线、重置与全新初始化，不读取个人配置。

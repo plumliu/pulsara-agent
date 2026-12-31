@@ -130,23 +130,24 @@ def test_work_final_composes_controls_and_preserves_veto(
             assert [
                 call.public_stdin["hook_event_name"] for call in executor.calls
             ] == (["Stop", "SubagentStop"] if kind == "SUBAGENT" else ["Stop"])
+            common_result = json.loads(common) if common else {}
+            child_result = json.loads(child)
             if already_used:
                 expected_decision = "TERMINALIZE"
             elif kind == "ROOT":
                 expected_decision = (
-                    "CONTINUE_ONCE" if b'"block"' in common else "TERMINALIZE"
+                    "CONTINUE_ONCE" if common_result.get("decision") == "block" else "TERMINALIZE"
                 )
             else:
                 expected_decision = expected
             assert result.decision.value == expected_decision
             assert result.explicit_terminalize is (
-                b"false" in common or (kind == "SUBAGENT" and b"false" in child)
+                common_result.get("continue") is False
+                or (kind == "SUBAGENT" and child_result.get("continue") is False)
             )
             if result.decision is ContinuationDecision.CONTINUE_ONCE:
                 assert result.continuation_source is not None
-                assert result.reason == (
-                    "common pass" if b'"block"' in common else "child pass"
-                )
+                assert result.reason == common_result.get("reason", child_result.get("reason"))
             for call in executor.calls:
                 assert call.public_stdin["turn_id"] == "turn:test"
                 assert call.public_stdin["session_id"] == scope.session_id
@@ -191,15 +192,16 @@ def test_subagent_stop_rejects_plain_output_and_root_identity(tmp_path):
         parse_handler_output(_execution(definition, stdout=b"continue please")),
         InvalidHandlerOutput,
     )
-    with pytest.raises(ValueError, match="delegated session"):
-        SubagentStopInput(
-            session_id="root",
-            session_kind="ROOT",
-            input_origin=None,
-            cwd=str(tmp_path),
-            model="test",
-            turn_id="turn:test",
-            stop_hook_active=False,
-            last_assistant_message="done",
-            permission_mode="default",
-        )
+    delegated = SubagentStopInput(
+        session_id="session:test",
+        session_kind="SUBAGENT",
+        input_origin=None,
+        cwd=str(tmp_path),
+        model="test",
+        turn_id="turn:test",
+        stop_hook_active=False,
+        last_assistant_message="done",
+        permission_mode="default",
+    )
+    with pytest.raises(ValueError):
+        replace(delegated, session_kind="ROOT")

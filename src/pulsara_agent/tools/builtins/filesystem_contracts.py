@@ -49,6 +49,8 @@ def read_file_parameters_schema(*, native=True):
 
 
 def write_file_parameters_schema():
+    from pulsara_agent.tools.builtins.media import image_ref_target_schema
+
     return {
         "type": "object",
         "oneOf": [
@@ -62,6 +64,10 @@ def write_file_parameters_schema():
                     "tool_result_target": session_entry_source_target_schema(),
                 },
                 ["target", "tool_result_target"],
+            ),
+            _object(
+                {"target": path_target_schema(), "image_target": image_ref_target_schema()},
+                ["target", "image_target"],
             ),
         ],
     }

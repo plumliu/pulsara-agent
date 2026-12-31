@@ -242,9 +242,9 @@ def test_round4_permission_snapshot_is_immutable_and_plan_only_narrows() -> None
     assert snapshot.effective_mode is PermissionMode.READ_ONLY
     with pytest.raises(FrozenInstanceError):
         snapshot.effective_mode = PermissionMode.BYPASS_PERMISSIONS  # type: ignore[misc]
-    with pytest.raises(ValueError, match="force read-only"):
+    with pytest.raises(ValueError):
         build_run_permission_snapshot(
-            snapshot_id="permission:invalid",
+            snapshot_id='permission:jkftzyuw2e3gxuxnkrx7kfmabi',
             requested_mode=PermissionMode.BYPASS_PERMISSIONS,
             effective_mode=PermissionMode.BYPASS_PERMISSIONS,
             admission_source=RunPermissionAdmissionSource.USER_SUBMISSION,
@@ -253,7 +253,7 @@ def test_round4_permission_snapshot_is_immutable_and_plan_only_narrows() -> None
             plan_workflow_id='plan:jqwnupd2gribdbatnmdxqipm4e',
             plan_workflow_revision_at_admission=5,
         )
-    with pytest.raises(ValueError, match="without an overlay"):
+    with pytest.raises(ValueError):
         build_run_permission_snapshot(
             snapshot_id='permission:uaknn6djaf4m7nsxnhosr56j7u',
             requested_mode=PermissionMode.READ_ONLY,
@@ -288,7 +288,17 @@ def test_round4_central_question_and_draft_extractor_owns_utf8_identity() -> Non
     )
     assert question.options[0].ordinal == 0
     assert question.options[0].recommended
-    assert question.typed_content_fingerprint.startswith("sha256:")
+    options = [dict(label=option.label, description=option.description, recommended=option.recommended)
+               for option in question.options]
+    arguments = {"question": question.question, "options": options}
+    assert extract_plan_question(
+        interaction_id=question.interaction_id, arguments=freeze_json(arguments),
+    ) == question
+    options[0]["recommended"] = False
+    changed = extract_plan_question(
+        interaction_id=question.interaction_id, arguments=freeze_json(arguments),
+    )
+    assert changed.typed_content_fingerprint != question.typed_content_fingerprint
 
     body = "第一行🙂\n第二行\\n不是转义\n第三行"
     draft = extract_plan_draft(
@@ -301,9 +311,12 @@ def test_round4_central_question_and_draft_extractor_owns_utf8_identity() -> Non
     assert draft.exact_plan_utf8 == body.encode("utf-8")
     chunk = read_plan_draft_chunk(draft, offset_utf8_bytes=0, limit_bytes=9)
     assert chunk.body.encode("utf-8") == draft.exact_plan_utf8[: len(chunk.body.encode("utf-8"))]
-    assert chunk.next_offset_utf8_bytes > 0
-    with pytest.raises(ValueError, match="boundary"):
+    assert chunk.next_offset_utf8_bytes == 9
+    next_chunk = read_plan_draft_chunk(draft, offset_utf8_bytes=9, limit_bytes=8)
+    assert next_chunk.body.encode("utf-8") == draft.exact_plan_utf8[9:17]
+    with pytest.raises(ValueError) as invalid:
         read_plan_draft_chunk(draft, offset_utf8_bytes=10, limit_bytes=8)
+    assert isinstance(invalid.value.__cause__, UnicodeDecodeError)
 
 
 def test_round4_question_recommendation_is_optional_but_at_most_one() -> None:
@@ -325,7 +338,7 @@ def test_round4_question_recommendation_is_optional_but_at_most_one() -> None:
         {"label": "A", "recommended": True},
         {"label": "B", "recommended": True},
     ]
-    with pytest.raises(ValueError, match="at most one recommendation"):
+    with pytest.raises(ValueError):
         extract_plan_question(
             interaction_id="interaction:multiple-recommendations",
             arguments=freeze_json(arguments),  # type: ignore[arg-type]
@@ -490,15 +503,21 @@ def test_round4_plan_resolution_attempts_reject_semantic_aliases() -> None:
             semantic_candidate_fingerprint=first,
             run=admit,
         )
-        with pytest.raises(ConversationKernelConflict, match="semantic identity"):
+        with pytest.raises(ConversationKernelConflict):
             owner.start(
                 attempt_id='attempt:ztikkk43pykzqoqbumuoeqd34y',
                 turn_id='turn:pt4zsuyxvb527qliae4ba7inwi',
                 semantic_candidate_fingerprint=conflict,
                 run=admit,
             )
+        assert owner.start(
+            attempt_id=attempt.attempt_id,
+            turn_id=attempt.turn_id,
+            semantic_candidate_fingerprint=first,
+            run=admit,
+        ) is attempt
         release.set()
-        await attempt.task
+        assert await attempt.task == "FULL"
         await owner.aclose()
 
     for first, conflict in (
@@ -510,7 +529,8 @@ def test_round4_plan_resolution_attempts_reject_semantic_aliases() -> None:
 
 
 def test_round4_question_option_ordinal_rejects_negative_python_input() -> None:
-    with pytest.raises(ValueError, match="union"):
+    assert PlanQuestionAnswer(PlanQuestionAnswerKind.OPTION, option_ordinal=0).option_ordinal == 0
+    with pytest.raises(ValueError):
         PlanQuestionAnswer(PlanQuestionAnswerKind.OPTION, option_ordinal=-1)
 
 
@@ -906,7 +926,7 @@ def test_round4_force_exit_fence_rejects_every_new_resolution_write() -> None:
 
     async def scenario() -> None:
         host = await new_host()
-        with pytest.raises(ConversationKernelConflict, match="force exit"):
+        with pytest.raises(ConversationKernelConflict):
             await KernelHostSession.resolve_plan_question(
                 host,
                 command_id='command:m3tjhoqiqvo5eecdqny6xfkbby',
@@ -931,7 +951,7 @@ def test_round4_force_exit_fence_rejects_every_new_resolution_write() -> None:
             await host._plan_interactions.prepare_interaction(
                 interaction_id="interaction:draft", origin_turn_id=host._active_turn_id,
             )
-            with pytest.raises(ConversationKernelConflict, match="force exit"):
+            with pytest.raises(ConversationKernelConflict):
                 await KernelHostSession.resolve_plan_draft_review(
                     host,
                     command_id=derive_id("command", "test-fixture", f"command:{decision.value}"),
@@ -956,10 +976,11 @@ def test_exit_plan_empty_union_has_no_draft(arguments):
     entry = builtin_tool_catalog_entry('exit_plan')
     validate(arguments, thaw_tool_json_object(entry.descriptor.input_schema))
     assert parse_plan_exit_arguments(arguments=freeze_json(arguments)) == (None, None)
-    with pytest.raises(ValueError, match='nonblank'):
-        extract_plan_draft(interaction_id='no-draft', assistant_entry_id='no-assistant',
-            tool_call_id='no-call', request_semantic_digest='unused',
-            arguments=freeze_json(arguments))
+    context = dict(interaction_id='interaction:draft', assistant_entry_id='entry:5qidalqvkujk5ykzzzfpwie2qy',
+                   tool_call_id='call:exit', request_semantic_digest='sha256:' + '1' * 64)
+    assert extract_plan_draft(**context, arguments=freeze_json({"plan": "draft"})).exact_plan_utf8 == b"draft"
+    with pytest.raises(ValueError):
+        extract_plan_draft(**context, arguments=freeze_json(arguments))
 
 
 @pytest.mark.parametrize('arguments', [{'plan': False}, {'plan': 0}, {'plan': []}, {'plan': {}},

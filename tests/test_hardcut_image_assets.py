@@ -262,14 +262,16 @@ def test_byte_integrity_and_decoded_dimensions_are_verified(asset_connection):
     connection = asset_connection
     prompt = freeze_canonical_prompt(FrozenPromptContent((_image(),)))
     (image_ref,) = publish_prompt_images(connection, prompt=prompt)
+    assert read_image_reference_in_connection(connection, image_ref=image_ref) == prompt.content.parts[0]
     connection.execute("UPDATE pulsara_v3.blobs SET width=8 WHERE id=%s", (image_ref,))
-    with pytest.raises(ConversationKernelConflict, match="decoding or dimensions"):
+    with pytest.raises(ConversationKernelConflict) as dimensions:
         read_image_reference_in_connection(connection, image_ref=image_ref)
+    assert isinstance(dimensions.value.__cause__, ValueError)
     connection.execute(
         "UPDATE pulsara_v3.blobs SET width=7,body=decode(repeat('00',logical_size::integer),'hex') WHERE id=%s",
         (image_ref,),
     )
-    with pytest.raises(ConversationKernelConflict, match="integrity"):
+    with pytest.raises(ConversationKernelConflict):
         read_image_reference_in_connection(connection, image_ref=image_ref)
 
 

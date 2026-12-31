@@ -272,8 +272,11 @@ def test_published_mutations_report_attention_and_still_mark_refresh(
         outcome = await controller.save_user_hook_config(
             exists=False, expected_text="", text=CONFIG
         )
-        assert outcome["status"] == "ATTENTION" and "已写入" in outcome["message"]
+        assert outcome["status"] == "ATTENTION"
+        assert outcome["pending_sessions"] == (2 if failure == "fsync" else 0)
         assert provider.user_config_path.read_text() == CONFIG
+        observed = await controller.read_user_hook_config()
+        assert observed["exists"] is True and observed["text"] == CONFIG
         controller.core.mark_capability_change.assert_awaited_once_with(None)
 
     asyncio.run(run())

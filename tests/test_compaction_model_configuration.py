@@ -169,8 +169,10 @@ def test_manual_runtime_joins_only_the_same_idle_operation_and_settles_once():
         # A fresh ephemeral call ID does not change the captured operation.
         same, joined = await owner.request_manual(**dict(fields, prepared_target=port.prepare_target(request)))
         assert same is manual and joined is future
-        with pytest.raises(RuntimeError, match='another manual'):
+        with pytest.raises(RuntimeError):
             await owner.request_manual(**dict(fields, command_id='command:other'))
+        assert await owner.find_manual(command_id='command:other', scope_kind=fields['scope_kind']) is None
+        assert not future.done()
         assert await owner.claim_manual_execution(manual)
         assert not await owner.claim_manual_execution(manual)
         outcome = CompactionOutcome(CompactionDisposition.COMPACTED, TURN, None, 1, 'COMPACTED')

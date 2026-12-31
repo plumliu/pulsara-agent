@@ -4,11 +4,13 @@ from tests.support.capability_management_targets import mcp_target
 
 
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 
 from pulsara_agent.capability.management_form import AcceptedCapabilityFormSubmission
 from pulsara_agent.capability.mcp_management import LocalMcpTarget, McpSecretMutation
+from pulsara_agent.conversation_kernel import capability_management_execution
 from pulsara_agent.conversation_kernel.capability_management_execution import (
     CapabilityManagementCall,
 )
@@ -126,8 +128,11 @@ def test_public_form_applies_new_secrets_but_requires_confirmation_for_retained_
             call = CapabilityManagementCall(service, await service.prepare(arguments))
             form = call.form("edit connection")
             if not replace_all:
-                with pytest.raises(ValueError, match="确认|confirm"):
+                with pytest.raises(ValueError):
                     await form.prepare_submission(body)
+                assert tuple(
+                    service.mcp.settings.resolve_mcp_secret(binding) for binding in bindings
+                ) == ("old-0", "old-1")
                 body["retain_credentials_confirmed"] = True
             values = await form.prepare_submission(body)
             # Private input validation must never publish configuration or secrets.
@@ -155,7 +160,9 @@ def test_public_form_applies_new_secrets_but_requires_confirmation_for_retained_
     asyncio.run(scenario())
 
 
-def test_public_form_rejects_foreign_secret_before_destination_review(tmp_path):
+def test_public_form_rejects_foreign_secret_before_destination_review(
+    tmp_path, monkeypatch
+):
     async def scenario():
         service = preparation(tmp_path)
         target = LocalMcpTarget("docs")
@@ -185,24 +192,36 @@ def test_public_form_rejects_foreign_secret_before_destination_review(tmp_path):
                 ),
             )
             form = call.form("edit connection")
-            with pytest.raises(ValueError, match="crosses|belong"):
-                await form.prepare_submission(
-                    {
-                        "config": {
-                            **original,
-                            "transport": {
-                                **original["transport"],
-                                "endpoint": "https://new.example/mcp",
-                            },
-                        },
-                        "secret_changes": [
-                            {
-                                "binding": binding_to_dict(foreign),
-                                "value": "new-test-token",
-                            }
-                        ],
-                    }
-                )
+            review = Mock(
+                wraps=capability_management_execution._require_destination_confirmation
+            )
+            monkeypatch.setattr(
+                capability_management_execution,
+                "_require_destination_confirmation",
+                review,
+            )
+            body = {
+                "config": {
+                    **original,
+                    "transport": {
+                        **original["transport"],
+                        "endpoint": "https://new.example/mcp",
+                    },
+                },
+                "secret_changes": [
+                    {"binding": binding_to_dict(foreign), "value": "new-test-token"}
+                ],
+            }
+            with pytest.raises(ValueError):
+                await form.prepare_submission(body)
+            review.assert_not_called()
+            body["secret_changes"][0]["binding"] = binding_to_dict(binding)
+            await form.prepare_submission(body)
+            review.assert_called_once()
+            assert (
+                service.mcp.inspect(target).transport.endpoint
+                == original["transport"]["endpoint"]
+            )
             assert service.mcp.settings.resolve_mcp_secret(binding) == "old-test-token"
             assert service.mcp.settings.resolve_mcp_secret(foreign) is None
         finally:

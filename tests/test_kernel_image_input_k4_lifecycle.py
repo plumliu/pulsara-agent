@@ -24,7 +24,6 @@ from pulsara_agent.llm.input import (
     FrozenPromptContent,
     LLMImagePart,
     LLMTextPart,
-    join_text_content,
 )
 from pulsara_agent.llm.model_connections import ModelConnectionId
 from pulsara_agent.model_input.contracts import ModelInputScopeKind
@@ -239,15 +238,16 @@ def test_omitted_images_do_not_return_after_cold_compaction_and_two_forks(
             assert adopted[0]["context_snapshot_id"] is not None
             assert_no_images(first_model)
             assert len(first_model.summary_transport.contexts) == 1
-            assert (
-                sum(
-                    join_text_content(message.content).count(
-                        "[历史图片引用；此处未包含图像内容]"
-                    )
-                    for message in first_model.summary_transport.contexts[0].messages
-                )
-                == 2
-            )
+            summary_parts = [
+                part.text
+                for message in first_model.summary_transport.contexts[0].messages
+                for part in message.content
+                if isinstance(part, LLMTextPart)
+            ]
+            references = [i for i, text in enumerate(summary_parts) if image.image_ref in text]
+            for index, preceding in zip(references, original.parts[::2], strict=True):
+                assert index > 0 and preceding.text in summary_parts[index - 1]
+                assert image.media_type in summary_parts[index]
             await first_owner.aclose()
 
             # Discard all live provider/compaction state and rebuild from SQL.

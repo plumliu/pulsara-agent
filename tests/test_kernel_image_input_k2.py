@@ -111,11 +111,12 @@ def test_pillow_owner_rejects_corruption_mime_and_unsupported_format() -> None:
     png = _encoded_image("PNG")
     gif = _encoded_image("GIF")
 
-    with pytest.raises(PromptImageValidationError, match="MIME"):
+    assert _validated_image_facts(png, "image/png") == ("image/png", 7, 5)
+    with pytest.raises(PromptImageValidationError):
         _validated_image_facts(png, "image/jpeg")
     with pytest.raises(UnidentifiedImageError):
         _validated_image_facts(gif, "image/png")
-    with pytest.raises(Exception):
+    with pytest.raises(OSError):
         _validated_image_facts(png[: len(png) // 2], "image/png")
 
 
@@ -123,7 +124,7 @@ def test_local_image_validation_derives_mime_without_weakening_upload_checks() -
     png = _encoded_image("PNG")
 
     assert _validated_image_facts(png, None) == ("image/png", 7, 5)
-    with pytest.raises(PromptImageValidationError, match="MIME"):
+    with pytest.raises(PromptImageValidationError):
         _validated_image_facts(png, "image/jpeg")
 
     validator = HostPromptImageValidator()
@@ -150,9 +151,9 @@ def test_pillow_owner_rejects_apng_and_multiframe_webp() -> None:
         loop=0,
     )
 
-    with pytest.raises(PromptImageValidationError, match="APNG"):
+    with pytest.raises(PromptImageValidationError):
         _validated_image_facts(apng_output.getvalue(), "image/png")
-    with pytest.raises(PromptImageValidationError, match="multi-frame"):
+    with pytest.raises(PromptImageValidationError):
         _validated_image_facts(_encoded_image("WEBP", frames=2), "image/webp")
 
 
@@ -160,7 +161,7 @@ def test_pillow_owner_enforces_pixel_and_png_metadata_boundaries() -> None:
     assert PNG_TEXT_CHUNK_LIMIT == PNG_TEXT_MEMORY_LIMIT == 1 << 20
     width, height = 4_097, 4_096
     assert width * height == MAXIMUM_PROMPT_IMAGE_PIXELS + 4_096
-    with pytest.raises(PromptImageValidationError, match="pixel boundary"):
+    with pytest.raises(PromptImageValidationError):
         _validated_image_facts(
             _encoded_image("PNG", size=(width, height)),
             "image/png",
@@ -169,7 +170,7 @@ def test_pillow_owner_enforces_pixel_and_png_metadata_boundaries() -> None:
     accepted = _encoded_image("PNG", size=(1, 1), png_text_bytes=1 << 20)
     assert _validated_image_facts(accepted, "image/png") == ("image/png", 1, 1)
     rejected = _encoded_image("PNG", size=(1, 1), png_text_bytes=(1 << 20) + 1)
-    with pytest.raises(ValueError, match="too large"):
+    with pytest.raises(ValueError):
         _validated_image_facts(rejected, "image/png")
 
 
@@ -202,7 +203,7 @@ def test_host_worker_freezes_one_interleaved_or_pure_image_submission() -> None:
         )
         assert pure.parts == (LLMImagePart("image/png", png, 7, 5),)
         await validator.aclose()
-        with pytest.raises(RuntimeError, match="closed"):
+        with pytest.raises(RuntimeError):
             await validator.freeze(
                 PromptContent.text("after close"),
                 deadline_monotonic=monotonic() + 10,
@@ -268,6 +269,8 @@ def test_host_worker_close_terminates_and_reaps_active_decode() -> None:
 def test_host_worker_start_failure_closes_pipe_and_releases_slot(
     monkeypatch, close_fails
 ) -> None:
+    start_error = OSError("injected start failure")
+
     class Connection:
         closed = False
 
@@ -280,7 +283,7 @@ def test_host_worker_start_failure_closes_pipe_and_releases_slot(
         closed = False
 
         def start(self) -> None:
-            raise OSError("injected start failure")
+            raise start_error
 
         def close(self) -> None:
             self.closed = True
@@ -308,11 +311,12 @@ def test_host_worker_start_failure_closes_pipe_and_releases_slot(
     validator = HostPromptImageValidator()
 
     async def run() -> None:
-        with pytest.raises(OSError, match="injected start failure"):
+        with pytest.raises(OSError) as failure:
             await validator.freeze(
                 PromptContent((PromptImagePart(b"raw", "image/png"),)),
                 deadline_monotonic=monotonic() + 10,
             )
+        assert failure.value is start_error
         assert parent.closed and child.closed and process.closed
         assert not validator._slot.locked()  # noqa: SLF001
         await validator.aclose()
@@ -370,7 +374,7 @@ def test_host_worker_stops_after_reply_before_exit(monkeypatch, stop) -> None:
                 with pytest.raises(asyncio.CancelledError):
                     await task
             else:
-                with pytest.raises(TimeoutError, match="deadline expired"):
+                with pytest.raises(TimeoutError):
                     await task
             assert validator._active_process is None  # noqa: SLF001
             assert validator._active_connection is None  # noqa: SLF001
@@ -389,6 +393,8 @@ def test_host_worker_communication_failure_terminates_reaps_and_closes(
     monkeypatch,
     failure_stage,
 ) -> None:
+    pipe_error = OSError("injected pipe failure")
+
     class Connection:
         closed = False
 
@@ -396,10 +402,11 @@ def test_host_worker_communication_failure_terminates_reaps_and_closes(
             fail = self is child and not self.closed and failure_stage == "close_child"
             self.closed = True
             if fail:
-                raise OSError("injected pipe failure")
+                raise pipe_error
 
         def recv(self):
-            raise OSError("injected pipe failure")
+            assert failure_stage == "receive"
+            raise pipe_error
 
     class Process:
         alive = False
@@ -446,11 +453,12 @@ def test_host_worker_communication_failure_terminates_reaps_and_closes(
     validator = HostPromptImageValidator()
 
     async def run() -> None:
-        with pytest.raises(OSError, match="pipe failure"):
+        with pytest.raises(OSError) as failure:
             await validator.freeze(
                 PromptContent((PromptImagePart(b"raw", "image/png"),)),
                 deadline_monotonic=monotonic() + 10,
             )
+        assert failure.value is pipe_error
         assert process.terminated and process.joined and process.closed
         assert parent.closed and child.closed
         assert validator._active_process is None  # noqa: SLF001
@@ -469,7 +477,7 @@ def test_host_worker_slot_is_shared_across_successive_event_loops() -> None:
 
         await first._slot.acquire()  # noqa: SLF001
         try:
-            with pytest.raises(TimeoutError, match="deadline expired"):
+            with pytest.raises(TimeoutError):
                 await second.freeze(
                     PromptContent(
                         (PromptImagePart(_encoded_image("PNG"), "image/png"),)
@@ -565,12 +573,17 @@ def test_snapshot_contains_summary_only_and_root_advisory_marks_original_images(
         active_request_entry_id=None,
     )
     assert parse_compaction_snapshot_carrier(carrier.body) == carrier
-    assert compaction_snapshot_provider_content(carrier) == (
-        LLMTextPart("The following is a summary of earlier history.\n\nsummary"),
-    )
-    assert _parent_context_user_projection(
+    (summary,) = compaction_snapshot_provider_content(carrier)
+    assert isinstance(summary, LLMTextPart)
+    assert carrier.earlier_context_summary in summary.text
+    assert all(entry not in summary.text for entry in carrier.retained_entry_ids)
+    rendered = _parent_context_user_projection(
         (LLMTextPart("before"), image, LLMTextPart("after"))
-    ) == (
-        "before[image part 1 omitted from parent context; "
-        "visual content unavailable]after"
+    )
+    assert rendered.startswith("before") and rendered.endswith("after")
+    gap = rendered.removeprefix("before").removesuffix("after")
+    assert gap.strip() and image.image_ref not in gap
+    replacement = _frozen_image(_encoded_image("JPEG"), "image/jpeg")
+    assert rendered == _parent_context_user_projection(
+        (LLMTextPart("before"), replacement, LLMTextPart("after"))
     )

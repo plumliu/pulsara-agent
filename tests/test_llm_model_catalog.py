@@ -9,6 +9,7 @@ from pulsara_agent.llm.model_catalog import (
     ModelCatalogEntryKey,
     ModelCatalogInvalid,
     ModelCatalogOwner,
+    ModelCatalogUnavailable,
     ModelsDevCatalogClient,
     ReasoningProviderDefault,
     ReasoningSelectableControls,
@@ -279,32 +280,37 @@ def test_top_level_invalid_catalog_is_not_silently_replaced() -> None:
 
 def test_catalog_owner_retains_last_successful_snapshot_after_refresh_failure() -> None:
     calls = 0
+    offline = OSError("offline")
 
     async def fetch() -> object:
         nonlocal calls
         calls += 1
         if calls == 1:
             return catalog_fixture()
-        raise OSError("offline")
+        raise offline
 
     async def exercise() -> None:
         owner = ModelCatalogOwner(ModelsDevCatalogClient(fetch_override=fetch))
         first = await owner.refresh()
-        with pytest.raises(Exception, match="unavailable"):
+        with pytest.raises(ModelCatalogUnavailable) as failure:
             await owner.refresh()
+        assert failure.value.__cause__ is offline
         assert owner.snapshot is first
 
     asyncio.run(exercise())
 
 
 def test_catalog_client_distinguishes_invalid_fetch_payload_from_unavailability() -> None:
+    malformed = ValueError("invalid JSON")
+
     async def invalid_json() -> object:
-        raise ValueError("invalid JSON")
+        raise malformed
 
     async def exercise() -> None:
         client = ModelsDevCatalogClient(fetch_override=invalid_json)
-        with pytest.raises(ModelCatalogInvalid, match="invalid"):
+        with pytest.raises(ModelCatalogInvalid) as failure:
             await client.fetch()
+        assert failure.value.__cause__ is malformed
 
     asyncio.run(exercise())
 

@@ -87,10 +87,12 @@ def test_resource_symlink_does_not_authorize_outside_deletion(layout):
 
 
 def test_home_cannot_be_the_personal_data_target(layout, monkeypatch):
-    module, home, _, versions, project = layout
+    module, home, data, versions, project = layout
     monkeypatch.setenv("PULSARA_HOME", str(home))
-    with pytest.raises(ValueError, match="范围"):
+    monkeypatch.setattr(module, "stop_kernel", lambda *_: pytest.fail("unsafe home admitted"))
+    with pytest.raises(ValueError):
         module.uninstall(versions[-1], home, "all")
+    assert (data / "settings").read_text() == "personal settings"
     assert (project / "work.txt").exists()
     assert all(version.exists() for version in versions)
 
@@ -103,9 +105,11 @@ def test_unknown_postgres_state_blocks_cleanup_even_without_lock(layout):
     (database / "PG_VERSION").write_text("17")
     (database / "PG_VERSION").chmod(0o600)
     pgctl = versions[-1] / "postgres/bin/pg_ctl"
-    pgctl.write_text("#!/bin/sh\nexit 4\n")
+    probe = home / "status-probe"
+    pgctl.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PULSARA_HOME/../status-probe"\nexit 4\n')
     pgctl.chmod(0o700)
-    with pytest.raises(RuntimeError, match="无法确认 PostgreSQL 状态"):
+    with pytest.raises(RuntimeError):
         module.uninstall(versions[-1], home, "all")
+    assert probe.read_text().splitlines() == ["status", "-D", str(database)]
     assert database.exists()
     assert all(version.exists() for version in versions)

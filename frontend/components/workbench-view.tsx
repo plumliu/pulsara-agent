@@ -1,4 +1,5 @@
 import { isContextMenuKey, useContextMenu } from './context-menu';
+import { PermissionNotice } from './system-permissions';
 import type { ListMcpPrompts, PreviewMcpPrompt } from '../lib/mcp-prompts';
 import { createPortal } from 'react-dom';
 import { usePromptHover } from '../lib/prompt-hover';
@@ -3244,6 +3245,7 @@ export function WorkbenchView({
             interactionOpen={Boolean(interaction)}
             onLayoutChange={updateJumpPosition}
           />
+          <PermissionNotice key={session.id} sessionId={session.id} />
           {composerQueue}
           <div data-prompt-panel-host="" />
           <div className={`composer${draft.hasContent ? ' has-content' : ''}`}>

@@ -11,6 +11,12 @@ from typing import Awaitable, Callable, Literal, Mapping, Protocol
 from .targets import cell_target, cell_target_schema
 
 
+EXEC_CELL_DEFAULT_YIELD_MS = 2_000
+MANAGE_CELL_DEFAULT_YIELD_MS = 1_000
+# The native Cell controls bound one status wait, never the lifetime of a Cell.
+CELL_MAX_YIELD_MS = 30_000
+
+
 CellParticipationKind = Literal["query", "wait", "message", "stop"]
 CellParticipationReference = tuple[str, str | None, CellParticipationKind]
 
@@ -36,8 +42,8 @@ def _object_schema(
     }
 
 
-def _yield_schema() -> dict[str, object]:
-    return {"type": "integer", "minimum": 0, "maximum": 30_000, "default": 1_000}
+def _yield_schema(default: int) -> dict[str, object]:
+    return {"type": "integer", "minimum": 0, "maximum": CELL_MAX_YIELD_MS, "default": default}
 
 
 def exec_cell_parameters_schema() -> dict[str, object]:
@@ -53,11 +59,18 @@ def exec_cell_parameters_schema() -> dict[str, object]:
                         },
                         "required": ["kind", "path"],
                         "additionalProperties": False,
-                    }
+                    },
+                    "yield_time_ms": _yield_schema(EXEC_CELL_DEFAULT_YIELD_MS),
                 },
                 ["target"],
             ),
-            _object_schema({"code": {"type": "string"}}, ["code"]),
+            _object_schema(
+                {
+                    "code": {"type": "string"},
+                    "yield_time_ms": _yield_schema(EXEC_CELL_DEFAULT_YIELD_MS),
+                },
+                ["code"],
+            ),
         ]
     }
 
@@ -73,7 +86,7 @@ def manage_cell_parameters_schema() -> dict[str, object]:
                 {
                     "action": {"type": "string", "const": "wait"},
                     "target": cell_target_schema(),
-                    "yield_time_ms": _yield_schema(),
+                    "yield_time_ms": _yield_schema(MANAGE_CELL_DEFAULT_YIELD_MS),
                 },
                 ["action", "target"],
             ),
@@ -170,6 +183,32 @@ class CodeModeError(RuntimeError):
         self.code = code
 
 
+class ComputerOutput(Protocol):
+    """Process-local observation reference retained by one explicit output."""
+
+    def bind(self, content: object) -> None: ...
+
+
+class ComputerOwner(Protocol):
+    """The desktop owner alone interprets targets, evidence and held inputs."""
+
+    def cell_started(
+        self, cell_id: str, snapshot: object, cancelled: asyncio.Event
+    ) -> None: ...
+
+    def select_failed(self, cell_id: str) -> None: ...
+
+    def capture_output(
+        self, cell_id: str, record: Mapping[str, object]
+    ) -> ComputerOutput | None: ...
+
+    def hold_reminder(self, cell_id: str) -> str | None: ...
+
+    async def cell_finished(self, cell_id: str, *, success: bool) -> str | None: ...
+
+    async def aclose(self) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class CodeModeOutputLease:
     """One immutable local record retained until its canonical queue admission settles."""
@@ -182,6 +221,7 @@ class CodeModeOutputLease:
     snapshot: object
     occurred_at: datetime
     content: object | None = None
+    computer_output: ComputerOutput | None = None
 
 
 @dataclass(frozen=True, slots=True)

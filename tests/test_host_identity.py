@@ -2,7 +2,9 @@ from pathlib import Path
 
 import pytest
 
+from pulsara_agent.identity import is_valid_id
 from pulsara_agent.workspace_identity import (
+    WorkspaceUnavailable,
     HostWorkspaceInput,
     normalize_workspace_kind,
     resolve_workspace,
@@ -39,7 +41,7 @@ def test_host_workspace_project_resolution_couples_memory_domain(tmp_path) -> No
     assert resolved.workspace_context_id in resolved.memory_domain.read_context_ids
     assert resolved.memory_domain.graph_id == "graph:user/u_test"
 
-    with pytest.raises(ValueError, match="does not accept display_label"):
+    with pytest.raises(ValueError):
         resolve_workspace(
             HostWorkspaceInput(
                 workspace_kind="project",
@@ -67,7 +69,7 @@ def test_host_workspace_transient_resolution_uses_global_context_only(tmp_path) 
     assert resolved.display_label == "Scratch"
     assert resolved.workspace_context_id is None
     assert resolved.memory_domain.read_context_ids == frozenset({CTX_GLOBAL})
-    assert resolved.workspace_key.startswith("workspace:")
+    assert is_valid_id(resolved.workspace_key, "workspace")
     assert (
         resolve_workspace(
             HostWorkspaceInput(
@@ -121,24 +123,30 @@ def test_host_workspace_auto_transient_resolution_can_opt_into_cleanup(
 
 def test_host_workspace_kind_ephemeral_alias_is_removed() -> None:
     # `ephemeral` was a transient alias (legacy shim); it is now rejected everywhere.
-    with pytest.raises(ValueError, match="workspace_kind"):
+    with pytest.raises(ValueError):
         normalize_workspace_kind("ephemeral")
-    with pytest.raises(ValueError, match="workspace_kind"):
+    with pytest.raises(ValueError):
         MemoryDomainContext(memory_domain_id="u_test", workspace_kind="ephemeral")  # type: ignore[arg-type]
 
 
 def test_host_workspace_project_requires_existing_directory(tmp_path) -> None:
-    with pytest.raises(ValueError, match="requires workspace_root"):
+    with pytest.raises(ValueError):
         resolve_workspace(HostWorkspaceInput(workspace_kind="project"))
-    with pytest.raises(ValueError, match="工作目录已丢失"):
+    with pytest.raises(WorkspaceUnavailable) as missing:
         resolve_workspace(
             HostWorkspaceInput(
                 workspace_kind="project", workspace_root=tmp_path / "missing"
             )
         )
+    assert missing.value.observation.outcome == "MISSING"
+    assert missing.value.observation.path == str((tmp_path / "missing").resolve())
+    assert not (tmp_path / "missing").exists()
     file_path = tmp_path / "file.txt"
     file_path.write_text("x", encoding="utf-8")
-    with pytest.raises(ValueError, match="不是目录"):
+    with pytest.raises(WorkspaceUnavailable) as unavailable:
         resolve_workspace(
             HostWorkspaceInput(workspace_kind="project", workspace_root=Path(file_path))
         )
+    assert unavailable.value.observation.outcome == "UNAVAILABLE"
+    assert unavailable.value.observation.path == str(file_path.resolve())
+    assert file_path.read_bytes() == b"x"

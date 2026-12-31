@@ -1,0 +1,122 @@
+# Find, wait, inspect pixels and export
+
+[Desktop topics](../index.md#desktop-applications) · [Types and result fields](types.md) · [Errors](../../results-and-errors.md)
+
+Use a unique locator directly in an action. Query when you need a list, a verified
+reference or an explanation. Start with a [confirmed target](start.md).
+
+```js
+const result = await computer.find({role:"button", state:{enabled:true}})
+if (!result.meta.complete) return result
+return result.content[0].value.matches.map(node => node.name)
+```
+
+```ts
+declare namespace PulsaraComputer {
+  interface API {
+    find(locator: Locator, options?: FindOptions): Promise<Search>
+    elementAt(point: Point): Promise<HitResult>
+    waitFor(condition: Condition, options: {timeoutMs: number}): Promise<WaitResult>
+    pixels(observationId: ObservationId, crop?: Rect): Promise<PixelData>
+  }
+}
+```
+
+## Search and wait
+
+- Supply at least one condition. All conditions must hold. `role` uses a [standard
+  role](types.md), `name` an exact accessible name, `contains` a literal substring
+  in place of `name`. `value` matches its original type. `nativeRole`, `identifier`
+  and `action` are exact native strings. Strings are case-sensitive. Use a nonempty
+  `state` with known flags. No regex or fuzzy matching.
+- `root` restricts the tree first. `within` selects strict descendants of a single
+  ancestor inside that scope by index, Ref or match without another `within`.
+  Depth, node count, menus and details use [observation defaults](start.md).
+  `unique` defaults to false. `find` returns all proven matches. An incomplete
+  result cannot establish absence or uniqueness. With `unique:true`, ambiguity,
+  incomplete evidence or no match throws. Narrow the scope and inspect candidates.
+- `elementAt` takes a point on a live window and returns the deepest hit in
+  `content[0].value.match` without moving the pointer. Only `null` with
+  `meta.complete:true` establishes no hit. Use `{observationId,index}` for a
+  specific node while the sample remains valid. Queries leave the default
+  tree and image unchanged. Reobserve stale geometry or refs.
+
+```js
+const ready = await computer.waitFor({
+  element:{role:"button", name:"Export", state:{enabled:true}}, is:"unique"
+}, {timeoutMs:8000})
+if (!ready.meta.satisfied) return ready
+return (await computer.observe({root:{role:"group", name:"Export options"}, screenshot:true})).content
+```
+
+- Supply an integer `timeoutMs` of zero or more. Zero checks once. Element and window
+  conditions default to `is:"present"`. `absent` requires complete zero matches and
+  `unique` complete one. Window filters take `title` and/or `modal`, default to the
+  current instance and accept `app` even before selection. `{foreground:windowId}`
+  only checks the foreground. Waiting leaves the current selection unchanged.
+- For `{changed,field,since}`, identify the same control uniquely in both samples by
+  stable attributes. Put the changing attribute in `field` (`name`, `value` or state
+  flag) and the baseline observation ID in `since`. For example, when a result
+  is already pending, watch the value of the control named Result. Any change
+  can satisfy this test, including a progress message. When you know the final
+  value, wait for it directly, e.g. `{element:{role:"text",value:"Complete"}}`.
+- Inspect `meta.satisfied`, `complete` and `elapsedMs`. A false result with `reason`
+  of `timeout` or `incomplete` leaves the condition unconfirmed. A timeout proves
+  neither stability nor completion. Never repeat the original action on timeout.
+
+```js
+const pending = await computer.observe()
+return await computer.waitFor({
+  changed:{role:"text", name:"Result"}, field:"value", since:pending.meta.observationId
+}, {timeoutMs:8000})
+```
+
+## Read the captured image
+
+Use `pixels` for programmatic analysis, including when the model cannot see images.
+No file export, shell command or second screenshot is required. Keep the capture,
+analysis and any resulting click in the same Cell when possible.
+
+- In the capturing Cell, use `[x,y]` or `{pixel:[x,y],observationId}` on the current
+  observation. Both use the delivered image dimensions and origin, even for a crop.
+- In a later Cell, a bare pair requires the original full observation and image to
+  have reached the model at the same dimensions. A program can use an explicit ID
+  with `pixels` after the original observation text arrived but the image was
+  downgraded. Returning only a coordinate, ID or extracted part creates no such link.
+- An explicit ID identifies the source. It never bypasses the current target,
+  observation or geometry checks. After a new observation, window movement or
+  compaction, read again before clicking. After a [takeover](handoff.md), select
+  again on the next user turn. A saved PNG is for export.
+
+```js
+const shot = await computer.observe({tree:false, screenshot:{maxWidth:960}})
+const {frame, observationId} = shot.meta
+if (!frame) return shot.content
+const x = Math.floor(frame.width / 2), y = Math.floor(frame.height / 2)
+const tile = await computer.pixels(observationId, {x,y,width:1,height:1})
+const rgba = Array.from(Uint8Array.fromBase64(tile.content[0].value.rgbaBase64))
+const hit = await computer.elementAt({pixel:[x,y], observationId})
+return {rgba, hit, content:shot.content}
+```
+
+`pixels` uses the same live image, by default all of it. Crop inside it using integer
+pixels with positive width and height. Coordinates start at the top left of the final
+image. `frame.region` is in window units. `meta.width` and `height` describe the returned
+tile. Base64 decodes to unpremultiplied sRGB RGBA bytes, left to right and top to bottom.
+Process large images in tiles. Return the required evidence and keep the raw bytes local.
+
+## Save the exact PNG
+
+Observation alone creates no workspace file. Give the image value to
+[tools.write_file](../write_file.md) with a new PATH and no other source.
+The path is on the Kernel filesystem. Verify the destination after uncertain publication.
+
+```js
+const shot = await computer.observe({tree:false, screenshot:true})
+const image = shot.content.find(p => p.type === "image")
+if (!image || image.type !== "image") return shot.content
+return await tools.write_file({target:{kind:"PATH", path:"draft.png"}, image_target:image.value})
+```
+
+An IMAGE_REF can identify a saved asset for export. Only a valid live observation
+can establish coordinates for input.

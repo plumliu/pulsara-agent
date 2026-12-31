@@ -98,17 +98,33 @@ def test_cold_history_http_authorizes_in_the_read_transaction(repo):
         deadline_monotonic=monotonic() + 30,
     ).guard.session_id
     transactions = []
+    sessions, entries = rows(repo, """
+        SELECT 'pulsara_v3.sessions'::regclass::oid AS sessions,
+               'pulsara_v3.transcript_entries'::regclass::oid AS entries
+    """)[0].values()
 
     @contextmanager
     def trace_connection(**kwargs):
         assert kwargs["lane"] is PostgresConnectionLane.INSPECTOR
         assert kwargs["isolation_level"] is IsolationLevel.REPEATABLE_READ
         with repo.connection_provider.connection(**kwargs) as native:
-            with patch.object(native, "execute", wraps=native.execute) as execute:
-                try:
-                    yield native
-                finally:
-                    transactions.append([" ".join(call.args[0].split()) for call in execute.call_args_list])
+            reads = []
+            execute = native.execute
+
+            def observe(*args, **options):
+                cursor = execute(*args, **options)
+                result = cursor.pgresult
+                # libpq reports the source table of each returned column,
+                # even when the domain check selected no rows.
+                reads.append(({result.ftable(i) for i in range(result.nfields)}, result.ntuples))
+                return cursor
+
+            reader = controller_module.CanonicalProtocolReader
+            with patch.object(native, "execute", observe), patch.object(
+                reader, "authorized_session", wraps=reader.authorized_session,
+            ) as authorize:
+                transactions.append((native, authorize, reads))
+                yield native
 
     async def exercise():
         app, attachment = _history_app(SimpleNamespace(connection=trace_connection))
@@ -121,13 +137,13 @@ def test_cold_history_http_authorizes_in_the_read_transaction(repo):
                 if before_auth:
                     assert transactions == []
                 else:
-                    [statements] = transactions
-                    assert statements[0].startswith("SELECT s.* FROM pulsara_v3.sessions")
-                    assert sum("SELECT s.* FROM pulsara_v3.sessions" in query for query in statements) == 1
+                    [(native, authorize, reads)] = transactions
+                    authorize.assert_called_once_with(native, target, "u_local")
+                    assert reads[0] == ({sessions}, int(authorized))
                     if not authorized or status == 400:
-                        assert len(statements) == 1
+                        assert len(reads) == 1
                     elif status == 200:
-                        assert any("pulsara_v3.transcript_entries" in query for query in statements[1:])
+                        assert any(entries in tables for tables, _ in reads[1:])
                 if status in {400, 404, 409, 413}:
                     assert result["error"]["code"] == {
                         400: "BAD_REQUEST", 404: "LOCAL_RESOURCE_NOT_FOUND",

@@ -28,7 +28,7 @@ describe('initial model catalog observation', () => {
       .mockResolvedValue(bootstrap);
     const startup = vi.fn();
     renderWorkbench(<PulsaraApp adapter={adapter} onStartupSettled={startup} />);
-    await screen.findByText('模型目录正在载入，请稍候。');
+    await waitFor(() => expect(document.querySelector('.composer-note[role=status]')).not.toBeNull());
     await waitFor(() => expect(startup).toHaveBeenCalledTimes(1));
     await typeComposer('等目录准备后发送');
     expect((screen.getByRole('button', { name: '发送', exact: true }) as HTMLButtonElement).disabled).toBe(true);
@@ -39,7 +39,7 @@ describe('initial model catalog observation', () => {
     await act(async () => { pending.resolve(bootstrap); });
     await waitFor(() => expect((screen.getByRole('button', { name: '发送', exact: true }) as HTMLButtonElement).disabled).toBe(false));
     expect(screen.getByLabelText('发送给 Pulsara').textContent).toContain('等目录准备后发送');
-    expect(screen.queryByText('模型目录正在载入，请稍候。')).toBeNull();
+    expect(document.querySelector('.composer-note[role=status]')).toBeNull();
     expect(adapter.listSessions.mock.calls.length).toBe(sessionReads);
     fireEvent.click(screen.getByRole('button', { name: '发送', exact: true }));
     await waitFor(() => expect(adapter.lastConnection?.submitPrompt).toHaveBeenCalledTimes(1));
@@ -53,8 +53,8 @@ describe('initial model catalog observation', () => {
     const failed = { ...loadingBootstrap(), model_catalog_loading: false };
     const read = vi.spyOn(adapter, 'bootstrap').mockResolvedValueOnce(loadingBootstrap()).mockResolvedValue(failed);
     renderWorkbench(<PulsaraApp adapter={adapter} />);
-    await screen.findByText('模型目录正在载入，请稍候。');
-    await waitFor(() => expect(screen.queryByText('模型目录正在载入，请稍候。')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.composer-note[role=status]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('.composer-note[role=status]')).toBeNull());
     await act(async () => { await pause(350); });
     expect(read).toHaveBeenCalledTimes(2);
     expect(adapter.lastConnection?.submitPrompt).not.toHaveBeenCalled();
@@ -82,7 +82,7 @@ describe('initial model catalog observation', () => {
       .mockImplementationOnce(() => reconnect.promise)
       .mockResolvedValue(bootstrap);
     renderWorkbench(<PulsaraApp adapter={adapter} />);
-    await screen.findByText('模型目录正在载入，请稍候。');
+    await waitFor(() => expect(document.querySelector('.composer-note[role=status]')).not.toBeNull());
     await typeComposer('恢复后发送');
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole('button', { name: '记忆', exact: true }));
@@ -96,7 +96,7 @@ describe('initial model catalog observation', () => {
     fireEvent.click(screen.getByRole('button', { name: '会话', exact: true }));
     await waitFor(() => expect((screen.getByRole('button', { name: '发送', exact: true }) as HTMLButtonElement).disabled).toBe(false));
     expect(screen.getByLabelText('发送给 Pulsara').textContent).toContain('恢复后发送');
-    expect(screen.queryByText('模型目录正在载入，请稍候。')).toBeNull();
+    expect(document.querySelector('.composer-note[role=status]')).toBeNull();
     expect(adapter.lastConnection?.submitPrompt).not.toHaveBeenCalled();
     const sessionReads = adapter.listSessions.mock.calls.length;
     await act(async () => { await pause(350); });
@@ -112,7 +112,7 @@ describe('initial model catalog observation', () => {
       const read = vi.spyOn(adapter, 'bootstrap').mockResolvedValue(loadingBootstrap());
       const view = renderWorkbench(<PulsaraApp adapter={adapter} />);
       await act(async () => { await Promise.resolve(); });
-      expect(screen.getByText('模型目录正在载入，请稍候。')).toBeTruthy();
+      expect(document.querySelector('.composer-note[role=status]')).toBeTruthy();
       expect(read).toHaveBeenCalledTimes(1);
       view.unmount();
       await act(async () => { await vi.advanceTimersByTimeAsync(350); });

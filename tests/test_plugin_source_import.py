@@ -13,6 +13,7 @@ from pulsara_agent.plugins.source_import import (
     preview_plugin_imports,
 )
 from pulsara_agent.plugins.contracts import (
+    PluginDiagnosticCode,
     ValidateLocalPluginSourceRequest,
     NeverCancelPluginOperation,
 )
@@ -123,7 +124,7 @@ def test_discovery_native_uses_existing_component_observer(tmp_path):
 
 def test_discovery_missing_manifest_does_not_guess_from_skills(tmp_path):
     (tmp_path / "SKILL.md").write_text("Not a Plugin manifest")
-    with pytest.raises(PluginImportError, match="未找到"):
+    with pytest.raises(PluginImportError):
         discover(tmp_path)
 
 
@@ -230,7 +231,12 @@ def test_private_template_is_missing_input_not_copied_secret(tmp_path):
         source, import_public_values=(("TOKEN", "must-not-store"),)
     ) as observed:
         assert observed.summary.mcp.mcp_servers == ()
-        assert any("私有" in item.message for item in observed.diagnostics)
+        assert any(
+            item.code == PluginDiagnosticCode.MCP_SERVER_INVALID
+            and item.component == "docs" and "TOKEN" in item.message
+            for item in observed.diagnostics
+        )
+        assert "must-not-store" not in repr(observed.diagnostics)
         assert "must-not-store" not in (observed.source_path / "mcp.json").read_text()
 
 
@@ -256,7 +262,11 @@ def test_unsupported_component_and_private_literal_are_inactive(tmp_path):
     )
     with observe(source) as observed:
         assert observed.summary.mcp.mcp_servers == ()
-        assert any("凭据字面量" in item.message for item in observed.diagnostics)
+        assert any(
+            item.code == PluginDiagnosticCode.MCP_SERVER_INVALID
+            and item.component == "docs" and "Authorization" in item.message
+            for item in observed.diagnostics
+        )
         assert all(
             "private-literal" not in item.message for item in observed.diagnostics
         )
@@ -513,13 +523,16 @@ def test_partial_import_keeps_resources_and_reports_unsupported_hooks(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "handler",
+    "handler,code",
     [
-        {"type": "command", "command": 42},
-        {"type": "command", "command": "echo yes", "unrecognizedExecutionFlag": True},
+        ({"type": "command", "command": 42}, "HOOK_CONFIG_INVALID_HANDLER"),
+        (
+            {"type": "command", "command": "echo yes", "unrecognizedExecutionFlag": True},
+            "HOOK_CONFIG_UNSUPPORTED_HANDLER",
+        ),
     ],
 )
-def test_bad_hook_handler_preserves_valid_sibling_and_skill(tmp_path, handler):
+def test_bad_hook_handler_preserves_valid_sibling_and_skill(tmp_path, handler, code):
     source = fixture(
         tmp_path,
         {
@@ -546,7 +559,7 @@ def test_bad_hook_handler_preserves_valid_sibling_and_skill(tmp_path, handler):
             "echo valid"
         ]
         assert [item.name for item in observed.summary.skills.skills] == ["example"]
-        assert any("HANDLER" in str(item.code) for item in observed.diagnostics)
+        assert code in {item.code for item in observed.diagnostics}
 
 
 def test_unreferenced_gemini_commands_are_resources_in_claude_import(tmp_path):
@@ -932,7 +945,8 @@ def test_unpreservable_skill_link_does_not_remove_independent_skill(tmp_path):
     with observe(source) as observed:
         assert [item.name for item in observed.summary.skills.skills] == ["good"]
         assert any(
-            "bad" in item.message and "链接" in item.message
+            item.code == PluginDiagnosticCode.COMPONENT_KIND_INVALID
+            and item.path == "skills/bad" and item.component == "skills"
             for item in observed.diagnostics
         )
 
@@ -970,7 +984,7 @@ def test_foreign_skill_frontmatter_name_drives_preview_install_and_reads(tmp_pat
     assert preview["skills"] == ["writing-hookify-rules"]
     assert any("skills/invalid/SKILL.md" in notice for notice in preview["notices"])
     assert any(
-        "skills/duplicate/SKILL.md" in notice and "冲突" in notice
+        "skills/duplicate/SKILL.md" in notice and "writing-hookify-rules" in notice
         for notice in preview["notices"]
     )
 

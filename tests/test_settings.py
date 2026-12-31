@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 import pulsara_agent.settings as settings_module
 from pulsara_agent.llm.model_catalog import (
@@ -108,8 +109,11 @@ def test_local_settings_rejects_open_or_invalid_shape(
 
 
 def test_local_settings_rejects_bearer_connection_without_exact_key() -> None:
-    with pytest.raises(ValueError, match="do not match"):
-        LocalSettings(model_connections=(_connection("a"),))
+    connection = _connection("a")
+    for keys in ((), (LocalModelApiKey(_connection("b").id, "wrong-owner"),)):
+        with pytest.raises(ValueError):
+            LocalSettings(model_connections=(connection,), model_api_keys=keys)
+    assert _settings_with(connection).require_model_api_key(connection.id) == "secret-0"
 
 
 def test_local_settings_file_permissions_and_absent_default(tmp_path: Path) -> None:
@@ -124,15 +128,19 @@ def test_local_settings_file_permissions_and_absent_default(tmp_path: Path) -> N
 
 def test_local_settings_rejects_permissions_that_expose_secrets(tmp_path: Path) -> None:
     path = tmp_path / "private" / "local-settings.yaml"
-    write_local_settings(path, _settings_with(_connection("a")))
+    expected = _settings_with(_connection("a"))
+    write_local_settings(path, expected)
     path.chmod(0o644)
-    with pytest.raises(LocalSettingsUnavailable, match="permissions"):
+    with pytest.raises(LocalSettingsUnavailable):
         read_local_settings(path)
 
     path.chmod(0o600)
+    assert read_local_settings(path) == expected
     path.parent.chmod(0o755)
-    with pytest.raises(LocalSettingsUnavailable, match="directory permissions"):
+    with pytest.raises(LocalSettingsUnavailable):
         read_local_settings(path)
+    path.parent.chmod(0o700)
+    assert read_local_settings(path) == expected
 
 
 def test_local_settings_rejects_symlink(tmp_path: Path) -> None:
@@ -165,19 +173,17 @@ def test_settings_document_contains_secrets_but_no_derived_control_state(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "private" / "local-settings.yaml"
-    write_local_settings(
-        path,
-        _settings_with(
-            _connection("a"),
-            retrieval=retrieval_settings("embedding-secret", None),
-        ),
+    settings = _settings_with(
+        _connection("a"),
+        retrieval=retrieval_settings("embedding-secret", None),
     )
-    raw = path.read_text(encoding="utf-8")
-    assert "secret-0" in raw
-    assert "embedding-secret" in raw
-    assert "reasoning" not in raw
-    assert "fingerprint" not in raw
-    assert "revision" not in raw
+    write_local_settings(path, settings)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert document == local_settings_to_dict(settings)
+    (connection,) = document["model_connections"]
+    assert set(connection) == {"id", "route_id", "wire_api", "model_id", "base_url", "api_key"}
+    assert connection["api_key"] == settings.require_model_api_key(_connection("a").id)
+    assert document["memory_retrieval"]["embedding"]["api_key"] == "embedding-secret"
 
 
 def test_store_serializes_add_add_without_lost_update(tmp_path: Path) -> None:
@@ -276,17 +282,20 @@ def test_explicit_model_add_repairs_an_invalid_settings_document(
 
 
 def test_failed_single_document_publish_exposes_no_new_secret(tmp_path: Path) -> None:
+    failure = OSError("before replace")
+
     def fail_before_replace(_path: Path, _settings: LocalSettings) -> None:
-        raise OSError("before replace")
+        raise failure
 
     async def scenario() -> None:
         path = tmp_path / "local-settings.yaml"
         store = LocalSettingsStore(path, writer=fail_before_replace)
-        with pytest.raises(OSError, match="before replace"):
+        with pytest.raises(OSError) as caught:
             await store.add_model_connection(
                 connection=_connection("a"),
                 api_key="secret",
             )
+        assert caught.value is failure
         assert not path.exists()
 
     asyncio.run(scenario())
@@ -342,11 +351,13 @@ def test_commit_unknown_and_unreadable_document_is_indeterminate(
             raise LocalSettingsUnavailable("read unavailable")
 
         monkeypatch.setattr(store, "read", become_unreadable)
-        with pytest.raises(LocalSettingsPublishIndeterminate, match="indeterminate"):
+        with pytest.raises(LocalSettingsPublishIndeterminate) as caught:
             await store.add_model_connection(
                 connection=_connection("a"),
                 api_key="secret",
             )
+        assert isinstance(caught.value.__cause__, LocalSettingsUnavailable)
+        assert real_read().require_model_api_key(_connection("a").id) == "secret"
 
     asyncio.run(scenario())
 
@@ -425,7 +436,7 @@ def test_update_model_connection_requires_explicit_key_for_new_endpoint(
         original = _connection("a")
         await store.add_model_connection(connection=original, api_key="original")
         changed = replace(original, base_url="https://another.example/v1")
-        with pytest.raises(ValueError, match="重新填写 API key"):
+        with pytest.raises(ValueError):
             await store.update_model_connection(connection=changed, api_key=None)
         assert store.read().connection(original.id) == original
         assert store.read().model_api_key(original.id) == "original"
@@ -467,14 +478,18 @@ def test_update_model_authentication_removes_or_requires_its_key(
         )
         await store.update_model_connection(connection=no_auth, api_key=None)
         assert store.read().model_api_keys == ()
-        with pytest.raises(ValueError, match="重新填写 API key"):
+        with pytest.raises(ValueError):
             await store.update_model_connection(connection=original, api_key=None)
+        assert store.read().connection(original.id) == no_auth
+        assert store.read().model_api_keys == ()
         await store.update_model_connection(connection=original, api_key="restored")
         assert store.read().model_api_key(original.id) == "restored"
-        with pytest.raises(ValueError, match="来源不可更改"):
+        with pytest.raises(ValueError):
             await store.update_model_connection(
                 connection=replace(_connection("a"), id=original.id), api_key="another"
             )
+        assert store.read().connection(original.id) == original
+        assert store.read().model_api_key(original.id) == "restored"
 
     asyncio.run(scenario())
 
@@ -537,10 +552,11 @@ def test_retrieval_connections_replace_and_clear_independently(tmp_path: Path) -
 
 
 def test_missing_secret_has_a_narrow_typed_failure() -> None:
-    with pytest.raises(LocalSettingsSecretMissing, match="model"):
-        LocalSettings().require_model_api_key(
-            ModelConnectionId('connection:gwnwgrwm3jzh55p233rw3lciq4')
-        )
+    missing = _connection("a").id
+    for settings in (LocalSettings(), _settings_with(_connection("b"))):
+        assert settings.model_api_key(missing) is None
+        with pytest.raises(LocalSettingsSecretMissing):
+            settings.require_model_api_key(missing)
 
 
 
@@ -553,7 +569,7 @@ def test_failed_embedding_confirmation_does_not_partially_save_or_enable(tmp_pat
         before = store.read()
         payload = input_for("embedding", "new-key", model="new-model", activate=True)
         payload["expected_embedding"] = None
-        with pytest.raises(ValueError, match="CONFIRMATION_REQUIRED"):
+        with pytest.raises(ValueError):
             await store.save_retrieval_connection("embedding", payload)
         assert store.read() == before
         await store.set_retrieval_mode(embedding_enabled=True)
@@ -563,6 +579,14 @@ def test_failed_embedding_confirmation_does_not_partially_save_or_enable(tmp_pat
             enabled.memory_retrieval.embedding.embedding_contract
             == before.memory_retrieval.embedding.embedding_contract
         )
+        confirmed = input_for(
+            "embedding", "new-key", model="new-model", activate=True,
+            previous=before.memory_retrieval.embedding,
+        )
+        updated = await store.save_retrieval_connection("embedding", confirmed)
+        assert updated.memory_retrieval.embedding.model_id == "new-model"
+        assert updated.memory_retrieval.embedding.api_key == "new-key"
+        assert updated.memory_retrieval.embedding_enabled
 
     asyncio.run(exercise())
 
@@ -573,7 +597,7 @@ def test_ephemeral_preferences_default_and_round_trip(tmp_path, field):
     payload.pop(field)
     assert getattr(local_settings_from_dict(payload), field) is False
     for invalid in (None, 0, 1, "false"):
-        with pytest.raises(ValueError, match="boolean"):
+        with pytest.raises(ValueError):
             local_settings_from_dict({**payload, field: invalid})
 
     async def scenario():

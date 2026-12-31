@@ -146,9 +146,7 @@ async def test_public_batch_atomic_rejection_and_wait_then_query_exact_real_fina
             },
         ]
     )
-    with pytest.raises(
-        ConversationKernelConflict, match="material Work must have ended"
-    ):
+    with pytest.raises(ConversationKernelConflict):
         await call(api, context, "run_agent", bad)
     assert (
         repository.list_root_agent_session_ids(

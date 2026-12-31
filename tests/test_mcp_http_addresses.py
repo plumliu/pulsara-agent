@@ -84,9 +84,11 @@ async def test_redirect_cannot_downgrade_https():
         return httpx2.Response(302, headers={"Location": "http://192.168.1.10/token"})
 
     async with client(handle) as connection:
-        with pytest.raises(ValueError, match="requires HTTPS"):
+        with pytest.raises(ValueError):
             await connection.get("https://mcp.example/authorize", follow_redirects=True)
-    assert len(seen) == 1
+    assert [(req.url.scheme, req.url.host, req.url.path) for req in seen] == [
+        ("https", "mcp.example", "/authorize"),
+    ]
 
 
 @pytest.mark.parametrize("kind", ["streamable_http", "sse"])
@@ -95,5 +97,5 @@ def test_network_policy_is_not_part_of_config_contract(kind):
     config = _parse_server("local", {"transport": transport})
     assert "network_policy" not in config_to_entry(config)["transport"]
     for removed in ("PUBLIC_ONLY", "ALLOW_PRIVATE"):
-        with pytest.raises(ValueError, match="unknown"):
+        with pytest.raises(ValueError):
             _parse_server("local", {"transport": {**transport, "network_policy": removed}})

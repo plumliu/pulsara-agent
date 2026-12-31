@@ -237,6 +237,7 @@ def _collect_context_sources(
     activation_text: str,
     tool_surface: FrozenModelToolSurface,
     canonical_facts: FrozenCanonicalCompileSnapshot,
+    previous_state=None,
 ) -> CollectedContextSources:
     owner = collector.freeze_skill_capability_source_snapshot(
         conversation_scope_kind=tool_surface.conversation_scope_kind,
@@ -255,7 +256,8 @@ def _collect_context_sources(
         tool_exposure_plan=tool_plan,
         skill_dispatch_view=skill_view,
         skill_owner_snapshot=owner,
-        new_context=True,
+        previous_state=previous_state,
+        new_context=previous_state is None,
     )
 
 
@@ -516,13 +518,15 @@ def _prepared_request(
 
 def _canonical_facts(
     snapshot: CanonicalModelInputSnapshot | None = None,
+    *,
+    permission_mode: PermissionMode = PermissionMode.BYPASS_PERMISSIONS,
 ) -> FrozenCanonicalCompileSnapshot:
     canonical = snapshot or _snapshot()
     binding = _context_binding_fact(canonical)
     permission = build_run_permission_snapshot(
         snapshot_id="permission:53mvfpeaityebpvslz3hltgfuy",
-        requested_mode=PermissionMode.BYPASS_PERMISSIONS,
-        effective_mode=PermissionMode.BYPASS_PERMISSIONS,
+        requested_mode=permission_mode,
+        effective_mode=permission_mode,
         admission_source=RunPermissionAdmissionSource.USER_SUBMISSION,
     )
     provisional = FrozenCanonicalCompileSnapshot.__new__(FrozenCanonicalCompileSnapshot)

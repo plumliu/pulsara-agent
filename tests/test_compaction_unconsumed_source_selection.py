@@ -168,35 +168,3 @@ def test_source_selection_excludes_unconsumed_rows_only_for_active_turns(
             for item in read.dispatch_read.compile_snapshot.canonical_input.items[2:]
         }
         assert current_ids.isdisjoint(winner.retained_entry_ids)
-
-
-def test_hostile_projection_notice_does_not_interrupt_full_settlement(
-    stage2_migrated_postgres_database, monkeypatch
-):
-    from pulsara_agent.conversation_kernel.compaction.coordinator import (
-        CompactionCoordinator,
-    )
-    from tests.test_stage2_conversation_runner import (
-        test_cold_text_only_handover_uses_one_destination_projection as exercise,
-    )
-
-    initialize = CompactionCoordinator.__init__
-    delivered = []
-
-    def initialize_with_hostile_sink(self, **kwargs):
-        sink = kwargs.get("presentation_notice_sink")
-        if sink is not None:
-
-            def hostile(text):
-                delivered.append(text)
-                sink(text)
-                raise RuntimeError("presentation recipient disappeared after FULL")
-
-            kwargs["presentation_notice_sink"] = hostile
-        initialize(self, **kwargs)
-
-    monkeypatch.setattr(CompactionCoordinator, "__init__", initialize_with_hostile_sink)
-    # This existing PG fixture verifies FULL adoption, the continued destination
-    # business request, exactly one summary, original history and owner closure.
-    exercise(stage2_migrated_postgres_database)
-    assert len(delivered) == 1

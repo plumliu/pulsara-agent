@@ -79,9 +79,11 @@ for format in ("PNG", "JPEG", "TIFF", "WEBP"):
             self.assertTrue(any(path.name == "libm.so.6" for path in dependencies))
             self.assertFalse(any(path.is_relative_to(root) for path in dependencies))
 
-            leaf.unlink()
-            with self.assertRaisesRegex(RuntimeError, "Unresolved native dependency"):
+            missing = leaf.rename(leaf.with_suffix(".missing"))
+            with self.assertRaises(RuntimeError):
                 linux_dependencies(parent)
+            missing.rename(leaf)
+            self.assertIn(leaf, linux_dependencies(parent))
 
     def test_wheel_sibling_libraries_become_independently_relocatable(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -103,8 +105,9 @@ for format in ("PNG", "JPEG", "TIFF", "WEBP"):
             ], check=True)
             # Like a wheel's internal .libs objects, this ELF initially relies
             # on an importing object's search path, not its own RPATH.
-            with self.assertRaisesRegex(RuntimeError, "Unresolved native dependency"):
+            with self.assertRaises(RuntimeError):
                 linux_dependencies(parent)
+            self.assertIn(leaf, linux_dependencies(parent, search_siblings=True))
             bundle_linux_dependencies(root)
             self.assertIn(leaf, linux_dependencies(parent))
             relocated = Path(temporary) / "moved wheel payload"

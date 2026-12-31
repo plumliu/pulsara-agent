@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import importlib.util
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -54,33 +55,36 @@ def test_offline_wheel_editable_sdist_require_preparation_and_package_platform_r
     identity_source = source / "desktop/src/identity-core.mjs"
     identity_source.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "desktop/src/identity-core.mjs", identity_source)
+
+    def expect_build_failure(builder, output, cause):
+        code = f"""
+import os, subprocess
+from hatchling.build import {builder}
+try:
+    {builder}({output!r})
+except RuntimeError as error:
+    assert isinstance(error.__cause__, {cause}), error
+    raise SystemExit(os.EX_DATAERR)
+"""
+        failed = subprocess.run(
+            [sys.executable, "-c", code], cwd=source, capture_output=True, text=True,
+        )
+        assert failed.returncode == os.EX_DATAERR, failed.stderr
+        assert not list((source / output).glob("*.whl"))
+        assert not list((source / output).glob("*.tar.gz"))
+
     # Each real backend entry point fails offline before explicit preparation.
-    for expression in [
-        "build_wheel('dist')",
-        "build_editable('dist')",
-        "build_sdist('dist')",
-    ]:
-        command = [sys.executable, "-c", f"from hatchling.build import *; {expression}"]
-        failed = subprocess.run(command, cwd=source, capture_output=True, text=True)
-        assert failed.returncode != 0
-        assert "prepare_ripgrep.py explicitly" in failed.stderr
+    for builder in ("build_wheel", "build_editable", "build_sdist"):
+        expect_build_failure(builder, "dist", "(OSError, subprocess.CalledProcessError)")
+        assert not (source / "src/pulsara_agent/_vendor").exists()
     shutil.copytree(
         ROOT / "src/pulsara_agent/_vendor", source / "src/pulsara_agent/_vendor"
     )
     prepared_identity = source / "src/pulsara_agent/_vendor/code_mode/identity-core.mjs"
-    prepared_identity.write_text("outdated prepared identity vocabulary")
-    stale = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from hatchling.build import build_editable; build_editable('editable')",
-        ],
-        cwd=source,
-        capture_output=True,
-        text=True,
-    )
-    assert stale.returncode != 0
-    assert "prepare_code_mode.py explicitly" in stale.stderr
+    stale = b"outdated prepared identity vocabulary"
+    prepared_identity.write_bytes(stale)
+    expect_build_failure("build_editable", "editable", "ValueError")
+    assert prepared_identity.read_bytes() == stale
     prepared_identity.write_bytes(identity_source.read_bytes())
     # Editable setup precedes renderer generation in the production task graph.
     editable = subprocess.run(
@@ -94,19 +98,9 @@ def test_offline_wheel_editable_sdist_require_preparation_and_package_platform_r
         text=True,
     )
     assert editable.returncode == 0, editable.stderr
-    missing_renderer = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from hatchling.build import build_wheel; build_wheel('dist')",
-        ],
-        cwd=source,
-        capture_output=True,
-        text=True,
-    )
-    assert missing_renderer.returncode != 0
-    assert "npm --prefix frontend run build:desktop" in missing_renderer.stderr
+    expect_build_failure("build_wheel", "dist", "type(None)")
     renderer = source / "src/pulsara_agent/desktop_app/static"
+    assert not renderer.exists()
     renderer_files = {
         "index.html": b'<script src="/assets/ui.js"></script>',
         "assets/ui.js": b"window.pulsara = true;",
@@ -190,6 +184,7 @@ def test_offline_wheel_editable_sdist_require_preparation_and_package_platform_r
             "-c",
             """
 import asyncio
+import json
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -203,16 +198,19 @@ async def main():
     requests, output = [], []
     original = host._accept_request
     def accept(cell, message):
+        if message['type'] == 'name_hint':
+            assert json.loads(message['arguments_json']) == {'kind': 'tool', 'name': 'read_flie'}
         requests.append((message['type'], message['request_id']))
         original(cell, message)
     host._accept_request = accept
     async def invoke(call):
+        assert call.tool_name == 'read_file' and call.arguments == {}
         return CodeModeToolResult(value=call.sequence)
     try:
-        cell_id = await host.start(source='try { await tools.read_flie({}); } catch (error) { console.log(error.message); } return await tools.read_file({});',
+        cell_id = (await host.start(source='try { await tools.read_flie({}); } catch (error) { if (!(error instanceof TypeError)) throw error; console.log(error.message); } return await tools.read_file({});',
             source_exec_attempt_id=random_id('attempt'), turn_id=random_id('turn'),
             snapshot=object(), tool_catalog={'decide': {}, 'read_file': {}}, invoke=invoke,
-            decision_available=False)
+            decision_available=False)).cell_id
         cell = host._cells[cell_id]
         async with asyncio.timeout(15):
             while True:
@@ -224,10 +222,12 @@ async def main():
                     break
                 await asyncio.sleep(.001)
         assert cell.state == 'completed', cell.error
-        assert output == [
-            {'kind': 'log', 'values': [{'type': 'text', 'value': 'Unknown tool "read_flie". Did you mean "read_file"?'}]},
-            {'kind': 'return', 'values': [{'type': 'value', 'value': 1}]},
-        ], output
+        hint, result = output
+        assert hint['kind'] == 'log'
+        diagnostic, = hint['values']
+        assert diagnostic['type'] == 'text'
+        assert all(name in diagnostic['value'] for name in ('read_flie', 'read_file'))
+        assert result == {'kind': 'return', 'values': [{'type': 'value', 'value': 1}]}
         assert [kind for kind, _ in requests] == ['name_hint', 'call'], requests
         assert all(is_valid_id(identity, 'request') for _, identity in requests), requests
         assert len({identity for _, identity in requests}) == 2, requests
@@ -268,32 +268,34 @@ def test_prepare_checksum_failure_writes_no_resources(tmp_path, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     import io
+    from unittest.mock import Mock
 
-    monkeypatch.setattr(
-        module.urllib.request,
-        "urlopen",
-        lambda *args, **kwargs: io.BytesIO(b"corrupted immutable asset"),
-    )
-    with pytest.raises(RuntimeError, match="checksum mismatch"):
+    download = Mock(return_value=io.BytesIO(b"corrupted immutable asset"))
+    extract = Mock(side_effect=AssertionError("unverified archive"))
+    monkeypatch.setattr(module.urllib.request, "urlopen", download)
+    monkeypatch.setattr(module.tarfile, "open", extract)
+    monkeypatch.setattr(module.zipfile, "ZipFile", extract)
+    with pytest.raises(RuntimeError):
         module.prepare(tmp_path)
+    download.assert_called_once()
+    extract.assert_not_called()
     assert not (tmp_path / "src").exists()
 
 
 @pytest.mark.parametrize(
-    ("machine", "metadata", "error"),
+    ("machine", "metadata"),
     [
-        ("x86_64", "Class: ELF64\nMachine: AArch64\n", "architecture"),
-        ("aarch64", "Class: ELF32\nMachine: AArch64\n", "architecture"),
-        ("aarch64", "Class: ELF64\nMachine: AArch64\n INTERP ", "system loader"),
+        ("x86_64", "Class: ELF64\nMachine: AArch64\n"),
+        ("aarch64", "Class: ELF32\nMachine: AArch64\n"),
+        ("aarch64", "Class: ELF64\nMachine: AArch64\n INTERP "),
         (
             "x86_64",
             "Class: ELF64\nMachine: Advanced Micro Devices X86-64\n (NEEDED) libc.so",
-            "shared libraries",
         ),
     ],
 )
 def test_linux_build_rejects_foreign_or_dynamically_linked_rg(
-    tmp_path, monkeypatch, machine, metadata, error
+    tmp_path, monkeypatch, machine, metadata
 ):
     spec = importlib.util.spec_from_file_location(
         "hatch_build", ROOT / "tools/hatch_build.py"
@@ -303,5 +305,8 @@ def test_linux_build_rejects_foreign_or_dynamically_linked_rg(
     monkeypatch.setattr(
         module.subprocess, "check_output", lambda *args, **kwargs: metadata.encode()
     )
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(ValueError):
         module._validate_executable_platform(tmp_path / "rg", ("Linux", machine))
+    architecture = "AArch64" if machine == "aarch64" else "Advanced Micro Devices X86-64"
+    metadata = f"Class: ELF64\nMachine: {architecture}\n"
+    module._validate_executable_platform(tmp_path / "rg", ("Linux", machine))

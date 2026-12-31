@@ -245,11 +245,13 @@ def test_reasoning_selector_recomputes_before_replay_and_rejects_collisions(
     other = derive_id("reasoning-block", "provider-reasoning", str(entry["id"]), "1")
     replay["payload_bytes"] = b"corrupt"
 
+    unauthorized = KeyError("unauthorized session")
+
     def denied(*_):
-        raise KeyError("unauthorized session")
+        raise unauthorized
 
     monkeypatch.setattr(reader, "_session", denied)
-    with pytest.raises(KeyError, match="unauthorized session"):
+    with pytest.raises(KeyError) as denied_request:
         reader.resolve_content_reference(
             session_id=str(entry["session_id"]),
             entry_id=str(entry["id"]),
@@ -257,6 +259,7 @@ def test_reasoning_selector_recomputes_before_replay_and_rejects_collisions(
             reasoning_ordinal=0,
             deadline_monotonic=1,
         )
+    assert denied_request.value is unauthorized
     monkeypatch.setattr(reader, "_session", lambda *_: {"workspace_id": "workspace"})
     with pytest.raises(KeyError):
         reader.resolve_content_reference(
@@ -266,7 +269,7 @@ def test_reasoning_selector_recomputes_before_replay_and_rejects_collisions(
             reasoning_ordinal=0,
             deadline_monotonic=1,
         )
-    with pytest.raises(RuntimeError, match="replay body is corrupt"):
+    with pytest.raises(RuntimeError) as corrupt:
         reader.resolve_content_reference(
             session_id=str(entry["session_id"]),
             entry_id=str(entry["id"]),
@@ -275,6 +278,8 @@ def test_reasoning_selector_recomputes_before_replay_and_rejects_collisions(
             deadline_monotonic=1,
         )
 
+    assert isinstance(corrupt.value.__cause__, ValueError)
+    assert wanted != other
     monkeypatch.setattr(canonical, "derive_id", lambda *args: wanted)
     monkeypatch.setattr(
         reader,
@@ -289,7 +294,7 @@ def test_reasoning_selector_recomputes_before_replay_and_rejects_collisions(
             ),
         ),
     )
-    with pytest.raises(ConversationKernelConflict, match="identity collision"):
+    with pytest.raises(ConversationKernelConflict):
         reader.resolve_content_reference(
             session_id=str(entry["session_id"]),
             entry_id=str(entry["id"]),
@@ -297,7 +302,7 @@ def test_reasoning_selector_recomputes_before_replay_and_rejects_collisions(
             reasoning_ordinal=0,
             deadline_monotonic=1,
         )
-    with pytest.raises(ConversationKernelConflict, match="identity collision"):
+    with pytest.raises(ConversationKernelConflict):
         reader._entry(connection, entry)
 
 

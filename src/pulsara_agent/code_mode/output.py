@@ -21,8 +21,8 @@ def _json(value, *, pretty=False):
     )
 
 
-def project_output_values(values):
-    """Return text and unresolved image occurrences, without loading assets."""
+def project_output_values(values, *, on_part=None):
+    """Project values and optionally report consumed source objects by position."""
     parts, text_chunks = [], []
 
     def flush_text():
@@ -51,6 +51,8 @@ def project_output_values(values):
                 kind = value.get("type")
                 if kind == "image":
                     flush_text()
+                    if on_part is not None:
+                        on_part(value, len(parts))
                     parts.append({"type": "image", "node": dict(value)})
                     continue
                 if (
@@ -59,6 +61,8 @@ def project_output_values(values):
                     and isinstance(value["value"], str)
                 ):
                     text(value["value"], separate=True)
+                    if on_part is not None:
+                        on_part(value, len(parts))
                     continue
                 if (
                     set(value) == {"type", "value"}
@@ -77,6 +81,8 @@ def project_output_values(values):
                     and kind == "object"
                     and isinstance(value["value"], Mapping)
                 ):
+                    if on_part is not None:
+                        on_part(value, len(parts))
                     stack.append(("value", value["value"], depth))
                     continue
                 if (

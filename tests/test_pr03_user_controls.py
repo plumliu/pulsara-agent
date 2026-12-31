@@ -5,6 +5,7 @@ import asyncio
 from types import SimpleNamespace
 from time import monotonic
 
+from pulsara_agent.computer_use.runtime import ComputerRuntime
 from pulsara_agent.conversation_kernel.cancellation import (
     ActiveTurnCancellationIntent,
 )
@@ -14,6 +15,7 @@ from pulsara_agent.conversation_kernel.compaction.runtime import (
 from pulsara_agent.conversation_kernel.host import KernelHostSession
 from pulsara_agent.conversation_kernel.user_control import (
     ControlQueryStatus,
+    ProcessControlResult,
     UserControlOperation,
     UserControlRequest,
     UserControlTarget,
@@ -57,6 +59,7 @@ def _host(clock: _Clock) -> KernelHostSession:
     host._control_monotonic = clock
     host.root_session_id = None
     host._session_scope_kind = ModelInputScopeKind.ROOT
+    host._computer = ComputerRuntime(session_id=host.session_id)
     host._code_mode = SimpleNamespace(
         mark_turn_stopped=lambda _turn: None,
         stop_turn=lambda _turn: asyncio.sleep(0),
@@ -143,6 +146,10 @@ def test_pr03_exact_stop_never_cancels_a_successor_that_takes_the_root_slot() ->
         successor_release = asyncio.Event()
         successor = asyncio.create_task(successor_release.wait())
         root_started = asyncio.Event()
+        original_cell = derive_id("cell", "test-fixture", "original-root")
+        successor_cell = derive_id("cell", "test-fixture", "successor-root")
+        host._computer.cell_started(original_cell, object(), asyncio.Event())
+        assert not host._computer._cells[original_cell].revoked.is_set()
 
         async def root_a() -> None:
             try:
@@ -158,6 +165,7 @@ def test_pr03_exact_stop_never_cancels_a_successor_that_takes_the_root_slot() ->
                 host._active_cancellation_intent = ActiveTurnCancellationIntent(
                     "turn:paqqn75nkrrptym5iw4zxx6u6e", ModelInputScopeKind.ROOT
                 )
+                host._computer.cell_started(successor_cell, object(), asyncio.Event())
                 raise
 
         root = asyncio.create_task(root_a())
@@ -181,6 +189,7 @@ def test_pr03_exact_stop_never_cancels_a_successor_that_takes_the_root_slot() ->
             admission_deadline_ms=host.control_admission_deadline_ms(),
         )
         assert accepted.status == "PENDING"
+        assert host._computer._cells[original_cell].revoked.is_set()
         attempt = host._user_control_attempts[command_id]
         assert attempt.task is not None
         await attempt.task
@@ -190,6 +199,7 @@ def test_pr03_exact_stop_never_cancels_a_successor_that_takes_the_root_slot() ->
         assert query.outcome.public_code == "ROOT_STOPPED"
         assert host._active_turn_id == "turn:paqqn75nkrrptym5iw4zxx6u6e"
         assert not successor.done()
+        assert not host._computer._cells[successor_cell].revoked.is_set()
         successor_release.set()
         await successor
 
@@ -200,13 +210,14 @@ def test_pr03_background_control_terminates_the_exact_process() -> None:
     async def scenario() -> None:
         clock = _Clock()
         host = _host(clock)
+        process_id = "process:34npgaljkboupr4n456vrmou6a"
         order: list[str] = []
 
         class _Tools:
             def list_background_terminal_processes(self):
                 return [
                     SimpleNamespace(
-                        process_id="process:34npgaljkboupr4n456vrmou6a",
+                        process_id=process_id,
                         origin=SimpleNamespace(
                             conversation_scope_kind="ROOT", session_id=host.session_id
                         ),
@@ -214,7 +225,7 @@ def test_pr03_background_control_terminates_the_exact_process() -> None:
                 ]
 
             def terminate_background_terminal_process(self, process_id: str):
-                order.append(f"process:{process_id}")
+                order.append(process_id)
                 return SimpleNamespace(
                     disposition=SimpleNamespace(value="TERMINATION_COMPLETED"),
                     result=SimpleNamespace(
@@ -230,7 +241,7 @@ def test_pr03_background_control_terminates_the_exact_process() -> None:
             command_id=command_id,
             expected_session_id=host.session_id,
             expected_host_session_id=host.host_session_id,
-            process_id="process:34npgaljkboupr4n456vrmou6a",
+            process_id=process_id,
             admission_deadline_ms=host.control_admission_deadline_ms(),
         )
         assert accepted.status == "PENDING"
@@ -238,17 +249,17 @@ def test_pr03_background_control_terminates_the_exact_process() -> None:
         attempt = host._user_control_attempts[command_id]
         assert attempt.task is not None
         await attempt.task
-        assert order == ["process:process:34npgaljkboupr4n456vrmou6a"]
+        assert order == [process_id]
         assert attempt.outcome.status == "SUCCEEDED"
+        assert attempt.outcome.public_code == "BACKGROUND_CONTROL_COMPLETED"
         assert attempt.outcome.user_control is not None
-        from pulsara_agent.model_input.continuity import RuntimeObservationItem
-
-        assert await host.take_user_actions() == (
-            RuntimeObservationItem(
-                "用户已停止后台进程。",
-                {"kind": "PROCESS", "process_id": "process:34npgaljkboupr4n456vrmou6a"},
-            ),
+        assert attempt.outcome.user_control.process == ProcessControlResult(
+            "TERMINATION_COMPLETED", "killed", -15, "TERMINAL", False
         )
+        from pulsara_agent.primitives.context import thaw_json
+
+        action, = await host.take_user_actions()
+        assert thaw_json(action.target) == {"kind": "PROCESS", "process_id": process_id}
         assert await host.take_user_actions() is None
 
     asyncio.run(scenario())

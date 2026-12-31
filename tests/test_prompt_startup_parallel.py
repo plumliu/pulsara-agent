@@ -29,6 +29,8 @@ def test_embedding_overlaps_sparse_and_history_and_cancellation_drains_all(tmp_p
             settings=LocalSettingsStore(tmp_path / "settings.yaml"),
         )
         await save_model(port._settings, "embedding", "test-key", activate=True)
+        await port._settings.set_retrieval_mode(history_enabled=True)
+        query = "请测试一下runtime的启动速度"
         embedding_started, sparse_started, release_search, sparse_done = Event(), Event(), Event(), Event()
         embedding_done = asyncio.Event()
 
@@ -38,7 +40,7 @@ def test_embedding_overlaps_sparse_and_history_and_cancellation_drains_all(tmp_p
                 assert embedding_started.wait(5), "remote request waited for local sparse search"
                 if cancel:
                     assert release_search.wait(5)
-                assert kwargs["query"] == "请测试一下runtime的启动速度"
+                assert kwargs["query"] == query
                 return ()
             finally:
                 sparse_done.set()
@@ -59,6 +61,7 @@ def test_embedding_overlaps_sparse_and_history_and_cancellation_drains_all(tmp_p
         def history(**kwargs):
             history_started.set()
             try:
+                assert kwargs["query"] == query
                 assert embedding_started.wait(5), "remote request waited for history"
                 if cancel:
                     assert release_search.wait(5)
@@ -76,7 +79,7 @@ def test_embedding_overlaps_sparse_and_history_and_cancellation_drains_all(tmp_p
         port._query.canonical_refetch = lambda **kwargs: ()
         port._embedding_provider = provider
 
-        task = asyncio.create_task(port._mixed_candidates("请测试一下runtime的启动速度", canonical_facts))
+        task = asyncio.create_task(port._mixed_candidates(query, canonical_facts))
         try:
             if cancel:
                 assert await asyncio.to_thread(sparse_started.wait, 5)

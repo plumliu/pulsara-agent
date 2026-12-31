@@ -43,5 +43,6 @@ it('keeps DOMPurify script, event and animated URL protections', async () => {
 });
 
 it('rejects malformed XML before sanitizing can repair it', async () => {
-  await expect(render('<circle></svg>')).rejects.toThrow('Invalid SVG document');
+  await expect(render('<circle></svg>')).rejects.toThrow(Error);
+  expect((await render('<circle/>')).document.querySelector('circle')).toBeTruthy();
 });

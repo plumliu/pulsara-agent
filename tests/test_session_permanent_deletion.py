@@ -116,9 +116,11 @@ def test_condition_keeps_existing_live_writer_boundary(repo, stage2_migrated_pos
     archive(repo, lease)
     with psycopg.connect(stage2_migrated_postgres_database.admin_dsn) as connection:
         connection.execute("UPDATE pulsara_v3.sessions SET writer_lease_owner_id=%s,writer_lease_expires_at=clock_timestamp()+interval '30 seconds' WHERE id=%s", (identity('host'), sid))
-    with pytest.raises(SessionDeletionBusy, match='live writer'):
+    query = 'SELECT * FROM pulsara_v3.sessions WHERE id=%s'
+    before = rows(repo, query, (sid,))
+    with pytest.raises(SessionDeletionBusy):
         delete(repo, sid, required_lifecycle='ARCHIVED')
-    assert exists(repo, sid)
+    assert before and rows(repo, query, (sid,)) == before
 
 
 def test_unarchive_waiting_for_condition_delete_cannot_resurrect(repo, monkeypatch):
@@ -278,7 +280,7 @@ def test_deleted_parent_preserves_fork_and_existing_only_cannot_resurrect(repo, 
     assert not exists(repo, lease.guard.session_id)
     continued = child_lease(repo, child.child_session_id)
     turn(repo, continued.guard, "child still works")
-    with pytest.raises(ConversationKernelConflict, match="unavailable"):
+    with pytest.raises(ConversationKernelConflict):
         repo.acquire_host_writer(
             intent="EXISTING",
             session_id=lease.guard.session_id,
@@ -397,7 +399,7 @@ def test_delete_failure_rolls_back_entire_aggregate(
     turn(repo, lease.guard, "preserved after rollback")
     with psycopg.connect(stage2_migrated_postgres_database.admin_dsn) as c:
         c.execute(
-            "CREATE FUNCTION pulsara_v3.test_reject_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected deletion failure'; END $$"
+            "CREATE FUNCTION pulsara_v3.test_reject_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected deletion failure' USING CONSTRAINT='test_reject_delete'; END $$"
         )
         c.execute(
             sql.SQL(
@@ -405,10 +407,9 @@ def test_delete_failure_rolls_back_entire_aggregate(
             ).format(sql.Literal(lease.guard.session_id))
         )
     try:
-        with pytest.raises(
-            psycopg.errors.RaiseException, match="injected deletion failure"
-        ):
+        with pytest.raises(psycopg.errors.RaiseException) as error:
             delete(repo, lease.guard.session_id, lease.guard)
+        assert error.value.diag.constraint_name == "test_reject_delete"
         assert exists(repo, lease.guard.session_id)
         assert (
             len(
@@ -480,7 +481,7 @@ def test_retry_revalidates_writer_after_takeover(repo, monkeypatch):
                     writer_owner_id=identity('host'), lease_seconds=30, deadline_monotonic=monotonic()+30)
     monkeypatch.setattr(deletion, 'lock_canonical_identities', transient_failure)
     monkeypatch.setattr(repo.connection_provider, 'connection', connection)
-    with pytest.raises(SessionDeletionBusy, match='writer changed'):
+    with pytest.raises(SessionDeletionBusy):
         delete(repo, sid, lease.guard)
     assert attempts == 1 and replacement is not None and exists(repo, sid)
     repo.release_host_writer(lease.guard, deadline_monotonic=monotonic()+30)

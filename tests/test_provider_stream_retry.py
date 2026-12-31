@@ -23,7 +23,7 @@ from pulsara_agent.llm.adapters.openai.errors import (
     classify_llm_error,
     parse_retry_after_seconds,
 )
-from pulsara_agent.llm.adapters.openai.retrying import _safe_host, _seconds_to_millis
+from pulsara_agent.llm.adapters.openai.retrying import LOGGER, _safe_host, _seconds_to_millis
 from pulsara_agent.llm.input import LLMMessage, ToolSpec
 from pulsara_agent.llm.provider import RouteWireProfile
 from pulsara_agent.llm.request import LLMContext
@@ -34,6 +34,7 @@ from pulsara_agent.llm.retry import (
     compute_retry_delay,
     retry_config_for_purpose,
 )
+from pulsara_agent.ports.live_agent_event import TextDeltaPayload, TextEndPayload, TextStartPayload
 from pulsara_agent.ports.provider_stream import (
     ProviderGenerationRetry,
     ProviderNormalizedTerminalKind,
@@ -47,6 +48,17 @@ from pulsara_agent.primitives.model_call import (
 from tests.support.model_config import test_model_runtime, test_model_binding
 
 APIS = ("openai_chat_completions", "openai_responses")
+
+
+def provider_decisions(caplog):
+    for record in caplog.records:
+        if record.name != LOGGER.name:
+            continue
+        _, brace, body = record.getMessage().partition("{")
+        if brace:
+            payload = json.loads(brace + body)
+            if "decision" in payload:
+                yield payload
 
 
 def chat(delta, finish=None):
@@ -327,18 +339,24 @@ def test_partial_stream_replaced_after_real_sdk_close(api, kind, monkeypatch, ca
     retry_index = next(
         i for i, item in enumerate(items) if isinstance(item, ProviderGenerationRetry)
     )
-    assert "DISCARDED" not in str(items[retry_index + 1 :])
-    assert "discarded-call" not in str(items[-1].completed_replay_payload)
-    assert "ACCEPTED" in str(items[retry_index + 1 :])
+    start, *deltas, end = items[retry_index + 1 : -1]
+    assert isinstance(start, TextStartPayload) and isinstance(end, TextEndPayload)
+    assert all(isinstance(delta, TextDeltaPayload) for delta in deltas)
+    assert "".join(delta.delta for delta in deltas) == end.final_text == "ACCEPTED"
+    replay = items[-1].completed_replay_payload
+    if api == APIS[0]:
+        assert replay is None
+    else:
+        assert json.loads(replay.payload_bytes) == success(api)[0]["response"]["output"]
+        assert all("previous_response_id" not in request for request in requests)
     assert [u.phase for u in updates if u is not None] == [
         ProviderRetryPhase.WAITING,
         ProviderRetryPhase.RECONNECTING,
     ]
     assert updates[-1] is None
-    assert (
-        '"attempt": 2' in caplog.text
-        and '"retry_count": 1' in caplog.text
-        and '"decision": "success"' in caplog.text
+    assert any(
+        (event["attempt"], event["retry_count"], event["decision"]) == (2, 1, "success")
+        for event in provider_decisions(caplog)
     )
 
 
@@ -364,7 +382,13 @@ def test_six_real_sdk_attempts_five_waits_and_exact_exhaustion(api, caplog):
         for base, delay in zip((2, 4, 8, 16, 30), delays, strict=True)
     )
     assert [trace.attempt for trace in summary.attempts] == [1, 2, 3, 4, 5]
-    assert '"skipped_reason": "attempts_exhausted"' in caplog.text
+    assert summary.skipped_reason == "attempts_exhausted"
+    assert any(
+        event["skipped_reason"] == summary.skipped_reason
+        and event["attempt"] == summary.final_attempt
+        and event["retry_count"] == summary.retry_count
+        for event in provider_decisions(caplog)
+    )
 
 
 @pytest.mark.parametrize("api", APIS)
@@ -419,21 +443,29 @@ def test_terminal_then_close_failure_never_replays_or_accepts(api, monkeypatch, 
     import openai
 
     original = openai.AsyncStream.close
+    failure = ConnectionError("concrete cleanup failure")
 
     async def failed_close(stream):
         await original(stream)
-        raise ConnectionError("concrete cleanup failure")
+        raise failure
 
     monkeypatch.setattr(openai.AsyncStream, "close", failed_close)
     with server([{"events": success(api)}]) as (endpoint, requests):
         value, waits, _, _, _ = execution(api, endpoint)
         final = asyncio.run(drain(value))[-1]
     assert final.terminal_kind is ProviderNormalizedTerminalKind.PROVIDER_ERROR
-    assert "已收到结果，但连接收尾失败" in final.error.message
+    assert final.completed_replay_payload is None
+    assert final.error.code is ProviderModelStreamErrorCode.PROVIDER_CONNECTION_ERROR
+    assert str(failure) in final.error.message
     assert final.error.retry_summary.skipped_reason == "completed_stream_close_failed"
     assert final.error.retry_summary.retry_count == 0
     assert len(requests) == 1 and waits == []
-    assert "concrete cleanup failure" in caplog.text
+    assert any(
+        event["terminal_observed"] is True
+        and event["skipped_reason"] == final.error.retry_summary.skipped_reason
+        and any(cause["message"] == str(failure) for cause in event["exception_chain"])
+        for event in provider_decisions(caplog)
+    )
 
 
 @pytest.mark.parametrize("api", APIS)
@@ -452,8 +484,10 @@ def test_partial_failure_and_close_error_both_retained(api, monkeypatch, caplog)
         final = asyncio.run(drain(value))[-1]
     assert final.error.retry_summary.skipped_reason == "physical_close_unconfirmed"
     assert len(requests) == 1 and waits == []
-    assert (
-        "specific close failure" in caplog.text and "RemoteProtocolError" in caplog.text
+    assert any(
+        "RemoteProtocolError" in {cause["type"] for cause in event["exception_chain"]}
+        and any(cause["message"] == "specific close failure" for cause in event["exception_chain"])
+        for event in provider_decisions(caplog)
     )
 
 
@@ -482,10 +516,9 @@ def test_real_cancellable_wait_sends_no_next_attempt(api, caplog):
 
         asyncio.run(run())
     assert len(requests) == 1 and updates[-1] is None
-    assert (
-        '"phase": "waiting"' in caplog.text
-        and '"retry_count": 0' in caplog.text
-        and '"decision": "cancelled"' in caplog.text
+    assert any(
+        (event["phase"], event["retry_count"], event["decision"]) == ("waiting", 0, "cancelled")
+        for event in provider_decisions(caplog)
     )
 
 
@@ -987,7 +1020,7 @@ def test_cancelled_stream_read_joins_sdk_close_and_does_not_retry(api, monkeypat
 
                 async def collect():
                     while (item := await value.read_next()) is not None:
-                        if "DISCARDED" in str(item):
+                        if isinstance(item, TextDeltaPayload) and item.delta == "DISCARDED":
                             seen.set()
 
                 task = asyncio.create_task(collect())
@@ -1013,7 +1046,9 @@ def test_success_terminal_then_network_reset_is_not_accepted_or_retried(api):
         final = asyncio.run(drain(value))[-1]
     assert final.terminal_kind is ProviderNormalizedTerminalKind.PROVIDER_ERROR
     assert final.error.retry_summary.skipped_reason == "terminal_already_observed"
-    assert "已收到结果，但连接收尾失败" in final.error.message
+    assert final.error.code is ProviderModelStreamErrorCode.PROVIDER_CONNECTION_ERROR
+    assert final.completed_replay_payload is None
+    assert final.error.retry_summary.retry_count == 0
     assert len(requests) == 1 and waits == []
 
 
@@ -1462,12 +1497,13 @@ def test_owned_sdk_client_close_failure_is_combined_before_any_terminal_acceptan
 
     original_close = openai.AsyncOpenAI.close
     closed = []
+    close_failure = ConnectionError("specific final client close failure")
 
     async def close(client):
         await original_close(client)
         assert client.is_closed()
         closed.append(client)
-        raise ConnectionError("specific final client close failure")
+        raise close_failure
 
     monkeypatch.setattr(openai.AsyncOpenAI, "close", close)
     script = (
@@ -1500,27 +1536,27 @@ def test_owned_sdk_client_close_failure_is_combined_before_any_terminal_acceptan
     assert final.terminal_kind is ProviderNormalizedTerminalKind.PROVIDER_ERROR
     assert final.completed_replay_payload is None
     assert len(requests) == 1 and waits == [] and len(closed) == 1
-    assert "specific final client close failure" in final.error.message
+    assert str(close_failure) in final.error.message
     assert (
         final.error.retry_summary.retry_count == 0
         and not final.error.retry_summary.exhausted
     )
     if outcome == "success":
-        assert "已收到结果，但连接收尾失败" in final.error.message
+        assert final.error.code is ProviderModelStreamErrorCode.PROVIDER_CONNECTION_ERROR
         assert (
             final.error.retry_summary.skipped_reason == "completed_stream_close_failed"
         )
     else:
-        assert "specific original authentication failure" in final.error.message
+        assert script["body"]["error"]["message"] in final.error.message
         assert final.error.code is ProviderModelStreamErrorCode.AUTHENTICATION_FAILED
         assert final.error.retry_summary.final_status_code == 401
         assert final.error.retry_summary.skipped_reason == "physical_close_unconfirmed"
-    assert '"close_scope": "sdk_client"' in caplog.text
-    assert '"client_close_confirmed": false' in caplog.text
-    assert "specific final client close failure" in caplog.text
+    close = next(event for event in provider_decisions(caplog) if event["close_scope"] == "sdk_client")
+    assert close["client_close_confirmed"] is False
+    causes = {cause["type"]: cause for cause in close["exception_chain"]}
+    assert causes["ConnectionError"]["message"] == str(close_failure)
     if outcome == "failure":
-        assert "specific original authentication failure" in caplog.text
-        assert "AuthenticationError" in caplog.text and "ConnectionError" in caplog.text
+        assert script["body"]["error"]["message"] in causes["AuthenticationError"]["message"]
 
 
 @pytest.mark.parametrize("api", APIS)

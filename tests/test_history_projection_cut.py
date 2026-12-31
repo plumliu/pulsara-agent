@@ -148,7 +148,8 @@ def test_group_shares_source_decode_and_derives_QAQ_without_rescan(repo, monkeyp
         return decode(connection, row)
 
     monkeypatch.setattr(history_projection, "decode_content_part", observe_decode)
-    queries = []
+    entry_batches = []
+    text_batches = []
 
     class ObservedConnection:
         def __init__(self, connection):
@@ -158,8 +159,14 @@ def test_group_shares_source_decode_and_derives_QAQ_without_rescan(repo, monkeyp
             return getattr(self.connection, name)
 
         def execute(self, query, *args, **kwargs):
-            queries.append(query)
-            return self.connection.execute(query, *args, **kwargs)
+            cursor = self.connection.execute(query, *args, **kwargs)
+            columns = {column.name for column in cursor.description}
+            if "entry_kind" in columns and "memory_domain_id" not in columns:
+                entry_batches.append(cursor.rowcount)
+            if {"inline_value", "ordinal", "entry_id"} <= columns and cursor.rowcount:
+                text_batches.append([row["entry_id"] for row in cursor.fetchall()])
+                cursor.scroll(0, mode="absolute")
+            return cursor
 
     with repo.connection_provider.connection(
         lane=PostgresConnectionLane.MEMORY_QUERY, row_factory=dict_row,
@@ -170,18 +177,21 @@ def test_group_shares_source_decode_and_derives_QAQ_without_rescan(repo, monkeyp
             ObservedConnection(connection), guard.session_id, q1,
             covered_entry_sequence=cut,
         )
+        assert not connection.execute(
+            "SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() "
+            "AND relation='pulsara_v3.history_search_documents'::regclass"
+        ).fetchall()
     assert isinstance(result, HistoryBuildSuccess) and len(result.documents) == 4
     assert Counter(restored) == Counter({
         (q1, False): 1, (q2, False): 1,
         (a1, False): 1, (a1, True): 1,
         (a2, False): 1, (a2, True): 1,
     })
-    assert sum("COALESCE(turn_id,imported_history_group_id)" in q for q in queries) == 1
-    assert sum("ORDER BY entry_sequence LIMIT 1" in q for q in queries) == 1
+    # One owner group and one raw successor, independent of SQL formatting.
+    assert sorted(entry_batches) == [1, 3]
     # Each TEXT is verified/decoded once for all four rendered variants.
     assert Counter(decoded) == Counter({a1: 1, a2: 1})
-    assert sum("FROM pulsara_v3.content_parts p" in q for q in queries) == 1
-    assert not any("history_search_documents" in q for q in queries)
+    assert [sorted(ids) for ids in text_batches if {a1, a2}.intersection(ids)] == [sorted([a1, a2])]
 
 
 @pytest.mark.parametrize("corrupt", ["Q1", "A", "Q2"])
@@ -258,12 +268,15 @@ def test_driver_failure_propagates_and_cut_is_required(
         lane=PostgresConnectionLane.MEMORY_QUERY, row_factory=dict_row,
         deadline_monotonic=monotonic() + 30,
     ) as connection:
-        with pytest.raises(TypeError, match="covered_entry_sequence"):
+        with pytest.raises(TypeError):
             build_history_document(connection, guard.session_id, q1)
+        assert build_history_document(connection, guard.session_id, q1,
+                                      covered_entry_sequence=2, variant="QA") is not None
     # Exercise the driver's actual closed-connection rejection, not a fake None.
     connection = psycopg.connect(stage2_migrated_postgres_database.runtime_dsn)
     connection.close()
-    with pytest.raises(psycopg.OperationalError, match="closed"):
+    assert connection.closed
+    with pytest.raises(psycopg.OperationalError):
         build_history_group(
             connection, guard.session_id, q1, covered_entry_sequence=2
         )

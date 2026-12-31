@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 import json
+from time import monotonic
 
 import pytest
 
@@ -13,7 +14,10 @@ from pulsara_agent.conversation_kernel.compaction.contracts import (
 )
 from pulsara_agent.conversation_kernel.direct_model import DirectKernelModelPort
 from pulsara_agent.conversation_kernel.host import KernelHostCore
-from pulsara_agent.conversation_kernel.tool_outputs import PostgresToolOutputReadPort
+from pulsara_agent.conversation_kernel.tool_outputs import (
+    PostgresToolOutputReadPort,
+    prepare_native_tool_observation,
+)
 from pulsara_agent.identity import random_id
 from pulsara_agent.llm.input import (
     LLMImagePart,
@@ -104,37 +108,31 @@ class _Model(CallbackScriptedKernelModel):
         return call
 
 
-def _tool_native_text(request, call_id):
-    results = [
-        message
-        for message in request.compiled_input.messages
+def _tool_page(root, request, call_id):
+    """Join the actual model input to its accepted page by entry and call."""
+    compiled = request.compiled_input
+    (message, placement), = (
+        (message, placement)
+        for message, placement in zip(compiled.messages, compiled.message_placements, strict=True)
         if message.role is MessageRole.TOOL_RESULT and message.tool_call_id == call_id
-    ]
-    assert len(results) == 1
-    return "".join(
-        part.text for part in results[0].content if isinstance(part, LLMTextPart)
     )
-
-
-def _tool_images(request, call_id):
+    page = prepare_native_tool_observation(
+        root.repository, root._lease.guard, workspace_id=root.workspace.workspace_key,
+        result_entry_id=placement.origin_entry_id, deadline_monotonic=monotonic() + 30,
+    )
+    assert message.content == (LLMTextPart(page.canonical_text),)
     images = []
-    for message in request.compiled_input.messages:
-        owner = None
-        for part in message.content:
-            if isinstance(part, LLMTextPart):
-                try:
-                    value = json.loads(part.text)
-                except json.JSONDecodeError:
-                    continue
-                if (
-                    isinstance(value, dict)
-                    and "tool_call_id" in value
-                    and "image" in value
-                ):
-                    owner = value["tool_call_id"]
-            elif isinstance(part, LLMImagePart) and owner == call_id:
-                images.append(part)
-    return tuple(images)
+    for message, placement in zip(compiled.messages, compiled.message_placements, strict=True):
+        if placement.tool_attachment_source is None:
+            continue
+        for label, image in zip(message.content[::2], message.content[1::2], strict=True):
+            assert isinstance(label, LLMTextPart) and isinstance(image, LLMImagePart)
+            data = json.loads(label.text)
+            assert data["image"] == {"kind": "IMAGE_REF", "image_ref": image.image_ref}
+            if data["tool_call_id"] == call_id:
+                images.append(image)
+    assert tuple(images) == page.images
+    return page
 
 
 @pytest.mark.parametrize("action", ["overview", "detail"])
@@ -186,14 +184,15 @@ def test_host_compaction_preserves_complete_result_and_native_next_without_reexe
                     events = _tool_call("read_video_frames", self.call, arguments)
                 else:
                     root._compaction.policy = replace(root._compaction.policy, automatic_enabled=False)
-                    body = _tool_native_text(request, self.call)
-                    assert "status: SUCCESS" in body, body
-                    self.pages.append(body)
-                    self.images.extend(_tool_images(request, self.call))
-                    following = json.loads(body.rsplit("\nnext: ", 1)[1])
+                    page = _tool_page(root, request, self.call)
+                    assert page.status == "SUCCESS"
+                    self.pages.append(page)
+                    self.images.extend(page.images)
+                    following = page.next
                     if following is None:
                         events = _text("FROZEN_MEDIA_DONE")
                     else:
+                        assert following["token"] in page.canonical_text
                         self.call = random_id("call")
                         events = _tool_call(
                             "read_file", self.call, {"target": following}

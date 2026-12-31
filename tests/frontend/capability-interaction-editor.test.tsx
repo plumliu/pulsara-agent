@@ -1,5 +1,6 @@
 import {act, cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {afterEach, expect, it, vi} from 'vitest';
+import {mcpAuthLabels} from '../../frontend/components/mcp-editor';
 import {CapabilityInteractionEditor} from '../../frontend/components/capability-interaction-editor';
 import type {RuntimeInteractionResolution} from '../../frontend/lib/runtime-adapter';
 
@@ -47,8 +48,8 @@ it('shows normalized Plugin components and requires an explicit review before en
   expect(screen.getByText(/Investigate sources/)).toBeTruthy();
   expect(screen.getByText('docs')).toBeTruthy();
   expect(screen.getByText('https://example.org/mcp')).toBeTruthy();
-  expect(screen.getByText('认证：Bearer Token')).toBeTruthy();
-  expect(screen.getByText('bearer：已配置')).toBeTruthy();
+  expect(screen.getByText(mcpAuthLabels.bearer, {exact:false})).toBeTruthy();
+  expect(document.querySelector('.capability-credential-ready')?.textContent).toContain('bearer');
   expect(screen.getByText('node hooks/start.js')).toBeTruthy();
   fireEvent.click(screen.getByRole('checkbox'));
   fireEvent.click(confirm);
@@ -65,17 +66,20 @@ it('cancels without a boolean ALLOW and without submitting a draft', async () =>
 
 it('requires a full Hook source review and submits only private user acceptance', async () => {
   const resolve = vi.fn().mockResolvedValue(true);
-  render(<CapabilityInteractionEditor form={{action: 'TRUST_HOOK_SOURCE', scope: 'WORKSPACE',
+  const review = (complete: boolean) => <CapabilityInteractionEditor form={{action: 'TRUST_HOOK_SOURCE', scope: 'WORKSPACE',
     prefill: {hook_source: {path: '/project/.pulsara/hooks.json', source_disposition: 'COMPLETE', trust_disposition: 'UNTRUSTED',
-      workspace_path: '/project', enabled: true, tool_inventory_complete: false, declaration_environment: {PLUGIN_ROOT: '/package'}, definitions: [{event: 'PreToolUse', matcher: 'read_file',
+      workspace_path: '/project', enabled: true, tool_inventory_complete: complete, declaration_environment: {PLUGIN_ROOT: '/package'}, definitions: [{event: 'PreToolUse', matcher: 'read_file',
         is_tool_event: true, matched_operations: ['读取文件', '搜索内容'], matching_aliases: [{tool_name: 'read_file', aliases: ['Read']}], command: "printf 'original  bytes'", commandWindows: 'Write-Output original', timeout: 7, async: false,
-        statusMessage: 'status text', additionalContextLimit: 300}]}}}} onResolve={resolve} />);
+        statusMessage: 'status text', additionalContextLimit: 300}]}}}} onResolve={resolve} />;
+  const view = render(review(true));
+  const complete = view.container.querySelector('.capability-form-review')!.textContent;
+  view.rerender(review(false));
+  expect(view.container.querySelector('.capability-form-review')!.textContent).not.toBe(complete);
   expect(screen.getByText("printf 'original  bytes'", {normalizer: value => value})).toBeTruthy();
   expect(screen.getByText('Write-Output original')).toBeTruthy();
-  expect(screen.getByText(/读取文件、搜索内容/)).toBeTruthy();
-  expect(screen.getByText(/当前项目/)).toBeTruthy();
-  expect(screen.getByText(/当前远端工具目录尚不完整/)).toBeTruthy();
-  expect(screen.getByText(/上下文阈值：300/)).toBeTruthy();
+  expect(screen.getByText('读取文件', {exact:false}).textContent).toContain('搜索内容');
+  expect(screen.getByText('/project/.pulsara/hooks.json')).toBeTruthy();
+  expect(screen.getByText('300', {exact:false})).toBeTruthy();
   expect(screen.getByText(/PLUGIN_ROOT/)).toBeTruthy();
   const submit = screen.getByRole('button', {name: '信任并继续'});
   expect(submit.hasAttribute('disabled')).toBe(true);

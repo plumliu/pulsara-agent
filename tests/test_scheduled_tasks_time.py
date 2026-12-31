@@ -155,10 +155,11 @@ def test_local_once_rejects_gap_and_selects_first_fold():
 
     async def scenario():
         service = ScheduledTaskService(None)
-        with pytest.raises(ScheduledTaskError, match="不存在"):
+        with pytest.raises(ScheduledTaskError) as gap:
             await service.local_once(
                 run_at_local="2026-03-08T02:30", timezone="America/New_York"
             )
+        assert gap.value.code == "INVALID_SCHEDULE"
         value = await service.local_once(
             run_at_local="2026-11-01T01:30", timezone="America/New_York"
         )

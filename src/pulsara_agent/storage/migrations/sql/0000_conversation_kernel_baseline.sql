@@ -829,10 +829,33 @@ CREATE TABLE pulsara_v3.imported_tool_call_closures (
         REFERENCES pulsara_v3.content_parts (session_id, entry_id, tool_call_id) ON DELETE CASCADE
 );
 
+-- exec_cell returns only its canonical CELL target. Other results may contain
+-- JSON escapes (NUL or lone UTF-16 surrogates) that PostgreSQL cannot convert
+-- to text, even when they occur outside the field being extracted.
+CREATE FUNCTION pulsara_v3.cell_target_id(json) RETURNS text
+LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+DECLARE
+    target json;
+    cell_id text;
+BEGIN
+    target := $1->'target';
+    IF target->>'kind' = 'CELL' THEN
+        cell_id := target->>'cell_id';
+        IF cell_id ~ '^cell:[a-z2-7]{25}[aeimquy4]$' THEN
+            RETURN cell_id;
+        END IF;
+    END IF;
+    RETURN NULL;
+EXCEPTION WHEN untranslatable_character OR invalid_text_representation THEN
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION pulsara_v3.cell_target_id(json) FROM PUBLIC;
+
 CREATE INDEX idx_tool_results_cell_target
-    ON pulsara_v3.tool_results (session_id, (public_fields->'target'->>'cell_id'))
+    ON pulsara_v3.tool_results (session_id, pulsara_v3.cell_target_id(public_fields))
     WHERE result_record_kind='EXECUTED' AND result_state='SUCCESS'
-      AND public_fields->'target'->>'kind'='CELL';
+      AND pulsara_v3.cell_target_id(public_fields) IS NOT NULL;
 
 CREATE TABLE pulsara_v3.prompt_queue_items (
     id text CHECK (id ~ '^queue:[a-z2-7]{25}[aeimquy4]$') PRIMARY KEY,

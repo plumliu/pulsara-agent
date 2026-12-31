@@ -204,9 +204,10 @@ def test_input_and_eof(tmp_path, child, tty):
     registry = M.ProcessRegistry()
     state, owner = launch(registry, tmp_path, [child, "echo"], tty=tty)
     try:
+        line = "hello"
         registry.write(
             state.process_id,
-            "hello\n",
+            line + "\n",
             append_newline=False,
             yield_time_ms=0,
             max_output_chars=1000,
@@ -216,8 +217,9 @@ def test_input_and_eof(tmp_path, child, tty):
             state.process_id, max_output_chars=1000, owner_host_session_id=owner
         )
         assert state.physical_completion.wait(5)
-        assert M._snapshot(state, 1000).status is M.TerminalStatus.SUCCESS
-        assert "hello" in M._snapshot(state, 1000).output
+        result = M._snapshot(state, 1000)
+        assert result.status is M.TerminalStatus.SUCCESS
+        assert line in result.output.splitlines()
     finally:
         registry.release_owner(owner, timeout_seconds=10)
 
@@ -322,6 +324,7 @@ def test_physical_thread_start_failure_joins_both_domains(
     scopes = []
     original_scope = M.create_scope
     original_start = M.Thread.start
+    fault = RuntimeError(worker)
 
     def capture():
         scope = original_scope()
@@ -330,13 +333,14 @@ def test_physical_thread_start_failure_joins_both_domains(
 
     def fail(thread):
         if thread.name.startswith("terminal-" + worker + ":"):
-            raise RuntimeError("actual " + worker + " start failure")
+            raise fault
         return original_start(thread)
 
     monkeypatch.setattr(M, "create_scope", capture)
     monkeypatch.setattr(M.Thread, "start", fail)
-    with pytest.raises(RuntimeError, match="start failure"):
+    with pytest.raises(RuntimeError) as caught:
         launch(registry, tmp_path, [child, "sleep", "30000"], tty=tty)
+    assert caught.value is fault
     assert scopes[0].physically_joined.is_set()
     assert scopes[0].directory is None
     assert registry._states == {} and registry._launching_by_owner == {}
@@ -364,8 +368,10 @@ def test_helper_critical_loss_has_exact_join_and_unknown_result(tmp_path, child,
             )
         assert state.physical_completion.wait(10)
         assert scope.physically_joined.is_set()
-        assert scope.failure and "unknown" in scope.failure
-        assert M._snapshot(state, 1000).status is M.TerminalStatus.ERROR
+        result = M._snapshot(state, 1000)
+        assert scope.failed.is_set() and scope.failure
+        assert result.status is M.TerminalStatus.ERROR
+        assert result.error == scope.failure
     finally:
         registry.release_owner(owner, timeout_seconds=10)
 

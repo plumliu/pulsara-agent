@@ -159,7 +159,8 @@ class KnownQueryModel(_DetachedDraftModel):
             elif index == 2:
                 self.query_result_input = request.compiled_input
                 await self.send_release.wait()
-                events = _tool_call('send_agent_message', random_id('call'),
+                self.send_call_id = random_id('call')
+                events = _tool_call('send_agent_message', self.send_call_id,
                                     {'target': {'kind': 'AGENT', 'agent_id': self.target_c}, 'message': 'hello'})
             else:
                 self.send_result_input = request.compiled_input
@@ -228,11 +229,13 @@ def test_native_child_query_executes_and_tool_result_does_not_introduce_contacts
             async def sent():
                 return model.send_result_input is not None
             await eventually(sent)
-            sent_text = '\n'.join(t for message in model.send_result_input.messages
-                                  for t in text_part_values(message.content))
-            assert '消息已加入接收方当前轮次的输入队列' in sent_text
+            assert any(message.role == 'tool_result' and message.tool_call_id == model.send_call_id
+                       for message in model.send_result_input.messages)
             with root.repository.connection_provider.connection(lane=PostgresConnectionLane.INSPECTOR,
                     row_factory=dict_row, deadline_monotonic=monotonic()+10) as connection:
+                result = connection.execute('SELECT result_state FROM pulsara_v3.tool_results WHERE session_id=%s AND tool_call_id=%s',
+                                            (a_id, model.send_call_id)).fetchall()
+                assert result == [{'result_state': 'SUCCESS'}]
                 related = connection.execute('SELECT observer_session_id,known_session_id FROM pulsara_v3.agent_known_sessions WHERE observer_session_id=ANY(%s)', ([a_id, model.target_c],)).fetchall()
                 assert {(row['observer_session_id'], row['known_session_id']) for row in related} == {
                     (a_id, model.target_b), (a_id, model.target_c), (model.target_c, a_id)}
@@ -334,7 +337,8 @@ def test_same_agent_uses_real_common_engine_and_retains_prefix_across_work(
                 return len(rows) == 2 and all(r['status'] == 'completed' for r in rows)
             await eventually(second_completed)
             first, second = (r.compiled_input for r in model.child_requests)
-            assert 'pulsara-viz' not in first.system_prompt
+            from pulsara_agent.ports.system_prompt import DEFAULT_SUBAGENT_SYSTEM_PROMPT
+            assert DEFAULT_SUBAGENT_SYSTEM_PROMPT in first.system_prompt
             works = await root._io.run(root.repository.list_agent_works,
                 root_session_id=root.session_id, agent_id=model.agent_id,
                 limit=10, deadline_monotonic=monotonic()+10)
@@ -579,8 +583,9 @@ def test_user_can_stop_old_cell_without_a_bypass_turn_and_reopen_waits_for_settl
             cell_id = await _start(root._code_mode, 'await tools.read_file({});', invoke,
                 turn_id='old-source-turn')
             await asyncio.wait_for(started.wait(),10)
-            with pytest.raises(RuntimeError, match='not quiescent'):
+            with pytest.raises(RuntimeError):
                 await root.prepare_safe_runtime_reopen()
+            assert root.code_mode_cells()[0]['pending_calls'] == 1 and not settled_results
             command_id = random_id('command')
             admission_deadline = root.control_admission_deadline_ms()
             control_request = UserControlRequest(UserControlOperation.STOP_CODE_MODE_CELL, command_id,
@@ -598,8 +603,9 @@ def test_user_can_stop_old_cell_without_a_bypass_turn_and_reopen_waits_for_settl
             assert result.user_control.cell.state=='terminated'
             assert result.user_control.cell.pending_calls==1
             assert root.code_mode_cells()[0]['pending_calls']==1
-            with pytest.raises(RuntimeError, match='not quiescent'):
+            with pytest.raises(RuntimeError):
                 await root.prepare_safe_runtime_reopen()
+            assert root.code_mode_cells()[0]['pending_calls'] == 1 and not settled_results
             # An identical user command observes its existing stop outcome.
             repeated = await root.request_stop_code_mode_cell(command_id=command_id,
                 admission_deadline_ms=admission_deadline,

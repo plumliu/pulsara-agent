@@ -195,8 +195,9 @@ def test_merge_checks_aggregate_size_after_both_sources_fit(monkeypatch):
     boundary = max(len(canonical_json_bytes([a])), len(canonical_json_bytes([b])))
     monkeypatch.setattr(responses, "MAX_COMPLETED_PROVIDER_RESPONSE_AGGREGATE_BYTES", boundary)
     item_done(owner, 0, a)
-    with pytest.raises(LLMTransportContractError, match="Merged Responses output aggregate"):
+    with pytest.raises(LLMTransportContractError) as raised:
         completed(owner, [b])
+    assert raised.value.reason_code == "transport_source_payload_limit_exceeded"
     assert owner.terminal is None
 
 
@@ -215,17 +216,21 @@ def test_part_and_item_duplicate_carriers_do_not_halve_the_output_budget(monkeyp
 def test_part_representation_has_the_existing_aggregate_boundary(monkeypatch):
     owner = ResponsesCompletionAccumulator(builder=ProviderLiveItemBuilder())
     monkeypatch.setattr(responses, "MAX_COMPLETED_PROVIDER_RESPONSE_AGGREGATE_BYTES", 100)
-    with pytest.raises(LLMTransportContractError, match="content_part.done aggregate"):
+    with pytest.raises(LLMTransportContractError) as raised:
         owner.apply({"type": "response.content_part.done", "output_index": 0, "content_index": 0,
                      "item_id": "message:provider", "part": {"type": "output_text", "text": "x" * 100}})
+    assert raised.value.reason_code == "transport_source_payload_limit_exceeded"
+    assert owner.terminal is None
 
 
 def test_changed_content_part_owner_cannot_be_hidden_by_field_union():
     owner = ResponsesCompletionAccumulator(builder=ProviderLiveItemBuilder())
     owner.apply({"type": "response.content_part.done", "output_index": 0, "content_index": 0,
                  "item_id": "message:other", "part": {"type": "output_text", "text": "done"}})
-    with pytest.raises(LLMTransportContractError, match="different item"):
+    with pytest.raises(LLMTransportContractError) as raised:
         completed(owner, [message(id="message:provider")])
+    assert raised.value.reason_code == "transport_responses_output_mismatch"
+    assert owner.terminal is None
 
 
 @pytest.mark.parametrize("rich_source", ["done", "terminal"])
@@ -259,8 +264,10 @@ def test_malformed_part_metadata_cannot_be_hidden_by_an_empty_other_source(metad
 def test_terminal_cannot_hide_an_added_item_outside_its_complete_sequence():
     owner = ResponsesCompletionAccumulator(builder=ProviderLiveItemBuilder())
     owner.apply({"type": "response.output_item.added", "output_index": 1, "item": reasoning()})
-    with pytest.raises(LLMTransportContractError, match="omits a streamed output item"):
+    with pytest.raises(LLMTransportContractError) as raised:
         completed(owner, [message()])
+    assert raised.value.reason_code == "transport_responses_output_mismatch"
+    assert owner.terminal is None
 
 
 def test_nonnull_reasoning_format_conflict_still_fails():

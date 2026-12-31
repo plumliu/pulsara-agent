@@ -183,9 +183,9 @@ def test_openai_function_tool_declares_object_root_without_mutating_schema() -> 
 
 def test_openai_function_tool_rejects_non_object_argument_root() -> None:
     tool = ToolSpec("invalid", "Invalid function arguments.", {"type": "string"})
-    with pytest.raises(ValueError, match="object root"):
+    with pytest.raises(OpenAIFunctionSchemaIncompatible):
         chat_tool_wire_items((tool,))
-    with pytest.raises(ValueError, match="object root"):
+    with pytest.raises(OpenAIFunctionSchemaIncompatible):
         responses_tool_wire_items((tool,))
 
 
@@ -223,11 +223,11 @@ def test_openai_function_lowering_rejects_intersecting_nested_unions() -> None:
         },
     }
 
-    with pytest.raises(
-        OpenAIFunctionSchemaIncompatible,
-        match="cannot combine oneOf and anyOf",
-    ):
+    with pytest.raises(OpenAIFunctionSchemaIncompatible):
         lower_openai_function_parameters(schema)
+    del schema["properties"]["value"]["anyOf"]
+    lowered = lower_openai_function_parameters(schema)
+    assert lowered["properties"]["value"] == {"anyOf": [{"type": "string"}]}
 
 
 def test_assistant_settlement_exact_candidate_carries_scope_and_epoch() -> None:
@@ -465,15 +465,10 @@ def test_chat_reasoning_registry_is_closed_and_provider_neutral() -> None:
             ProviderChatFieldAccumulationMode.ORDERED_ARRAY_APPEND,
         ),
     )
-    with pytest.raises(ValueError, match="outside the closed registry"):
-        _chat_profile(
-            fields=(
-                ProviderChatReplayFieldContract(
-                    "reasoning_signature",
-                    ProviderChatFieldAccumulationMode.ORDERED_ARRAY_APPEND,
-                ),
-            )
-        )
+    details = profile.chat_replay_fields[-1]
+    assert details in _chat_profile(fields=(details,)).chat_replay_fields
+    with pytest.raises(ValueError):
+        _chat_profile(fields=(replace(details, field_name="reasoning_signature"),))
 
 
 def test_chat_closed_field_accumulation_and_final_reconciliation() -> None:
@@ -1022,8 +1017,9 @@ def test_chat_empty_role_does_not_authorize_another_role() -> None:
         builder=ProviderLiveItemBuilder(), route_wire_profile=_chat_profile()
     )
     accumulator.apply(_chat_chunk({"role": "", "content": "prefix"}, ""))
-    with pytest.raises(LLMTransportContractError, match="assistant role"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(_chat_chunk({"role": "user", "content": "bad"}))
+    assert raised.value.reason_code == "transport_chat_delta_contract_invalid"
 
 
 def test_chat_empty_tool_type_continues_an_existing_function_call() -> None:
@@ -1072,7 +1068,7 @@ def test_chat_nonempty_unknown_tool_type_still_fails() -> None:
     accumulator = ChatCompletionAccumulator(
         builder=ProviderLiveItemBuilder(), route_wire_profile=_chat_profile()
     )
-    with pytest.raises(LLMTransportContractError, match="type is unsupported"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             _chat_chunk(
                 {
@@ -1087,6 +1083,7 @@ def test_chat_nonempty_unknown_tool_type_still_fails() -> None:
                 }
             )
         )
+    assert raised.value.reason_code == "transport_tool_call_contract_invalid"
 
 
 def test_chat_terminal_echo_must_not_change_reason_or_carry_semantics() -> None:
@@ -1095,21 +1092,17 @@ def test_chat_terminal_echo_must_not_change_reason_or_carry_semantics() -> None:
         builder=ProviderLiveItemBuilder(), route_wire_profile=profile
     )
     changed_reason.apply(_chat_chunk({"content": "done"}, "stop"))
-    with pytest.raises(
-        LLMTransportContractError,
-        match="semantic data after its terminal",
-    ):
+    with pytest.raises(LLMTransportContractError) as raised:
         changed_reason.apply(_chat_chunk({}, "tool_calls"))
+    assert raised.value.reason_code == "transport_terminal_followed_by_event"
 
     changed_body = ChatCompletionAccumulator(
         builder=ProviderLiveItemBuilder(), route_wire_profile=profile
     )
     changed_body.apply(_chat_chunk({"content": "done"}, "stop"))
-    with pytest.raises(
-        LLMTransportContractError,
-        match="semantic data after its terminal",
-    ):
+    with pytest.raises(LLMTransportContractError) as raised:
         changed_body.apply(_chat_chunk({"content": "late"}, "stop"))
+    assert raised.value.reason_code == "transport_terminal_followed_by_event"
 
 
 def test_chat_tool_terminal_usage_echo_does_not_duplicate_tool_semantics() -> None:
@@ -1463,30 +1456,31 @@ def test_chat_tool_arguments_are_not_completed_until_explicit_terminal() -> None
 
 
 @pytest.mark.parametrize(
-    "tool_call,error_match",
+    "tool_call,reason_code",
     [
-        ({"index": 2, "function": {"name": "virtual"}}, "named tool-call start"),
-        ({"index": 2, "id": "call:test", "function": {}}, "named tool-call start"),
+        ({"index": 2, "function": {"name": "virtual"}}, "transport_tool_call_start_missing"),
+        ({"index": 2, "id": "call:test", "function": {}}, "transport_tool_call_start_missing"),
         (
             {
                 "index": 2,
                 "id": "call:test",
                 "function": {"name": "virtual", "arguments": "[]"},
             },
-            "JSON object",
+            "transport_tool_arguments_invalid",
         ),
     ],
 )
 def test_chat_incomplete_identity_or_non_object_arguments_fail_at_terminal(
-    tool_call: dict[str, object], error_match: str
+    tool_call: dict[str, object], reason_code: str
 ) -> None:
     accumulator = ChatCompletionAccumulator(
         builder=ProviderLiveItemBuilder(),
         route_wire_profile=RouteWireProfile(wire_api="openai_chat_completions"),
     )
     accumulator.apply(_chat_chunk({"tool_calls": [tool_call]}))
-    with pytest.raises(LLMTransportContractError, match=error_match):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(_chat_chunk({}, "tool_calls"))
+    assert raised.value.reason_code == reason_code
 
 
 def test_chat_empty_tool_arguments_emit_exact_synthetic_json_delta() -> None:
@@ -1573,7 +1567,7 @@ def test_chat_choice_and_completed_tool_argument_contracts_fail_closed() -> None
     multiple = ChatCompletionAccumulator(
         builder=ProviderLiveItemBuilder(), route_wire_profile=profile
     )
-    with pytest.raises(LLMTransportContractError, match="exactly one choice"):
+    with pytest.raises(LLMTransportContractError) as raised:
         multiple.apply(
             {
                 "choices": [
@@ -1582,6 +1576,7 @@ def test_chat_choice_and_completed_tool_argument_contracts_fail_closed() -> None
                 ]
             }
         )
+    assert raised.value.reason_code == "transport_chat_choice_contract_invalid"
 
     partial_tool = ChatCompletionAccumulator(
         builder=ProviderLiveItemBuilder(), route_wire_profile=profile
@@ -1600,8 +1595,9 @@ def test_chat_choice_and_completed_tool_argument_contracts_fail_closed() -> None
             }
         )
     )
-    with pytest.raises(LLMTransportContractError, match="complete JSON"):
+    with pytest.raises(LLMTransportContractError) as raised:
         partial_tool.apply(_chat_chunk({}, "tool_calls"))
+    assert raised.value.reason_code == "transport_tool_arguments_invalid"
 
 
 def test_chat_replay_field_absence_empty_and_final_contract_are_distinct() -> None:
@@ -1617,8 +1613,9 @@ def test_chat_replay_field_absence_empty_and_final_contract_are_distinct() -> No
     missing = ChatCompletionAccumulator(
         builder=ProviderLiveItemBuilder(), route_wire_profile=profile
     )
-    with pytest.raises(LLMTransportContractError, match="required final message"):
+    with pytest.raises(LLMTransportContractError) as raised:
         missing.apply(_chat_chunk({"content": "answer"}, "stop"))
+    assert raised.value.reason_code == "transport_chat_replay_field_missing"
 
     present_empty = ChatCompletionAccumulator(
         builder=ProviderLiveItemBuilder(), route_wire_profile=profile
@@ -1648,7 +1645,7 @@ def test_chat_replay_field_absence_empty_and_final_contract_are_distinct() -> No
         builder=ProviderLiveItemBuilder(), route_wire_profile=profile
     )
     mismatch.apply(_chat_chunk({"reasoning_content": "first"}))
-    with pytest.raises(LLMTransportContractError, match="differs from its deltas"):
+    with pytest.raises(LLMTransportContractError) as raised:
         mismatch.apply(
             _chat_chunk(
                 {},
@@ -1660,6 +1657,7 @@ def test_chat_replay_field_absence_empty_and_final_contract_are_distinct() -> No
                 },
             )
         )
+    assert raised.value.reason_code == "transport_chat_replay_field_conflict"
 
 
 def test_chat_final_value_required_is_enforced_by_native_replay_contract() -> None:
@@ -1691,10 +1689,7 @@ def test_chat_final_value_required_is_enforced_by_native_replay_contract() -> No
         )
     )
 
-    with pytest.raises(
-        LLMTransportContractError,
-        match="lacks a required replay field",
-    ):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             _chat_chunk(
                 {},
@@ -1712,6 +1707,7 @@ def test_chat_final_value_required_is_enforced_by_native_replay_contract() -> No
                 },
             )
         )
+    assert raised.value.reason_code == "transport_chat_replay_field_missing"
     assert accumulator.terminal is None
 
 
@@ -2015,10 +2011,7 @@ def test_responses_terminal_snapshot_exact_joins_streamed_done_items() -> None:
             "item": streamed,
         }
     )
-    with pytest.raises(
-        LLMTransportContractError,
-        match="differs from item.done",
-    ):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             _completed_response(
                 [
@@ -2029,6 +2022,8 @@ def test_responses_terminal_snapshot_exact_joins_streamed_done_items() -> None:
                 ]
             )
         )
+    assert raised.value.reason_code == "transport_responses_output_mismatch"
+    assert accumulator.terminal is None
 
 
 def test_responses_terminal_may_elide_settled_operational_item_fields() -> None:
@@ -2174,7 +2169,7 @@ def test_responses_terminal_phase_conflict_still_fails_closed() -> None:
             "item": streamed,
         }
     )
-    with pytest.raises(LLMTransportContractError, match="differs from item.done"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             _completed_response(
                 [
@@ -2187,6 +2182,8 @@ def test_responses_terminal_phase_conflict_still_fails_closed() -> None:
                 ]
             )
         )
+    assert raised.value.reason_code == "transport_responses_output_mismatch"
+    assert accumulator.terminal is None
 
 
 @pytest.mark.parametrize(
@@ -2232,11 +2229,10 @@ def test_responses_terminal_operational_elision_does_not_hide_semantic_drift(
             },
         }
     )
-    with pytest.raises(
-        LLMTransportContractError,
-        match="differs from item.done",
-    ):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(_completed_response([terminal_item]))
+    assert raised.value.reason_code == "transport_responses_output_mismatch"
+    assert accumulator.terminal is None
 
 
 def test_responses_completed_replay_preserves_all_allowed_items_in_order() -> None:
@@ -2604,7 +2600,7 @@ def test_responses_stream_only_reasoning_requires_done() -> None:
             "delta": "unfinished",
         }
     )
-    with pytest.raises(LLMTransportContractError, match="reasoning content differs"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             _completed_response(
                 [
@@ -2618,6 +2614,8 @@ def test_responses_stream_only_reasoning_requires_done() -> None:
                 ]
             )
         )
+    assert raised.value.reason_code == "transport_responses_output_mismatch"
+    assert accumulator.terminal is None
 
 
 def test_responses_reasoning_part_and_content_part_are_separate_shapes() -> None:
@@ -2711,7 +2709,7 @@ def test_responses_nonempty_terminal_rejects_unfinished_content_part() -> None:
             "part": {"type": "output_text", "text": ""},
         }
     )
-    with pytest.raises(LLMTransportContractError, match="outstanding content part"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             _completed_response(
                 [
@@ -2725,11 +2723,13 @@ def test_responses_nonempty_terminal_rejects_unfinished_content_part() -> None:
                 ]
             )
         )
+    assert raised.value.reason_code == "transport_responses_output_mismatch"
+    assert accumulator.terminal is None
 
 
 def test_responses_nonempty_message_summary_is_not_silently_discarded() -> None:
     accumulator = ResponsesCompletionAccumulator(builder=ProviderLiveItemBuilder())
-    with pytest.raises(LLMTransportContractError, match="unsupported fields"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             _completed_response(
                 [
@@ -2742,6 +2742,8 @@ def test_responses_nonempty_message_summary_is_not_silently_discarded() -> None:
                 ]
             )
         )
+    assert raised.value.reason_code == "transport_responses_output_invalid"
+    assert accumulator.terminal is None
 
 
 def test_responses_null_function_call_namespace_is_not_replayed() -> None:
@@ -2769,7 +2771,7 @@ def test_responses_null_function_call_namespace_is_not_replayed() -> None:
 
 def test_responses_nonnull_function_call_namespace_still_fails() -> None:
     accumulator = ResponsesCompletionAccumulator(builder=ProviderLiveItemBuilder())
-    with pytest.raises(LLMTransportContractError, match="unsupported fields"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             _completed_response(
                 [
@@ -2783,6 +2785,8 @@ def test_responses_nonnull_function_call_namespace_still_fails() -> None:
                 ]
             )
         )
+    assert raised.value.reason_code == "transport_responses_output_invalid"
+    assert accumulator.terminal is None
 
 
 def test_responses_reasoning_text_to_summary_alias_must_be_exact() -> None:
@@ -2801,10 +2805,7 @@ def test_responses_reasoning_text_to_summary_alias_must_be_exact() -> None:
             "text": "streamed",
         }
     )
-    with pytest.raises(
-        LLMTransportContractError,
-        match="reasoning content differs",
-    ):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             _completed_response(
                 [
@@ -2817,6 +2818,8 @@ def test_responses_reasoning_text_to_summary_alias_must_be_exact() -> None:
                 ]
             )
         )
+    assert raised.value.reason_code == "transport_responses_output_mismatch"
+    assert accumulator.terminal is None
 
 
 @pytest.mark.parametrize(
@@ -2872,7 +2875,7 @@ def test_responses_completed_output_requires_complete_closed_fields(
 
 def test_responses_completed_event_rejects_noncompleted_response_status() -> None:
     accumulator = ResponsesCompletionAccumulator(builder=ProviderLiveItemBuilder())
-    with pytest.raises(LLMTransportContractError, match="non-completed response"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             {
                 "type": "response.completed",
@@ -2888,6 +2891,8 @@ def test_responses_completed_event_rejects_noncompleted_response_status() -> Non
                 },
             }
         )
+    assert raised.value.reason_code == "transport_responses_completed_invalid"
+    assert accumulator.terminal is None
 
 
 def test_responses_current_closed_phase_and_reasoning_format_replay_exactly() -> None:
@@ -3110,7 +3115,7 @@ def test_responses_phase_change_does_not_hide_message_identity_drift(
     accumulator.apply(
         {"type": "response.output_item.added", "output_index": 0, "item": initial}
     )
-    with pytest.raises(LLMTransportContractError, match="identity changed"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             {
                 "type": "response.output_item.done",
@@ -3123,6 +3128,8 @@ def test_responses_phase_change_does_not_hide_message_identity_drift(
                 },
             }
         )
+    assert raised.value.reason_code == "transport_responses_output_mismatch"
+    assert accumulator.terminal is None
 
 
 @pytest.mark.parametrize(
@@ -3145,13 +3152,15 @@ def test_responses_unknown_reasoning_format_or_message_phase_fails_closed(
     item: dict[str, object],
 ) -> None:
     accumulator = ResponsesCompletionAccumulator(builder=ProviderLiveItemBuilder())
-    with pytest.raises(LLMTransportContractError, match="unsupported"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(_completed_response([item]))
+    assert raised.value.reason_code == "transport_responses_output_invalid"
+    assert accumulator.terminal is None
 
 
 def test_responses_output_item_event_rejects_unknown_effect_bearing_type() -> None:
     accumulator = ResponsesCompletionAccumulator(builder=ProviderLiveItemBuilder())
-    with pytest.raises(LLMTransportContractError, match="unsupported output item"):
+    with pytest.raises(LLMTransportContractError) as raised:
         accumulator.apply(
             {
                 "type": "response.output_item.added",
@@ -3159,6 +3168,8 @@ def test_responses_output_item_event_rejects_unknown_effect_bearing_type() -> No
                 "item": {"type": "computer_call", "id": "computer:1"},
             }
         )
+    assert raised.value.reason_code == "transport_responses_output_type_unsupported"
+    assert accumulator.terminal is None
 
 
 def test_normalized_transport_requires_eof_after_explicit_terminal() -> None:
@@ -3326,10 +3337,21 @@ def test_completed_replay_must_exactly_match_public_projection() -> None:
             transport_binding_id="openai_chat_completions",
         ),
     )
-    with pytest.raises(RuntimeError, match="public projection"):
+    entry_id = "entry:yizmduice57hcs52bz2usckgc4"
+    fragment = completion.bind_assistant_entry(
+        assistant_entry_id=entry_id,
+        public_projection_fingerprint=provider_assistant_public_projection_fingerprint(
+            text="actual", tool_calls=(),
+        ),
+        has_tool_calls=False,
+    )
+    assert fragment is not None and fragment.payload_bytes == payload.payload_bytes
+    with pytest.raises(RuntimeError):
         completion.bind_assistant_entry(
-            assistant_entry_id="entry:yizmduice57hcs52bz2usckgc4",
-            public_projection_fingerprint="sha256:" + "3" * 64,
+            assistant_entry_id=entry_id,
+            public_projection_fingerprint=provider_assistant_public_projection_fingerprint(
+                text="other", tool_calls=(),
+            ),
             has_tool_calls=False,
         )
 
@@ -3353,10 +3375,7 @@ def test_responses_rejects_output_order_canonical_blocks_cannot_round_trip() -> 
         },
     ]
     accumulator = ResponsesCompletionAccumulator(builder=ProviderLiveItemBuilder())
-    with pytest.raises(
-        LLMTransportContractError,
-        match="cannot round-trip through canonical blocks",
-    ) as captured:
+    with pytest.raises(LLMTransportContractError) as captured:
         accumulator.apply(_completed_response(output))
     assert (
         captured.value.reason_code == "transport_responses_output_order_unrepresentable"

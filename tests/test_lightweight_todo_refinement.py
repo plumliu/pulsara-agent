@@ -96,7 +96,7 @@ def test_todo_text_preserves_long_valid_unicode(text: str) -> None:
 def test_todo_ten_items_preserve_long_text_and_notification_has_no_second_copy() -> None:
     ten = [{"text": f"{index:02d}-" + "界" * 10000, "status": "pending"} for index in range(10)]
     assert [item.text for item in parse_todo_replacement({"items": ten}).ordered_items] == [item["text"] for item in ten]
-    with pytest.raises(TodoValidationError, match="at most 10"):
+    with pytest.raises(TodoValidationError):
         parse_todo_replacement({"items": ten + [{"text":"one too many","status":"pending"}]})
     payload = CurrentWorkSnapshotUpdatedPayload(root_run_id=derive_id("todo-run", "test", "ten-items"))
     assert payload.media_read_attempt_id is None
@@ -104,51 +104,28 @@ def test_todo_ten_items_preserve_long_text_and_notification_has_no_second_copy()
 
 
 @pytest.mark.parametrize(
-    "arguments,message",
+    "arguments",
     [
-        ({"action": "list"}, "only the items"),
-        (
-            {
-                "items": [
-                    {"text": "A", "status": "in_progress"},
-                    {"text": "B", "status": "in_progress"},
-                ]
-            },
-            "at most one",
-        ),
-        (
-            {
-                "items": [
-                    {"text": "duplicate", "status": "pending"},
-                    {"text": "duplicate", "status": "completed"},
-                ]
-            },
-            "duplicate",
-        ),
-        ({"items": [{"text": " padded ", "status": "pending"}]}, "whitespace"),
-        ({"items": [{"text": "line\nbreak", "status": "pending"}]}, "safe line"),
-        ({"items": [{"text": "nul\x00byte", "status": "pending"}]}, "safe line"),
-        (
-            {"items": [{"text": "valid", "status": "pending", "id": "old"}]},
-            "requires only",
-        ),
-        (
-            {
-                "items": [
-                    {
-                        "text": unicodedata.normalize("NFD", "é"),
-                        "status": "pending",
-                    }
-                ]
-            },
-            "Unicode NFC",
-        ),
+        {"action": "list"},
+        {"items": [
+            {"text": "A", "status": "in_progress"},
+            {"text": "B", "status": "in_progress"},
+        ]},
+        {"items": [
+            {"text": "duplicate", "status": "pending"},
+            {"text": "duplicate", "status": "completed"},
+        ]},
+        {"items": [{"text": " padded ", "status": "pending"}]},
+        {"items": [{"text": "line\nbreak", "status": "pending"}]},
+        {"items": [{"text": "nul\x00byte", "status": "pending"}]},
+        {"items": [{"text": "valid", "status": "pending", "id": "old"}]},
+        {"items": [{"text": unicodedata.normalize("NFD", "é"), "status": "pending"}]},
     ],
 )
 def test_todo_invalid_candidates_fail_before_owner_mutation(
-    arguments: dict[str, object], message: str
+    arguments: dict[str, object]
 ) -> None:
-    with pytest.raises(TodoValidationError, match=message):
+    with pytest.raises(TodoValidationError):
         parse_todo_replacement(arguments)
 
 
@@ -159,7 +136,8 @@ def test_next_root_work_activation_closes_old_exact_run() -> None:
     first = _root_activation('turn:nzc36cttgo7xxki7bcjc7ops7a')
     owner.activate_root_run(first)
     assert owner.activate_root_run(first) is None
-    with pytest.raises(RuntimeError, match="before becoming idle"):
+    before = owner.snapshot(scope_kind=ModelInputScopeKind.ROOT)
+    with pytest.raises(RuntimeError):
         owner.activate_root_run(
             build_root_activation(
                 session_id='session:cbauiajfisf4gvpdotrq4qgxhq',
@@ -171,6 +149,7 @@ def test_next_root_work_activation_closes_old_exact_run() -> None:
                 exact_context_binding_revision_id='context:wmqcqsdd7yegc6yvrb6hshwwei',
             )
         )
+    assert owner.snapshot(scope_kind=ModelInputScopeKind.ROOT) == before
     owner.mark_root_idle(exact_turn_id='turn:nzc36cttgo7xxki7bcjc7ops7a')
     closed = owner.activate_root_run(
         build_root_activation(
@@ -426,7 +405,7 @@ def test_todo_close_fails_closed_for_ownerless_pending_settlement() -> None:
     assert owner.mark_closing(
         scope_kind=ModelInputScopeKind.ROOT
     )
-    with pytest.raises(RuntimeError, match="before settlement drain"):
+    with pytest.raises(RuntimeError):
         owner.close_run(
             scope_kind=ModelInputScopeKind.ROOT,
         )

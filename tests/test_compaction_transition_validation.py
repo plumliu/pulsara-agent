@@ -88,7 +88,7 @@ def test_413_uses_original_bytes_even_if_tokens_increase(monkeypatch, phase):
     args.update(phase=phase, failed_wire_quote=args["source_view"].provider_wire_quote)
     assert coordinator.validate_compaction_wire_transition(**args).reclaim_tokens == 0
     args["successor_wire"].quote = replace(args["successor_wire"].quote, final_wire_utf8_bytes=1800)
-    with pytest.raises(CompactionReclaimUnavailable, match="failed request"):
+    with pytest.raises(CompactionReclaimUnavailable):
         coordinator.validate_compaction_wire_transition(**args)
 
 
@@ -117,12 +117,13 @@ def test_drift_fails_before_numerical_benefit(monkeypatch):
 
 def test_retention_retries_only_follow_typed_successor_hard_admission():
     predicate = coordinator._can_retry_compaction_with_smaller_tail
-    assert predicate(coordinator.CompactionSuccessorHardAdmissionError("hard model budget"))
+    # Identical diagnostics ensure only the typed outcome can permit a retry.
+    assert predicate(coordinator.CompactionSuccessorHardAdmissionError())
     assert predicate(StructuredModelInputCompileError(ModelInputCompileFailureKind.PROTECTED_TRANSCRIPT_EXCEEDS_BUDGET))
-    assert not predicate(CompactionReclaimUnavailable("no raw-token improvement"))
-    assert not predicate(CompactionPlanningError("arbitrary planning failure"))
-    assert not predicate(coordinator.CompactionWireTransitionDrift("cut drift"))
-    assert not predicate(RuntimeError("provider 413"))
+    assert not predicate(CompactionReclaimUnavailable())
+    assert not predicate(CompactionPlanningError())
+    assert not predicate(coordinator.CompactionWireTransitionDrift())
+    assert not predicate(RuntimeError())
 
 
 def test_destination_summary_already_using_b_still_has_cross_target_semantics(monkeypatch):

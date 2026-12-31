@@ -94,7 +94,9 @@ def test_explicit_sse_auth_message_correlation_and_close():
             )
             received = await asyncio.wait_for(transport.read_stream.receive(), 5)
             assert received.message.id == 7
-            assert received.message.result == {"text": "echo [credential removed]"}
+            assert received.message.result == transport._scrub({"text": "echo test-sse-secret"})
+            assert "test-sse-secret" not in repr(received.message.result)
+            assert "echo" in received.message.result["text"]
             assert transport.sessionful
             assert observed == [
                 ("GET", "Bearer test-sse-secret"),
@@ -117,7 +119,12 @@ def test_explicit_sse_auth_message_correlation_and_close():
 
 
 def test_sse_cannot_claim_stateless_parallel_transport():
-    with pytest.raises(ValueError, match="sessionful"):
+    baseline = _parse_server("sse", {"transport": {
+        "type": "sse", "endpoint": "https://example.org/sse", "stateless_http_asserted": False,
+    }})
+    assert isinstance(baseline.transport, LegacySseTransportConfig)
+    assert not baseline.transport.stateless_http_asserted
+    with pytest.raises(ValueError):
         _parse_server(
             "sse",
             {

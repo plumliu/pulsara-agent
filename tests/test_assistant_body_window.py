@@ -29,15 +29,20 @@ pytestmark = pytest.mark.postgres
 class ObservedConnection:
     def __init__(self, connection):
         self.connection = connection
-        self.queries = []
+        self.relation_batches = []
+        self.body_batches = []
         self.binary_row_bytes = []
 
     def execute(self, query, *args, **kwargs):
-        self.queries.append(" ".join(str(query).split()))
         cursor = self.connection.execute(query, *args, **kwargs)
+        columns = [column.name for column in cursor.description or ()]
+        if "relation_entry_id" in columns:
+            index = columns.index("relation_entry_id")
+            result = cursor.pgresult
+            batches = self.body_batches if kwargs.get("binary") else self.relation_batches
+            batches.append([result.get_value(row, index).decode() for row in range(result.ntuples)])
         if kwargs.get("binary"):
             result = cursor.pgresult
-            assert result.nfields == 22
             self.binary_row_bytes.extend(
                 1 + 4 + 2 + 4 * result.nfields + sum(
                     len(value) for column in range(result.nfields)
@@ -102,7 +107,7 @@ def _rows(connection, session_id):
 
 def test_small_assistant_bodies_share_one_query_and_keep_exact_wire(repo):
     lease = new_session(repo)
-    _requests(repo, lease, ["echo 中文 " + str(index) for index in range(8)], replay=True)
+    ids = _requests(repo, lease, ["echo 中文 " + str(index) for index in range(8)], replay=True)
     reader = CanonicalProtocolReader(repo.connection_provider)
     with reader._connection(monotonic() + 30) as connection:
         rows = _rows(connection, lease.guard.session_id)
@@ -112,9 +117,9 @@ def test_small_assistant_bodies_share_one_query_and_keep_exact_wire(repo):
         assert [entry.SerializeToString(deterministic=True) for entry in actual] == [
             entry.SerializeToString(deterministic=True) for entry in expected
         ]
-        assert sum("AS relation_entry_id" in query and "FROM pulsara_v3.transcript_entries" in query for query in observed.queries) == 1
-        assert sum("'BLOCK' AS relation_kind" in query for query in observed.queries) == 1
-        assert len(observed.binary_row_bytes) == 16
+        assert [sorted(batch) for batch in observed.relation_batches] == [sorted(row["id"] for row in rows)]
+        # One block and one replay fragment for each of the eight requests.
+        assert [sorted(batch) for batch in observed.body_batches] == [sorted(ids * 2)]
 
 
 def test_body_window_quote_includes_actual_binary_protocol_row_framing(repo):
@@ -137,6 +142,8 @@ def test_future_prefetched_replay_validation_remains_at_its_candidate(
     ids = _requests(repo, lease, ["old", "middle " * 1400, "new " * 800], replay=True)
     reader = CanonicalProtocolReader(repo.connection_provider)
     common = dict(session_id=lease.guard.session_id, maximum_control_items=128)
+    full = reader.snapshot(**common, maximum_entries=256, deadline_monotonic=monotonic()+30)
+    assert ids[0] in {entry.entry_id for entry in full.entries}
     tail = reader.snapshot(**common, maximum_entries=1, deadline_monotonic=monotonic()+30)
     with psycopg.connect(stage2_migrated_postgres_database.admin_dsn) as connection:
         connection.execute(
@@ -147,8 +154,9 @@ def test_future_prefetched_replay_validation_remains_at_its_candidate(
     bounded = reader.snapshot(**common, maximum_entries=256, maximum_serialized_bytes=tail.ByteSize(),
                               deadline_monotonic=monotonic()+30)
     assert bounded.SerializeToString(deterministic=True) == tail.SerializeToString(deterministic=True)
-    with pytest.raises(RuntimeError, match="replay body is corrupt"):
+    with pytest.raises(RuntimeError) as caught:
         reader.snapshot(**common, maximum_entries=256, deadline_monotonic=monotonic()+30)
+    assert isinstance(caught.value.__cause__, ValueError)
 
 
 def test_connection_json_loader_runs_only_at_the_consumed_candidate(repo):
@@ -156,13 +164,14 @@ def test_connection_json_loader_runs_only_at_the_consumed_candidate(repo):
     entry_ids = _requests(repo, lease, ["first", "deferred failure", "last"])
     reader = CanonicalProtocolReader(repo.connection_provider)
     adapted = []
+    failure = ValueError("connection-specific deferred adaptation")
 
     class RejectDeferred(JsonbLoader):
         def load(self, data):
             raw = bytes(data)
             adapted.append(raw)
             if b"deferred failure" in raw:
-                raise ValueError("connection-specific deferred adaptation")
+                raise failure
             return super().load(data)
 
     with reader._connection(monotonic() + 30) as connection:
@@ -173,8 +182,9 @@ def test_connection_json_loader_runs_only_at_the_consumed_candidate(repo):
         assert next(candidates)[0]["entry_kind"] == "USER_MESSAGE"
         assert next(candidates)[1].entry_id == entry_ids[0]
         assert not any(b"deferred failure" in item for item in adapted)
-        with pytest.raises(ValueError, match="connection-specific deferred adaptation"):
+        with pytest.raises(ValueError) as caught:
             next(candidates)
+        assert caught.value is failure
 
 
 @pytest.mark.parametrize("custom_loader", [False, True])
@@ -292,7 +302,7 @@ def test_root_fork_boundary_is_never_in_a_raw_body_batch(repo, monkeypatch):
 
 @pytest.mark.parametrize("body", ["huge_integer", "huge_scale", "compressed", "deep"])
 def test_future_nonbatchable_body_cannot_preempt_byte_admission(
-    repo, stage2_migrated_postgres_database, body,
+    repo, stage2_migrated_postgres_database, body, monkeypatch,
 ):
     lease = new_session(repo)
     ids = _requests(repo, lease, ["old", "middle " * 1400, "new " * 800])
@@ -331,13 +341,24 @@ def test_future_nonbatchable_body_cannot_preempt_byte_admission(
         try:
             expected = reader._entry(connection, old)
         except (ValueError, RecursionError) as error:
-            failure = type(error), str(error)
+            failure = type(error)
         else:
             failure = None
     if failure is None:
         full = reader.snapshot(**common, maximum_entries=256, deadline_monotonic=monotonic()+30)
         assert next(entry for entry in full.entries if entry.entry_id == ids[0]) == expected
     else:
-        with pytest.raises(failure[0]) as caught:
+        read_entry = reader._entry
+        failures = []
+
+        def record_failure(connection, row, **kwargs):
+            try:
+                return read_entry(connection, row, **kwargs)
+            except failure as error:
+                failures.append((row["id"], error))
+                raise
+
+        monkeypatch.setattr(reader, "_entry", record_failure)
+        with pytest.raises(failure) as caught:
             reader.snapshot(**common, maximum_entries=256, deadline_monotonic=monotonic()+30)
-        assert str(caught.value) == failure[1]
+        assert failures == [(ids[0], caught.value)]

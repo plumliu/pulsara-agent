@@ -240,8 +240,9 @@ def test_schedule_queries_are_current_session_and_private_revisions_follow_the_r
             assert result.value.public_fields["target"] == schedule_target(SCHEDULE)
             assert creation_status(status.get("status")) == "PAUSED"
         service.get.return_value = {**row, "session_id": OTHER}
-        with pytest.raises(ScheduledTaskError, match="不属于当前会话"):
+        with pytest.raises(ScheduledTaskError) as inaccessible:
             await service.invoke_query({"target": schedule_target(SCHEDULE)}, **options)
+        assert inaccessible.value.code == "TASK_NOT_FOUND"
         with pytest.raises(ScheduledTaskError):
             await service.invoke_manage(
                 {

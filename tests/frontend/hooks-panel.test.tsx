@@ -18,26 +18,29 @@ function fixture(overrides: Partial<UserHooksApi> = {}) {
   const view = render(<HooksPanel {...props}/>);
   return {api, notify, props, view};
 }
-async function expand() {const row = await screen.findByText('本地 Hooks'); await act(async () => {fireEvent.click(row);});}
+async function expand() {const row = await screen.findByRole('button', {name: '查看 本地 Hooks'}); await act(async () => {fireEvent.click(row);}); return row;}
 
 it('keeps prior rows during refresh and discards unmounted reads', async () => {
   let complete!: (value: unknown) => void;
   const {api, props, view} = fixture();
-  await expand();
+  const row = await expand();
   api.list.mockImplementationOnce(() => new Promise(done => {complete = done;}));
   view.rerender(<HooksPanel {...props} refresh={1}/>);
-  expect(screen.getByText('本地 Hooks')).toBeTruthy();
-  expect(screen.queryByText('正在读取 Hooks…')).toBeNull();
+  expect(screen.getByRole('button', {name: '查看 本地 Hooks', expanded: true})).toBe(row);
+  expect(screen.queryByRole('status')).toBeNull();
+  const signal = api.list.mock.calls.at(-1)![0];
+  expect(signal.aborted).toBe(false);
   view.unmount();
+  expect(signal.aborted).toBe(true);
   await act(async () => complete({sources: [], details: []}));
-  expect(screen.queryByText('本地 Hooks')).toBeNull();
+  expect(row.isConnected).toBe(false);
 });
 
 it('shows missing local config and seeds creation, never edits a plugin', async () => {
   const {api} = fixture({list: vi.fn().mockResolvedValue({sources: [{...source, exists: false, can_trust: false, definition_count: 0}, {...source, plugin_id: 'pony'}], details: []}),
     config: vi.fn().mockResolvedValue({exists: false, text: '', path: source.path})});
   await expand();
-  expect(screen.getByText(/未配置/)).toBeTruthy();
+  expect(screen.queryByRole('button', {name: '审阅并信任'})).toBeNull();
   fireEvent.click(screen.getByRole('button', {name: '添加配置'}));
   expect((await screen.findByRole('combobox', {name: '触发事件'}) as HTMLSelectElement).value).toBe('SessionStart');
   expect((screen.getByRole('textbox', {name: '规则 1 的命令 1'}) as HTMLTextAreaElement).value).toBe('');
@@ -77,13 +80,14 @@ it('freezes a complete source review and requires acceptance, preserving disable
   expect((confirm as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByText('echo review')).toBeTruthy();
   expect(screen.getByText('echo windows')).toBeTruthy();
-  expect(screen.queryByText('当前未发现匹配工具')).toBeNull();
+  expect(screen.getByText('Read').closest('details')).toBeTruthy();
   api.list.mockResolvedValueOnce({sources: [{...source, definition_digest: 'later'}], details: []});
   view.rerender(<HooksPanel {...props} refresh={1}/>);
   fireEvent.click(screen.getByRole('checkbox'));
   fireEvent.click(confirm);
   await waitFor(() => expect(api.trust).toHaveBeenCalledWith({...source, enabled: false}));
-  expect(notify).toHaveBeenCalledWith('Hooks 已更新', expect.stringContaining('已信任，来源仍关闭'), 'success');
+  expect(notify.mock.calls.map(([, , level]) => level)).toEqual(['success']);
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('blocks repeated submit, escape, close and cancel while settlement is pending', async () => {
@@ -161,12 +165,21 @@ it('makes rows keyboard-expandable and keeps local and plugin local distinct', a
 });
 
 it('keeps trust and disabled-source semantics distinct in the compact status display', async () => {
-  fixture({list: vi.fn().mockResolvedValue({sources: [{...source, enabled: false, trust_state: 'TRUSTED'}], details: []})});
-  await screen.findByText('本地 Hooks');
-  expect(screen.getByText('已信任')).toBeTruthy();
-  expect(screen.getByText(/hooks.json.*已关闭/)).toBeTruthy();
-  expect(screen.queryByText(/来源开启/)).toBeNull();
-  expect(screen.queryByText(/保存配置与授予信任分别操作/)).toBeNull();
+  const trusted = {...source, trust_state: 'TRUSTED'};
+  fixture({list: vi.fn().mockResolvedValue({sources: [
+    {...trusted, plugin_id: 'enabled'}, {...trusted, plugin_id: 'disabled', enabled: false},
+    {...source, plugin_id: 'pending', enabled: false}
+  ], details: []})});
+  const display = async (id: string) => {
+    const row = (await screen.findByRole('button', {name: `查看 ${id}`})).closest('article')!;
+    return {path: within(row).getByTitle(source.path).textContent, trust: row.querySelector('.capability-live-status')?.textContent};
+  };
+  const enabled = await display('enabled'), disabled = await display('disabled'), pending = await display('pending');
+  expect(enabled.path).toBe(source.path);
+  expect(disabled.path).not.toBe(enabled.path);
+  expect(disabled.path).toBe(pending.path);
+  expect(disabled.trust).toBe(enabled.trust);
+  expect(disabled.trust).not.toBe(pending.trust);
 });
 
 it('creates a Hook using event and command fields and requires a command before saving', async () => {
@@ -234,8 +247,8 @@ it('opens JSON from the source row without expanding and refreshes rules after s
   fireEvent.click(screen.getByRole('button', {name: '保存配置'}));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(await screen.findByText('new')).toBeTruthy();
-  expect(screen.getByText('工具调用前')).toBeTruthy();
-  expect(screen.getByText('匹配：Read')).toBeTruthy();
+  expect(screen.getByTitle('PreToolUse')).toBeTruthy();
+  expect(screen.getByTitle('PreToolUse').parentElement?.textContent).toContain('Read');
   expect(screen.queryByText('old')).toBeNull();
 });
 
@@ -243,7 +256,7 @@ it('lists plugin commands without allowing managed package edits', async () => {
   fixture({list: vi.fn().mockResolvedValue({sources: [{...source, plugin_id: 'pony'}], details: []})});
   fireEvent.click(await screen.findByRole('button', {name: '查看 pony'}));
   expect(screen.getByText('echo review')).toBeTruthy();
-  expect(screen.getByText('工具调用前')).toBeTruthy();
+  expect(screen.getByTitle('PreToolUse')).toBeTruthy();
   expect(screen.queryByRole('button', {name: '添加配置'})).toBeNull();
   expect(screen.queryByRole('button', {name: '编辑规则 1'})).toBeNull();
   expect(screen.queryByRole('button', {name: '查看和编辑 Hooks JSON'})).toBeNull();
@@ -270,6 +283,6 @@ it('discards stale expanded reads and keeps failures distinct from an empty rule
   view.rerender(<HooksPanel {...props} refresh={1}/>);
   expect(await screen.findByText('文件暂时不可读')).toBeTruthy();
   await act(async () => complete({exists:true, text:'{"hooks":{}}', path:source.path}));
-  expect(screen.queryByText('暂无规则')).toBeNull();
-  expect(screen.getByText('文件暂时不可读')).toBeTruthy();
+  expect(screen.getByRole('alert').textContent).toBe('文件暂时不可读');
+  expect((screen.getByRole('button', {name: '添加配置'}) as HTMLButtonElement).disabled).toBe(true);
 });

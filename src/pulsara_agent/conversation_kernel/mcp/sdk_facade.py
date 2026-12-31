@@ -7,7 +7,6 @@ from contextlib import AsyncExitStack, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
-import ipaddress
 import logging
 import os
 from pathlib import Path
@@ -648,18 +647,6 @@ class _McpHttpClient(ProcessCredentialBoundHttpx2Client):
             )
             if any(guard.contains(value) for value in values):
                 raise ValueError("MCP proxy contains the protected credential")
-
-    def _transport_for_url(self, url):
-        # Local callback/MCP traffic stays local even without NO_PROXY. All
-        # other routing, DNS, proxy tunnels and address fallback belong to HTTPX.
-        if url.host == "localhost":
-            return self._transport
-        try:
-            if ipaddress.ip_address(url.host).is_loopback:
-                return self._transport
-        except ValueError:
-            pass
-        return super()._transport_for_url(url)
 
     async def send(self, request, **kwargs):
         if request.method == "DELETE":

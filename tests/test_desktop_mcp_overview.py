@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 import yaml
@@ -199,9 +199,12 @@ def test_workspace_skill_target_is_exact_and_collisions_fail(tmp_path, monkeypat
     assert controller_module._workspace_skill_path(observed, observed["items"][0]["id"]) == (tmp_path / "one").resolve()
     with pytest.raises(ValueError):
         controller_module._workspace_skill_path(observed, "agents:one")
-    monkeypatch.setattr(inventory_module, "derive_id", lambda *_: "skill:" + "a" * 26)
-    with pytest.raises(ValueError, match="identity collision"):
+    collision = Mock(return_value=observed["items"][0]["id"])
+    monkeypatch.setattr(inventory_module, "derive_id", collision)
+    with pytest.raises(ValueError):
         controller_module._inspect_loose_skill_management(LocalSkillInstallScope.WORKSPACE, tmp_path)
+    collision.assert_has_calls([call("skill", "ui-target", item["root"], item["name"]) for item in items],
+                               any_order=True)
 
 
 def test_readonly_skill_winners_use_source_name_and_reject_collisions(tmp_path, monkeypatch):
@@ -224,9 +227,12 @@ def test_readonly_skill_winners_use_source_name_and_reject_collisions(tmp_path, 
     result = controller_module._capability_payload(**kwargs)
     assert [item["id"] for item in result["skills"]["items"]] == [
         derive_id("skill", "ui-target", "user", "one"), derive_id("skill", "ui-target", "plugin", "two")]
-    monkeypatch.setattr(projection_module, "derive_id", lambda *_: "skill:" + "a" * 26)
-    with pytest.raises(ValueError, match="identity collision"):
+    collision = Mock(return_value=result["skills"]["items"][0]["id"])
+    monkeypatch.setattr(projection_module, "derive_id", collision)
+    with pytest.raises(ValueError):
         controller_module._capability_payload(**kwargs)
+    collision.assert_has_calls([call("skill", "ui-target", "user", "one"),
+                                call("skill", "ui-target", "plugin", "two")], any_order=True)
 
 
 def test_plugin_operation_preserves_cut_facts_and_withholds_secret_id(tmp_path):

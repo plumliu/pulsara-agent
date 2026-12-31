@@ -11,7 +11,9 @@ test('WSL discovery joins actual names to localized version/default observations
   assert.deepEqual(parseWslDistributions(Buffer.from(verbose,'utf16le'),Buffer.from(names.join('\r\n')+'\r\n','utf16le')),[
     {name:'Ubuntu',version:2,default:true},{name:'Ubuntu  中文',version:2,default:false},{name:'Legacy',version:1,default:false},
   ]);
-  assert.throws(() => parseWslDistributions(Buffer.from(verbose,'utf16le'),Buffer.from('Missing\n')),/不明确/);
+  for (const quiet of [['Missing'], [...names, 'Ubuntu']]) {
+    assert.throws(() => parseWslDistributions(Buffer.from(verbose,'utf16le'),Buffer.from(quiet.join('\n')+'\n')), {name:'Error'});
+  }
 });
 
 test('Linux bundle paths use POSIX even on the Windows host', () => {
@@ -26,11 +28,12 @@ test('payload manifest carries only the fixed archive content boundary', async (
   try {
     await mkdir(path.join(root,'wsl-payload'));
     const file = path.join(root,'wsl-payload','manifest.json');
-    await writeFile(file,JSON.stringify({version:'0.1.0-alpha.6',sha256:'a'.repeat(64),platform:'linux-x86_64'}));
+    const valid = {version:'0.1.0-alpha.6',sha256:'a'.repeat(64),platform:'linux-x86_64'};
+    await writeFile(file,JSON.stringify(valid));
     assert.deepEqual(await loadWslPayload(root),{archive:path.join(root,'wsl-payload','payload.tar'),sha256:'a'.repeat(64),version:'0.1.0-alpha.6',interopHelper:path.join(root,'windows-interop','pulsara-interop.exe')});
-    for (const invalid of [{version:'../escape',sha256:'a'.repeat(64),platform:'linux-x86_64'},{version:'1',sha256:'bad',platform:'linux-x86_64'},{version:'1',sha256:'a'.repeat(64),platform:'win32'}]) {
-      await writeFile(file,JSON.stringify(invalid));
-      await assert.rejects(loadWslPayload(root),/无效/);
+    for (const invalid of [{version:'../escape'}, {sha256:'bad'}, {platform:'win32'}]) {
+      await writeFile(file,JSON.stringify({...valid, ...invalid}));
+      await assert.rejects(loadWslPayload(root), {name:'Error'});
     }
   } finally { await rm(root,{recursive:true,force:true}); }
 });
