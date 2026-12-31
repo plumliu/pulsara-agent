@@ -10,7 +10,7 @@ from __future__ import annotations
 from pulsara_agent.identity import require_id
 from pulsara_agent.scheduling.contracts import ScheduledProvenance
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import StrEnum
 from hashlib import sha256
@@ -665,6 +665,20 @@ class FrozenProviderInputItem:
     tool_call_name: str | None = None
     native_page: NativeToolPage | None = field(default=None, repr=False)
     cell_output_source: CellOutputSource | None = None
+
+    @property
+    def pending_native_page(self) -> NativeToolPage | None:
+        # Frozen ranges still establish which parts reached the model, but
+        # only new pages participate in provider admission and publication.
+        page = self.native_page
+        return page if page is not None and page.projection_pending else None
+
+    def with_native_page(self, page: NativeToolPage) -> FrozenProviderInputItem:
+        text = page.canonical_text
+        return replace(
+            self, content=(LLMTextPart(text), *page.images),
+            tool_result_body_text=text, native_page=page,
+        )
 
     def __post_init__(self) -> None:
         if (self.item_kind is FrozenProviderInputItemKind.TERMINAL_OBSERVATION) != (

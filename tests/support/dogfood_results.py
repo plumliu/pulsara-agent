@@ -89,8 +89,12 @@ async def _settle_code_mode_phase(session, *, trace_start):
             await asyncio.sleep(0.01)
             continue
         trace=(await asyncio.to_thread(_tool_trace,session))[trace_start:]
-        cell_ids={row["result"]["target"]["cell_id"] for row in trace
-            if row["tool_name"]=="exec_cell" and row["result_state"]=="SUCCESS"}
+        launches = [row["result"] for row in trace
+                    if row["tool_name"] == "exec_cell" and row["result_state"] == "SUCCESS"]
+        cell_ids = {launch["target"]["cell_id"] for launch in launches}
+        for launch in launches:
+            if launch["meta"]["cell_status"] in {"failed", "terminated"}:
+                raise AssertionError(f"dogfood Cell failed: {launch!r}")
         outputs=await asyncio.to_thread(_phase_cell_outputs,session,cell_ids)
         if session._closing or session._closed:
             raise RuntimeError("Host closed before dogfood Cell output settled")
@@ -101,6 +105,7 @@ async def _settle_code_mode_phase(session, *, trace_start):
             raise AssertionError(f"dogfood Cell output failed: {failures!r}")
         delivered={output["cell_id"] for output in outputs
             if output["status"]=="CONSUMED" and output["record"]["kind"] in {"log","return"}}
+        delivered.update(launch["target"]["cell_id"] for launch in launches if launch["content"])
         pending=any(output["status"]=="PENDING" for output in outputs)
         if cell_ids<=delivered and not pending:
             return outputs

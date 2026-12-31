@@ -215,7 +215,7 @@ return JSON.stringify({status, failures, invalidField:Object.keys(invalidOptions
 
     async def stream(request):
         events = (
-            _tool_call("exec_cell", random_id("call"), {"code": code})
+            _tool_call("exec_cell", random_id("call"), {"code": code, "yield_time_ms": 0})
             if len(model.requests) == 1
             else _text("done")
         )
@@ -378,7 +378,10 @@ class _Desktop:
         if method == "observe":
             return {
                 **listing,
-                "nodes": [],
+                "nodes": [{
+                    "index": 1, "parent": None, "window": self.window, "role": "window",
+                    "name": "Window", "state": {}, "bounds": self.bounds,
+                }],
                 "focusedWindow": self.window,
                 "focusedIndex": None,
                 "frame": {"width": 7, "height": 5, "region": self.bounds},
@@ -416,6 +419,11 @@ class _Desktop:
     "case,expected",
     [
         ("original", {"status": "SUCCESS", "dispatch": "sent"}),
+        ("log", {"status": "SUCCESS", "dispatch": "sent"}),
+        ("next", {"status": "SUCCESS", "dispatch": "sent"}),
+        ("unread_observation", {"status": "ERROR", "dispatch": None}),
+        ("text_only", {"status": "ERROR", "dispatch": None}),
+        ("async", {"status": "SUCCESS", "dispatch": "sent"}),
         ("partial", {"status": "ERROR", "dispatch": "partial"}),
         ("copied_parts", {"status": "ERROR", "dispatch": None}),
         ("invalid_reselection", {"status": "ERROR", "dispatch": None}),
@@ -436,6 +444,7 @@ def test_explicit_screenshot_export_and_next_cell_click_use_the_provider_image(
     capture = (
         f"const expectedPixel = {json.dumps(expected_pixel)};\n"
         f"const copyParts = {json.dumps(case == 'copied_parts')};\n"
+        f"const mode = {json.dumps(case)};\n"
         """
 try {
   const shot = await computer.select("Fixture", {screenshot:true});
@@ -443,6 +452,9 @@ try {
   if (pixels.content[0].value.rgbaBase64 !== expectedPixel) throw Error("different pixels");
   await tools.write_file({target:{kind:"PATH", path:"shot.png"},
                           image_target:shot.content.find(p => p.type === "image").value});
+  if (mode === "log") { console.log(shot.content); return true; }
+  if (mode === "unread_observation") console.log({...shot.content.find(p => p.type === "image")});
+  if (mode === "next" || mode === "unread_observation") console.log("x".repeat(50000));
   return copyParts ? shot.content.map(part => ({...part})) : shot.content;
 } catch(e) { return JSON.stringify({clickResult:{captureError:e.message}}); }
 """
@@ -478,6 +490,21 @@ try {
         finished = asyncio.Event()
         delivered = []
         responses = []
+        visible = []
+        if case == "text_only":
+            from tests.support.model_config import test_model_runtime
+            from functools import partial
+            from tests.support import round3
+
+            monkeypatch.setattr(round3, "test_model_runtime", partial(test_model_runtime, input_modalities=("text",)))
+            freeze = ComputerRuntime.freeze_input
+
+            def observe_input(owner, *args):
+                snapshot = freeze(owner, *args)
+                visible.append(snapshot.visible)
+                return snapshot
+
+            monkeypatch.setattr(ComputerRuntime, "freeze_input", observe_input)
 
         async def stream(request):
             parts = [
@@ -488,20 +515,33 @@ try {
             images = [part for part in parts if isinstance(part, LLMImagePart)]
             for part in parts:
                 if isinstance(part, LLMTextPart):
-                    try:
-                        data = json.loads(part.text)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(data, dict) and "clickResult" in data:
-                        responses.append(data["clickResult"])
+                    for line in part.text.splitlines():
+                        try:
+                            data = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(data, dict) and "clickResult" in data:
+                            responses.append(data["clickResult"])
             if responses:
                 finished.set()
                 events = _text("settled")
-            elif images and not delivered:
+            elif case == "log" and len(model.requests) == 2:
+                # Confirm the actual image even after the page is installed.
+                assert len(images) == 1
+                events = _tool_call("query_cells", random_id("call"), {})
+            elif (images or case == "text_only" and len(model.requests) == 2) and not delivered:
                 delivered.append((images, request.wire_input_plan))
                 events = _tool_call("exec_cell", random_id("call"), {"code": click})
             elif len(model.requests) == 1:
-                events = _tool_call("exec_cell", random_id("call"), {"code": capture})
+                args = {"code": capture}
+                if case == "async":
+                    args["yield_time_ms"] = 0
+                events = _tool_call("exec_cell", random_id("call"), args)
+            elif case == "next" and not delivered:
+                (decision,) = request.compiled_input.tool_result_decisions
+                target = thaw_json(decision.native_projection)["next"]
+                assert target is not None
+                events = _tool_call("read_file", random_id("call"), {"target": target})
             else:
                 events = _text("submitted")
             for event in events:
@@ -524,6 +564,13 @@ try {
             assert desktop.human_turns == [session.session_id]
             assert responses == [expected], responses
             ((images, plan),) = delivered
+            if case == "text_only":
+                assert not images
+                assert visible[-1].tree and not visible[-1].image
+                assert not any(call[2] == "click" for call in desktop.calls)
+                return
+            if case == "next":
+                assert len(model.requests) >= 4
             (image,) = images
             wire = thaw_json(plan.materialization.context_bearing_projection)
             (url,) = wire_images(wire, plan.wire_api)
@@ -536,7 +583,7 @@ try {
                 == (tmp_path / "shot.png").read_bytes()
             )
             (observe,) = (call for call in desktop.calls if call[2] == "observe")
-            if case in ("copied_parts", "invalid_reselection"):
+            if case in ("copied_parts", "invalid_reselection", "unread_observation"):
                 assert not any(call[2] == "click" for call in desktop.calls)
                 return
             (clicked,) = (call for call in desktop.calls if call[2] == "click")

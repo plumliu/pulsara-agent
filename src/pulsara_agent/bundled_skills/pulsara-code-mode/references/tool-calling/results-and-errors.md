@@ -9,17 +9,19 @@ Tool calls can throw a `ToolError` with `code` and `message`. When present,
 `content` for failure, cancellation or usable results. A save or delivery error
 may carry a known `SUCCESS` value. Check the actual effects before retrying.
 
-Use `console.log` for progress and a top-level `return` for a final value.
+Each `console.log` adds one record. A top-level `return` adds the final value
+unless it is `undefined`. Returning something you already logged shows it twice.
 Pass typed image items as values, including inside an object or array.
 A bare IMAGE_REF or a JSON string is delivered as text. A failed image lookup
 leaves a text explanation and preserves the surrounding output.
 
 ```js
 const result = await tools.view_image({target:{kind:"PATH",path:"chart.png"}});
-console.log({comparison:{selected:result.content.filter(p=>p.type==="image")}});
+return {comparison:{selected:result.content.filter(p=>p.type==="image")}};
 ```
 
-Cell output arrives separately from tool results and has no continuation or
-export Target. Use sequential `await` when one call needs another's result or
+Read ready output in `exec_cell.content`, even while running. `NEXT` continues
+that result. Later output arrives separately, including all output with
+`yield_time_ms:0`. Use sequential `await` when one call needs another's result or
 effect. Use `Promise.all` for independent calls. If one rejects, the other
 submitted calls still settle and may have effects.

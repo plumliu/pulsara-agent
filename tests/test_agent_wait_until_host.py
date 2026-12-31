@@ -57,6 +57,7 @@ class UntilModel(_DetachedDraftModel):
                     {"agents":[{"kind":"AGENT","agent_id":self.agent_id}]})
                 arguments["timeout_seconds"]=30
                 events = _tool_call("exec_cell", random_id("call"), {
+                    "yield_time_ms": 0,
                     "code": "const r=await tools.wait_agent(" + json.dumps(arguments) + ");console.log({reason:r.meta.wait_reason,records:r.content.map(p=>p.value)});"})
             elif step == 1:
                 accepted = next(message for message in reversed(request.compiled_input.messages)

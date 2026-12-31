@@ -110,6 +110,8 @@ class _Cell:
     vm_released: asyncio.Event = field(default_factory=asyncio.Event)
     delivery_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     output: deque[_Output] = field(default_factory=deque)
+    launch_output: Callable[[CodeModeOutputLease], None] | None = None
+    launch_charge: int = 0
     pending: dict[str, _Pending] = field(default_factory=dict)
     preparations: dict[str, tuple[list[Mapping[str, object]], Mapping[str, object]]] = (
         field(default_factory=dict)
@@ -532,6 +534,7 @@ class CodeModeHost:
         invoke: CodeModeInvoke,
         decision_available: bool,
         prepare_batch: CodeModePrepareBatch | None = None,
+        launch_output: Callable[[CodeModeOutputLease], None] | None = None,
     ) -> CodeModeCellSnapshot:
         if type(decision_available) is not bool:
             raise CodeModeError(
@@ -583,6 +586,7 @@ class CodeModeHost:
             invoke,
             prepare_batch,
             asyncio.get_running_loop().create_future(),
+            launch_output=launch_output,
         )
         command = {
             "type": "start",
@@ -618,25 +622,34 @@ class CodeModeHost:
     async def wait_for_launch(
         self, admitted: CodeModeCellSnapshot, yield_time_ms: int
     ) -> CodeModeCellSnapshot:
-        """Share one exec_cell yield budget between the VM and output ingress."""
+        """Freeze the status and prepared output prefix at the same cut."""
         cell = self._cells.get(admitted.cell_id)
-        if cell is None or not yield_time_ms:
+        if cell is None:
             return admitted
-        # The queue owner keeps the head in cell.output until it confirms
-        # ingress. Never consume it here or wait for the next provider request.
-        # Late child effects settle independently, as for manage_cell(wait).
         try:
-            async with asyncio.timeout(yield_time_ms / 1000):
-                while (
-                    cell.state not in _TERMINAL
-                    or cell.output
-                    or cell.computer_finish is not None
-                ):
-                    cell.changed.clear()
-                    await cell.changed.wait()
-        except TimeoutError:
-            pass
-        return self._snapshot(cell)
+            if not yield_time_ms:
+                return admitted
+            try:
+                async with asyncio.timeout(yield_time_ms / 1000):
+                    while (
+                        cell.state not in _TERMINAL
+                        or cell.output
+                        or cell.computer_finish is not None
+                    ):
+                        cell.changed.clear()
+                        await cell.changed.wait()
+            except TimeoutError:
+                pass
+            return self._snapshot(cell)
+        finally:
+            # No await before detaching. A head still being prepared belongs
+            # to the queue, even if its JS log preceded the timeout.
+            cell.launch_output = None
+            charge, cell.launch_charge = cell.launch_charge, 0
+            if charge and not cell.collecting:
+                await self._safe_send(
+                    {"type": "release", "cell_id": cell.cell_id, "bytes": charge}
+                )
 
     def _accept_request(self, cell: _Cell, message: dict[str, object]) -> None:
         # No await between the live-cell decision and recording accepted submission.
@@ -1203,7 +1216,21 @@ class CodeModeHost:
         async with cell.output_lock:
             cell.output_borrowing = True
             try:
-                return await self._lease_output(cell_id)
+                lease = await self._lease_output(cell_id)
+                if (
+                    lease is None or cell.launch_output is None
+                    or not self.output_delivery_allowed(lease)
+                ):
+                    return lease
+                # Transfer the prepared head exactly once, before a queue
+                # candidate can exist. Keep its reservation through the wait.
+                cell.launch_output(lease)
+                cell.launch_charge += cell.output.popleft().charge
+                cell.output_lease = None
+                cell.changed.set()
+                if cell.output:
+                    self._wake_output()
+                return None
             finally:
                 cell.output_borrowing = False
                 if cell.explicitly_stopped and cell.output_lease is None:

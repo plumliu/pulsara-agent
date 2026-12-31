@@ -168,6 +168,14 @@ class NativeToolPage:
     observed_at: datetime | None = None
     observation_duration_microseconds: int | None = None
     continuation: bool = False
+    projection_pending: bool = True
+
+    def image_at(self, segment: int) -> LLMImagePart | None:
+        """Resolve an actual occurrence, skipping references rendered as errors."""
+        failed = dict(self.range.image_errors)
+        positions = (index for index, _ in self.image_positions if index not in failed)
+        return next((image for index, image in zip(positions, self.images, strict=True)
+                     if index == segment), None)
 
     @property
     def canonical_text(self):
@@ -399,6 +407,7 @@ def prepare_unsupported_native_page(page: NativeToolPage) -> NativeToolPage:
 
 
 def bind_native_observation(page: NativeToolPage, *, observed_at: datetime,
-                            duration_microseconds: int | None, continuation: bool = False) -> NativeToolPage:
+                            duration_microseconds: int | None, continuation: bool = False,
+                            projection_pending: bool = True) -> NativeToolPage:
     return replace(page, observed_at=observed_at, observation_duration_microseconds=duration_microseconds,
-                   continuation=continuation)
+                   continuation=continuation, projection_pending=projection_pending)

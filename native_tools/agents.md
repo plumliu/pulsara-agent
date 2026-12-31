@@ -266,7 +266,7 @@ next: null
 
 ### 1.5 JS 示例
 
-ROOT 先列出可见 Agent；完整结果进入 JS，仅显式输出的内容沿 Cell steer 交付：
+ROOT 先列出可见 Agent；完整结果进入 JS，显式输出按[Cell 输出规则](code_mode.md#15-启动结果steer-与错误边界)交付。
 
 ```javascript
 const result = await tools.query_agents({});
@@ -297,7 +297,7 @@ for (const part of result.content) {
 }
 ```
 
-三个分支也可直接 console.log 完整业务值；JS 不携带原生时间外壳、tool_result 或 next，不返回对象片段。模型写脚本时须已了解这里的参数与返回类型；JS 内存中的查询结果不会自动成为模型可见上下文。console.log／非 undefined 的显式 return 按脚本实际选择的内容整条交付，不套用原生 12k 分页。
+三个分支也可直接 console.log 完整业务值；JS 不携带原生时间外壳、tool_result 或 next，不返回对象片段。模型写脚本时须已了解这里的参数与返回类型；JS 内存中的查询结果不会自动成为模型可见上下文。
 
 实际存在完整失败业务值时，JS 沿既有异常通道通过 err.result 取得它：
 
@@ -506,7 +506,7 @@ try {
 }
 ```
 
-console.log／非 undefined 的显式 return 继续沿独立 Cell steer 交付脚本实际输出，不套用原生 12k 分页。发送者的工具结果与接收方收到的消息各走原有路径，接收方回复不并入本次结果。
+发送者的工具结果与接收方收到的消息各走原有路径，接收方回复不并入本次结果。
 
 ### 2.6 失败、冻结分页与存储边界
 
@@ -737,7 +737,7 @@ try {
 }
 ```
 
-JS 值不包含原生时间信息、tool_result、next 或业务顶层 target；console.log／非 undefined 的显式 return 沿既定 Cell steer 路径整条交付所选内容，不套用原生 12k 分页。
+JS 值不包含原生时间信息、tool_result、next 或业务顶层 target。
 
 ### 3.6 错误、取消与冻结分页
 
@@ -1080,7 +1080,7 @@ try {
 
 参数或运行时失败没有业务值时，不伪造 err.result 或 Agent／Work 记录。失败业务值存在时完整保存，content 说明原因及已确定的接纳事实，不新增 partial 状态或公开错误枚举。
 
-本次完整接纳结果保存后直接返回 JS，meta 只有 status；不带原生观察时间外壳、tool_result、next 或 12k 分页，不生成原生调用示例。显式 console.log／非 undefined 的 return 沿现有 Cell 输出路径整条交付所选内容，未输出的普通中间结果不自动进入 ROOT 上下文；共同异常补发边界仍沿 unified 与 Code Mode 草案。
+本次完整接纳结果保存后直接返回 JS，meta 只有 status；不带原生观察时间外壳、tool_result、next 或 12k 分页，不生成原生调用示例。未输出的普通中间结果不自动进入 ROOT 上下文；共同异常补发边界仍沿 unified 与 Code Mode 草案。
 
 删除仅因接纳回执装不进展示页而拒绝整批提交的旧检查，展示预算不决定接纳范围。结果中的状态与身份冻结为本次取得的值，之后工作完成不改写旧结果。停止 Cell 不自动停止已接纳 Work，需要停止时沿 stop_agent 的原规则处理。
 
@@ -1330,7 +1330,7 @@ try {
 
 ### 6.6 冻结结果与存储边界
 
-正常成功结果先完成本次全部目标状态观察、完整保存，再向 JS 返回完整类型化业务值；不套用原生时间外壳、12k 页预算、tool_result 或 next。显式 console.log／非 undefined 的 return 沿既有 Cell 输出路径整条交付，不自动披露未输出的普通中间值。
+正常成功结果先完成本次全部目标状态观察、完整保存，再向 JS 返回完整类型化业务值；不套用原生时间外壳、12k 页预算、tool_result 或 next。脚本不自动披露未输出的普通中间值。
 
 ERROR／CANCELLED 只保存和交付实际已有的失败值与已知记录，不为了填满目标数量执行取消后的额外读取，也不把读取失败当成 idle、completed 或零条合法结果。更早失败尚无业务值时不伪造 err.result。保存或交付失败如实说明，不自动重启等待或重做目标工作。
 

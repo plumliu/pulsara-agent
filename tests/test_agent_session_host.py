@@ -23,16 +23,18 @@ pytestmark = pytest.mark.postgres
 def _delegate(model, call_id, arguments):
     """Use the real Guest bridge and wait for its delivered admission receipt."""
     model.pending_delegation = {"call_id": call_id, "marker": call_id, "target": None}
-    code = "const r=await tools.run_agent(" + json.dumps([arguments]) + "); console.log({delegation:" + json.dumps(call_id) + ",admitted:r.content.map(p=>p.value)});"
+    code = "const r=await tools.run_agent(" + json.dumps([arguments]) + "); return JSON.stringify({delegation:" + json.dumps(call_id) + ",admitted:r.content.map(p=>p.value)});"
     return _tool_call('exec_cell', call_id, {'code': code})
 
 
-def _delegation_progress(model, request):
+def _delegation_progress(model, request, *, observe_cell=False):
     pending = getattr(model, 'pending_delegation', None)
     if pending is None:
         return None
+    if observe_cell and pending['target'] is None:
+        return _wait_for_delegation_cell(request, pending)
     for message in request.compiled_input.messages:
-        for text in text_part_values(message.content):
+        for text in (line for part in text_part_values(message.content) for line in part.splitlines()):
             try:
                 value = json.loads(text)
             except ValueError:
@@ -45,6 +47,10 @@ def _delegation_progress(model, request):
             assert assignment['agent']['kind']=='AGENT' and assignment['work']['kind']=='WORK', value
             model.pending_delegation=None
             return None
+    return _wait_for_delegation_cell(request, pending)
+
+
+def _wait_for_delegation_cell(request, pending):
     message = next(message for message in reversed(request.compiled_input.messages)
                    if message.role == 'tool_result' and message.tool_call_id == pending['call_id'])
     text=text_part_values(message.content)[0]
@@ -60,8 +66,9 @@ def _delegation_progress(model, request):
 
 
 class AgentModel(_DetachedDraftModel):
-    def __init__(self):
+    def __init__(self, *, observe_cell=False):
         super().__init__()
+        self.observe_cell = observe_cell
         self.root_id = None
         self.agent_id = None
         self.root_turns = {}
@@ -72,7 +79,7 @@ class AgentModel(_DetachedDraftModel):
     async def stream(self, request):
         self.requests.append(request)
         if request.session_id == self.root_id:
-            if progress := _delegation_progress(self, request):
+            if progress := _delegation_progress(self, request, observe_cell=self.observe_cell):
                 for event in progress:
                     yield event
                 return

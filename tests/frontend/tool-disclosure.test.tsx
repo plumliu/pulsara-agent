@@ -98,6 +98,20 @@ describe('tool result disclosure preference', () => {
     expect(screen.getByText('child evidence')).toBeTruthy();
   });
 
+  it.each([false, true])('discloses ordered Cell output with child calls present = %s', withCalls => {
+    const values = [randomIdentity('block'), randomIdentity('block')];
+    const trace: ToolTrace = {
+      id:'launch', kind:'tool', toolName:'exec_cell', title:'运行脚本', status:'completed',
+      businessValue:{meta:{status:'SUCCESS',cell_status:'completed',pending_calls:0},
+        content:values.map(value => ({type:'text',value}))},
+      programCalls:withCalls ? [{id:'read',kind:'read',toolName:'read_file',title:'读取文件',
+        status:'completed',businessValue:{meta:{status:'SUCCESS'},content:[]}}] : [],
+    };
+    render(view([trace],false));
+    fireEvent.click(screen.getByRole('button',{name:'展开工具详情：exec_cell'}));
+    expect(Array.from(card('exec_cell').querySelectorAll('pre'), el => el.textContent)).toEqual(values);
+  });
+
   it('shows a cell failure together with a useful child result', () => {
     const trace: ToolTrace={id:'cell-failure',kind:'tool',toolName:'exec_cell',title:'运行脚本',subtitle:'失败',status:'failed',resultState:'ERROR',
       businessValue:{meta:{status:'ERROR'},content:[{type:'text',value:'脚本在后续步骤失败。'}]},

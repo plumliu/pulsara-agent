@@ -8,6 +8,7 @@ from pulsara_agent.identity import derive_id
 from pulsara_agent.identity import random_id
 
 import asyncio
+import logging
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import TYPE_CHECKING, Mapping, Protocol
 
 from jsonschema import ValidationError
 
-from pulsara_agent.code_mode.contracts import CellParticipationObserver, CodeModeInvocation
+from pulsara_agent.code_mode.contracts import CellParticipationObserver, CodeModeInvocation, CodeModeOutputLease
 
 if TYPE_CHECKING:
     from pulsara_agent.code_mode.host import CodeModeHost
@@ -1472,16 +1473,39 @@ class DirectKernelToolPort(
                 await self._code_mode_freeze_source(attempt_id=context.attempt_id, source=source)
                 directory = context.code_mode_snapshot.tool_directory
                 catalog = {spec.name:{'parameters':thaw_json(spec.parameters)} for spec in directory.tool_specs}
+                wait_ms = arguments.get('yield_time_ms', EXEC_CELL_DEFAULT_YIELD_MS)
+                parts: list[ResultPart] = []
+
+                def append_output(lease: CodeModeOutputLease) -> None:
+                    from pulsara_agent.ports.terminal_observation import CellOutputContent
+
+                    output = lease.content
+                    assert isinstance(output, CellOutputContent)
+                    kind = output.storage_kind
+                    label = f"log {output.record_sequence}" if kind == "log" else kind
+                    header = ("\n" if parts else "") + f"[{label}]\n"
+                    record = tuple(ResultPart(p["type"], p["value"]) for p in output.storage_parts)
+                    parts.append(ResultPart("text", header))
+                    if lease.computer_output is not None:
+                        try:
+                            lease.computer_output.bind(
+                                output, result_entry_id=context.result_entry_id, part_offset=len(parts)
+                            )
+                        except Exception:
+                            logging.getLogger(__name__).exception(
+                                "Could not match desktop output in Cell %s", lease.cell_id
+                            )
+                    parts.extend(record)
+
                 launch = await self._code_mode.start(source=source, source_exec_attempt_id=context.attempt_id,
                     turn_id=context.turn_id, snapshot=context.code_mode_snapshot,
                     decision_available=context.code_mode_snapshot.decision_available,
-                    tool_catalog=catalog, invoke=self._code_mode_invoke)
+                    tool_catalog=catalog, invoke=self._code_mode_invoke,
+                    launch_output=append_output if wait_ms else None)
                 target = {'kind': 'CELL', 'cell_id': launch.cell_id}
                 caller_cancelled = False
                 try:
-                    launch = await self._code_mode.wait_for_launch(
-                        launch, arguments.get('yield_time_ms', EXEC_CELL_DEFAULT_YIELD_MS)
-                    )
+                    launch = await self._code_mode.wait_for_launch(launch, wait_ms)
                 except asyncio.CancelledError:
                     # Admission has already succeeded. Settle the known target
                     # before the executor propagates the caller's cancellation.
@@ -1492,7 +1516,7 @@ class DirectKernelToolPort(
                     content=ToolBusinessValue(public_fields={
                         'target': target,
                         'meta': {'cell_status': launch.state, 'pending_calls': launch.pending_calls},
-                    }, content=()),
+                    }, content=tuple(parts)),
                     caller_cancelled_while_running=caller_cancelled,
                 )
             else:

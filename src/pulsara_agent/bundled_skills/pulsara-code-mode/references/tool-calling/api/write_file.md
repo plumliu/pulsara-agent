@@ -1,6 +1,6 @@
 # `tools.write_file(args)`
 
-Create a new file at target:PATH without overwriting. Supply exactly one source. content writes UTF-8 text. tool_result_target takes a saved tool result's SESSION_ENTRY and exports its complete UTF-8 projection, including unread pages. NEXT, ordinary messages and Cell outputs are invalid result sources. image_target takes an image item's IMAGE_REF value and writes the exact saved bytes. Use .png for PNG, .jpg or .jpeg for JPEG, and .webp for WebP. Success reports the path and bytes written. If publication is uncertain, inspect the destination before retrying.
+Create a new file at target:PATH without overwriting. Supply exactly one source. content writes UTF-8 text. tool_result_target takes a saved tool result's SESSION_ENTRY and exports its complete UTF-8 projection, including unread pages. NEXT, ordinary messages and standalone Cell messages are invalid result sources. image_target takes an image item's IMAGE_REF value and writes the exact saved bytes. Use .png for PNG, .jpg or .jpeg for JPEG, and .webp for WebP. Success reports the path and bytes written. If publication is uncertain, inspect the destination before retrying.
 
 ```ts
 export type WriteFileArgs =

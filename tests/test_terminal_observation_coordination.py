@@ -149,7 +149,7 @@ const results = await Promise.all(calls.map(observe));
 results.push(await observe({target:p.target,action:"wait",timeout_seconds:1}));
 console.log(JSON.stringify(results));'''
     async def stream(_request):
-        payloads = (_tool_call('exec_cell', random_id('call'), {'code':code})
+        payloads = (_tool_call('exec_cell', random_id('call'), {'code':code, 'yield_time_ms':0})
                     if len(model.requests) == 1 else _text(random_id('block'), 'DONE'))
         for payload in payloads:
             yield payload

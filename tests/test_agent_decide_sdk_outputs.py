@@ -58,7 +58,7 @@ return JSON.stringify(observed);
                 if request.session_id != self.root_id:
                     await asyncio.Event().wait()
                 elif sum(item.session_id == self.root_id for item in self.requests) == 1:
-                    for event in _tool_call("exec_cell", "sdk-output-cell", {"code": code}):
+                    for event in _tool_call("exec_cell", "sdk-output-cell", {"code": code, "yield_time_ms": 0}):
                         yield event
                 else:
                     for event in _text("SDK_RESULT_TYPES"):

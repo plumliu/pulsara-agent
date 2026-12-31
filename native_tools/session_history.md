@@ -377,7 +377,7 @@ console.log({content: result.content});
 
 QA 使用相同记录形状，text 不含 Q₂；多条命中依次放入 content，不重复增加组级身份。搜索结果整体按原生 12k 规则交付，页边界不改变候选的摘录内容；NEXT 补读的是其余已保存结果，不重新搜索。JS 取得本次完整业务值，在 type 为 object 时直接访问 `part.value.target` 和 `part.value.text`，不带原生时间外壳、tool_result 或 next。
 
-“完整业务值”指完整返回本次搜索取得的全部问答摘录与定位，不表示取消每候选的 1024-token 摘录规则，也不表示已返回各问答单元的完整历史原文。显式 console.log／return 沿既定 Cell 交付规则，不另套原生 12k 页预算。
+“完整业务值”指完整返回本次搜索取得的全部问答摘录与定位，不表示取消每候选的 1024-token 摘录规则，也不表示已返回各问答单元的完整历史原文。显式输出按[Cell 输出规则](code_mode.md#15-启动结果steer-与错误边界)交付。
 
 ## 3. read_session_content：按需展开历史原文
 
@@ -610,7 +610,7 @@ const preceding = await tools.read_session_content({
 console.log({content: preceding.content});
 ```
 
-上述 JS 结果都不携带原生时间外壳、tool_result 或 next。console.log／顶层 return 按脚本显式组合的内容交付，首版不另加原生 12k 页预算。
+上述 JS 结果都不携带原生时间外壳、tool_result 或 next。console.log／顶层 return 按脚本显式组合的内容交付。
 
 ### 3.6 JS 返回声明与链路分工
 

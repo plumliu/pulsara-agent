@@ -25,8 +25,10 @@ const evidenceTools = new Set([
 ]);
 
 export function isUserFacingToolResult(trace: ToolTrace): boolean {
-  if (trace.toolName === 'exec_cell' && trace.programCalls?.some(call =>
-    isUserFacingToolResult(call) || Boolean(toolResultDiagnosticText(call)))) return true;
+  if (trace.toolName === 'exec_cell') {
+    return Boolean(trace.businessValue?.content.length || trace.programCalls?.some(call =>
+      isUserFacingToolResult(call) || toolResultDiagnosticText(call)));
+  }
   if (evidenceTools.has(trace.toolName ?? '')) return true;
   if (trace.toolName !== 'read_mcp_resource') return false;
   try {

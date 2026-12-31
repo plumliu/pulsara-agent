@@ -1371,7 +1371,7 @@ class _HostPromptOperations:
             record=lease.record, deadline_monotonic=self._canonical_deadline())
 
     async def _cell_output_delivery_loop(self) -> None:
-        """Transfer each immutable Cell record to the canonical input queue."""
+        """Prepare Cell records in order and enqueue those left after launch."""
         while True:
             await self._cell_output_wake.wait()
             self._cell_output_wake.clear()

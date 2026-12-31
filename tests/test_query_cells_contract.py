@@ -652,7 +652,7 @@ def test_real_host_path_source_and_ingress_retry_preserve_original_record(
             payloads = _tool_call(
                 "exec_cell",
                 random_id("call"),
-                {"target": {"kind": "PATH", "path": "executed.js"}},
+                {"target": {"kind": "PATH", "path": "executed.js"}, "yield_time_ms": 0},
             )
         elif index in {2, 3}:
             message = next(
@@ -724,7 +724,7 @@ def test_real_host_path_source_and_ingress_retry_preserve_original_record(
             hook_input = json.loads(hook_log.read_text())
             assert hook_input["tool_name"] == "exec_cell" and hook_input[
                 "tool_input"
-            ] == {"target": {"kind": "PATH", "path": "executed.js"}}
+            ] == {"target": {"kind": "PATH", "path": "executed.js"}, "yield_time_ms": 0}
             assert "ACTUAL_FROZEN_EXECUTED" in observed[0]
         finally:
             release_ingress.set()

@@ -5699,7 +5699,7 @@ function toolArgumentSummary(name: string, content: string): string {
       return target.kind === 'PATH' && typeof target.path === 'string' ? target.path : '执行 JavaScript 脚本';
     }
     if (normalized === 'query_cells') return Object.hasOwn(value, 'target') ? '读取脚本状态与源码' : '读取脚本列表';
-    if (normalized === 'manage_cell') return value.action === 'stop' ? '停止脚本' : '等待脚本输出';
+    if (normalized === 'manage_cell') return value.action === 'stop' ? '停止脚本' : '等待脚本结束';
     if (normalized === 'todo') return '更新当前工作清单';
     if (name.toLowerCase().includes('ask_plan_question')) return String(value.question ?? '等待你的选择');
     if (name.toLowerCase().includes('exit_plan')) return value.plan == null || (typeof value.plan === 'string' && !value.plan.trim()) ? '继续处理任务' : String(value.summary ?? '等待你确认方案');

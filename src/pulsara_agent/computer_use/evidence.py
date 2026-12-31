@@ -48,11 +48,11 @@ class _Sample:
 @dataclass(frozen=True, slots=True)
 class _Confirmed:
     sample: _Sample
-    source: CellOutputSource
-    placement: FrozenCompiledMessagePlacement
-    message: LLMMessage
+    source: CellOutputSource | None
+    messages: tuple[tuple[FrozenCompiledMessagePlacement, LLMMessage], ...]
     tree: bool
     image: bool
+    awaiting_image_page: bool = False
 
     def present_in(
         self,
@@ -61,18 +61,42 @@ class _Confirmed:
     ) -> bool:
         # An installed epoch is append-only. Keep the actual immutable message,
         # since a fresh read of its image asset can fail (or recover) later.
-        index = self.placement.message_ordinal
-        return (
-            index < len(compiled.messages)
-            and compiled.message_placements[index] == self.placement
-            and compiled.messages[index] == self.message
-            and [
-                item.source_entry_id
-                for item in items
-                if item.cell_output_source == self.source
-            ]
-            == [self.placement.origin_entry_id]
+        for placement, message in self.messages:
+            index = placement.message_ordinal
+            if (
+                index >= len(compiled.messages)
+                or compiled.message_placements[index] != placement
+                or compiled.messages[index] != message
+            ):
+                return False
+        if self.source is None:
+            entries = {item.source_entry_id for item in items}
+            return all(
+                p.origin_entry_id is None or p.origin_entry_id in entries
+                for p, _ in self.messages
+            )
+        return [
+            item.source_entry_id
+            for item in items
+            if item.cell_output_source == self.source
+        ] == [self.messages[0][0].origin_entry_id]
+
+
+def _tree_visible(
+    sample: _Sample,
+    previous: _Confirmed | None,
+    placement: FrozenCompiledMessagePlacement,
+) -> bool:
+    return sample.tree and (
+        sample.base is None
+        or previous is not None
+        and previous.tree
+        and (
+            previous.sample is sample
+            or previous.messages[-1][0].message_ordinal < placement.message_ordinal
+            and previous.sample.observation_id == sample.base
         )
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,20 +146,121 @@ class _Output:
             and image.media_type == "image/png"
             and (image.width, image.height) == self.sample.image_size
         )
-        tree = self.sample.tree and (
-            self.sample.base is None
-            or previous is not None
-            and previous.placement.message_ordinal < placement.message_ordinal
-            and previous.tree
-            and previous.sample.observation_id == self.sample.base
-        )
+        tree = _tree_visible(self.sample, previous, placement)
         return _Confirmed(
             self.sample,
             self.source,
-            placement,
-            message,
+            ((placement, message),),
             tree and not self.ambiguous,
             pixels and not self.ambiguous,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _InlineOutput:
+    """The exact native result segments occupied by the marked occurrence."""
+
+    sample: _Sample
+    entry_id: str
+    start: int
+    end: int
+    image_ref: str | None
+    ambiguous: bool
+
+    def confirm(
+        self,
+        items: Sequence[FrozenProviderInputItem],
+        compiled: FrozenCompiledModelInput,
+        previous: _Confirmed | None,
+    ) -> _Confirmed | None:
+        from pulsara_agent.conversation_kernel.native_tool_delivery import (
+            NativeResultPosition,
+            prepare_unsupported_native_page,
+        )
+        from pulsara_agent.model_input.compiler import _tool_attachment_message
+
+        # NEXT can divide even one text segment. Never infer delivery from
+        # the saved full value, a matching log label or an identical image.
+        pages = {}
+        for item in items:
+            if (
+                item.native_page is None
+                or item.native_page.source_entry_id != self.entry_id
+            ):
+                continue
+            if item.source_entry_id in pages:
+                return None
+            pages[item.source_entry_id] = item
+        if self.entry_id not in pages:
+            return None
+        cursor = NativeResultPosition(self.start)
+        proof = []
+        image_entry = None
+        for placement in compiled.message_placements:
+            item = pages.get(placement.origin_entry_id)
+            if item is None:
+                continue
+            page = item.native_page
+            assert page is not None
+            if page.page_error or not page.range.start <= cursor < page.range.end:
+                continue
+            if page.canonical_text != item.tool_result_body_text:
+                return None
+            message = compiled.messages[placement.message_ordinal]
+            if message != lower_canonical_item(item).message:
+                page = prepare_unsupported_native_page(page)
+                if message != lower_canonical_item(item.with_native_page(page)).message:
+                    continue
+            proof.append((placement, message))
+            cursor = page.range.end
+            if cursor.segment < self.end:
+                continue
+            if self.image_ref is None:
+                break
+            # The image follows the text, possibly on the next page.
+            if cursor.segment == self.end:
+                continue
+            image = page.image_at(self.end)
+            if (
+                image is not None
+                and image.image_ref == self.image_ref
+                and image.media_type == "image/png"
+                and (image.width, image.height) == self.sample.image_size
+                and tuple(
+                    part for part in item.content if isinstance(part, LLMImagePart)
+                )
+                == page.images
+            ):
+                image_entry = item.source_entry_id
+            break
+        if not proof or cursor.segment < self.end:
+            return None
+        pixels = False
+        if image_entry is not None:
+            for placement in compiled.message_placements:
+                source = placement.tool_attachment_source
+                # The reader may now be restoring an installed page. Match
+                # the actual result and payload, not temporary admission state.
+                if source is None or not any(
+                    m.source.source_entry_id == image_entry
+                    and m.source.tool_call_id == pages[image_entry].tool_call_id
+                    and m.source.content == pages[image_entry].content
+                    for m in source.members
+                ):
+                    continue
+                message = compiled.messages[placement.message_ordinal]
+                if message == _tool_attachment_message(source):
+                    proof.append((placement, message))
+                    pixels = True
+                    break
+        return _Confirmed(
+            self.sample,
+            None,
+            tuple(proof),
+            _tree_visible(self.sample, previous, proof[0][0]) and not self.ambiguous,
+            pixels and not self.ambiguous,
+            awaiting_image_page=self.image_ref is not None
+            and cursor.segment == self.end,
         )
 
 
@@ -144,7 +269,7 @@ class SelectionEvidence:
 
     def __init__(self) -> None:
         self._confirmed: _Confirmed | None = None
-        self._pending: _Output | None = None
+        self._pending: _Output | _InlineOutput | None = None
         self._emitted: WeakSet[_ExplicitOutput] = WeakSet()
 
     def retained(self) -> tuple[object, ...]:
@@ -152,7 +277,9 @@ class SelectionEvidence:
         samples = [entry.sample.snapshot for entry in self._emitted]
         if self._pending is not None:
             samples.append(self._pending.sample.snapshot)
-        if self._confirmed is not None:
+        if self._confirmed is not None and (
+            self._pending is None or self._pending.sample is not self._confirmed.sample
+        ):
             samples.append(self._confirmed.sample.snapshot)
         return tuple(samples)
 
@@ -173,7 +300,8 @@ class SelectionEvidence:
                 self._pending = None
             elif (confirmed := pending.confirm(items, compiled, previous)) is not None:
                 previous = self._confirmed = confirmed
-                self._pending = None
+                if not confirmed.awaiting_image_page:
+                    self._pending = None
         if previous is None:
             return None
         return VisibleObservation(
@@ -192,8 +320,14 @@ class _ExplicitOutput:
     image_ref: str | None
     ambiguous: bool
 
-    def bind(self, content: object) -> None:
-        """Called on the existing accepted output lease, before releasing it."""
+    def bind(
+        self,
+        content: object,
+        *,
+        result_entry_id: str | None = None,
+        part_offset: int = 0,
+    ) -> None:
+        """Bind a prepared occurrence. Only actual provider input confirms it."""
         if (
             not isinstance(content, CellOutputContent)
             or content.storage_kind != self.kind
@@ -218,6 +352,17 @@ class _ExplicitOutput:
             elif parts[index]["value"]["image_ref"] != self.image_ref:
                 return
         self.owner._emitted.discard(self)
+        if result_entry_id is not None:
+            # Native segment zero holds the public fields.
+            self.owner._pending = _InlineOutput(
+                self.sample,
+                result_entry_id,
+                1 + part_offset + self.header_index,
+                1 + part_offset + end,
+                self.image_ref if index is not None else None,
+                self.ambiguous,
+            )
+            return
         self.owner._pending = _Output(
             self.sample, content.source, content.body, index, self.ambiguous
         )

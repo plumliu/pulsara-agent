@@ -2189,9 +2189,9 @@ class CanonicalProviderInputReader(CanonicalProviderInputReader):
         if result["output_unavailability_reason"] is not None:
             text = "meta:\n  status: ERROR\n\ncontent:\n操作结果已取得，完整结果未保存或保存未确认：" + str(result["output_unavailability_reason"])
             return (LLMTextPart(text),), text, len(text.encode("utf-8")), None
-        page, pending = native_tool_observation_in_connection(connection, result)
+        page = native_tool_observation_in_connection(connection, result)
         text = page.canonical_text
-        return (LLMTextPart(text), *page.images), text, len(text.encode("utf-8")) + sum(len(image.immutable_bytes) for image in page.images), page if pending else None
+        return (LLMTextPart(text), *page.images), text, len(text.encode("utf-8")) + sum(len(image.immutable_bytes) for image in page.images), page
 
     @staticmethod
     def _entry_text(connection, entry_id, session_id):

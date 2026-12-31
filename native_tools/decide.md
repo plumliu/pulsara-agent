@@ -81,7 +81,7 @@ if (tools.decide.available()) {
 
 ### 1.4 完整保存、错误与底层复用
 
-结果完整保存后才返回完整 JS 值，不使用原生观察时间外壳、12k／NEXT 或 tool_result。decisions 只保存为上述 object 内容项，不另存顶层 decisions、原始返回 JSON 或文字副本；meta.status 从实际结算事实投影。console.log／非 undefined 的显式 return 沿既有 Cell 输出链路整条交付，普通中间值不自动进入 ROOT 上下文，异常及晚到结果沿共同规则。
+结果完整保存后才返回完整 JS 值，不使用原生观察时间外壳、12k／NEXT 或 tool_result。decisions 只保存为上述 object 内容项，不另存顶层 decisions、原始返回 JSON 或文字副本；meta.status 从实际结算事实投影。console.log／非 undefined 的显式 return 按[Cell 输出规则](code_mode.md#15-启动结果steer-与错误边界)交付，普通中间值不自动进入 ROOT 上下文，异常及晚到结果沿共同规则。
 
 删除按原生展示页预算拒绝完整判断结果的旧检查；旧 JS 固定单值 cap 按 unified 删除，不改成条数上限。真实桥接、内存及服务资源失败沿现有 owner 明确报告，不截短成功结果。继续复用现有 Decision 配置、协议适配、内部批处理、并发、请求边界、超时、取消与 SDK 清理；不新增判断任务、恢复游标或重放机制。
 

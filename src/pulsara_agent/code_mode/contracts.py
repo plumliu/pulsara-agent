@@ -186,7 +186,10 @@ class CodeModeError(RuntimeError):
 class ComputerOutput(Protocol):
     """Process-local observation reference retained by one explicit output."""
 
-    def bind(self, content: object) -> None: ...
+    def bind(
+        self, content: object, *, result_entry_id: str | None = None,
+        part_offset: int = 0,
+    ) -> None: ...
 
 
 class ComputerOwner(Protocol):
@@ -211,7 +214,7 @@ class ComputerOwner(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class CodeModeOutputLease:
-    """One immutable local record retained until its canonical queue admission settles."""
+    """One prepared head transferred to the launch result or the input queue."""
 
     cell_id: str
     source_turn_id: str

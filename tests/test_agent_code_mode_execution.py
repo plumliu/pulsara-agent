@@ -305,9 +305,8 @@ def test_real_host_stop_and_frozen_large_outputs_use_canonical_owners(mode, tmp_
         nonlocal accepted_cell
         index = len(model.requests)
         if index == 1:
-            args = {'code': code}
-            if mode == 'stop':
-                args['yield_time_ms'] = 0  # Stop the script while its tool is still in flight.
+            # These cases exercise the independent output queue and its lifetime.
+            args = {'code': code, 'yield_time_ms': 0}
             payloads = _tool_call('exec_cell',random_id('call'),args)
         elif index == 2:
             message = next(m for m in reversed(request.compiled_input.messages) if m.role is MessageRole.TOOL_RESULT)
@@ -551,7 +550,7 @@ def test_batch_hooks_block_atomically_and_keep_accepted_work_after_post_failure(
             root_calls += 1
             if root_calls == 1:
                 code = 'try { const admitted=await tools.run_agent([{instruction:"first work",work_title:"first title"},{instruction:"second work",work_title:"second title"}]);const finished=await tools.wait_agent({agents:[...new Map(admitted.content.map(p=>p.value.agent).map(a=>[a.agent_id,a])).values()],settle:"all"});console.log({status:admitted.meta.status,records:admitted.content.map(p=>p.value)});console.log(finished); } catch(error) { console.log({rejected:error.code}); }'
-                payloads = _tool_call('exec_cell',random_id('call'),{'code':code})
+                payloads = _tool_call('exec_cell',random_id('call'),{'code':code, 'yield_time_ms':0})
             else:
                 if root_calls == 2:
                     message = next(m for m in reversed(request.compiled_input.messages) if m.role is MessageRole.TOOL_RESULT)

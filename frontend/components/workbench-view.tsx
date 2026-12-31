@@ -533,7 +533,7 @@ function TraceCard({
           {presentation && <PresentationResult result={presentation} onOpen={showTargets} />}
           {!trace.businessValue && <MediaEvidenceIndex trace={trace} />}
           {diagnosticText ? <section className="tool-result-raw tool-result-images" aria-label="工具执行说明"><pre>{diagnosticText}</pre></section>
-            : trace.toolName === 'exec_cell' && userFacing && trace.programCalls?.length ? null
+            : trace.toolName === 'exec_cell' && userFacing && !trace.businessValue?.content.length ? null
             : trace.businessValue && !terminalTool && !diffText ? <ToolBusinessContent value={trace.businessValue} toolName={trace.toolName} onCopy={copyOutput} inspectFields={!userFacing} onNotify={onNotify}/> : trace.resultContent ? (
             <section className="tool-result-images" aria-label="工具读取的图片">
               <PromptContentView

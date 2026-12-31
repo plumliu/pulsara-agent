@@ -159,7 +159,7 @@ content 是内容项数组，即使本次只有纯文字也不返回裸字符串
 
 - 原生调用：按统一 12k 预算交付，正文显示行号；正常页面保留 tool_result 和 next。
 - JS 调用：成功时直接返回本次范围的完整 ReadFilePathSuccess；有失败业务值时经 err.result 提供 ReadFilePathFailure。二者都不分页，不带展示 next 或原生工具结果外壳。
-- console.log / 顶层 return：仅交付脚本选择或组合的内容，沿 Cell steer 规则整条交付，不自动加原生 read_file 的行号、meta、tool_result 或 next。
+- console.log / 顶层 return：仅交付脚本选择或组合的内容，按[Cell 输出规则](code_mode.md#15-启动结果steer-与错误边界)交付，不自动加原生 read_file 的行号、meta、tool_result 或 next。
 
 `next:null` 只表示本次请求范围的保存结果已正常交付完，不表示文件已读到末尾，也不表示所有文件内容已经检查。是否读取了全文由调用范围和实际正文决定。
 
@@ -252,7 +252,7 @@ console.log({
 });
 ```
 
-这是一条脚本组合的 Cell steer。runtime 保留数组顺序，不额外插入分隔符，也不自动补上行号或文件 meta。若脚本决定在成功结束时输出，可改用 `return {content: result.content}`，无需同时 log 和 return 同一份材料。
+这是一条脚本组合的输出。runtime 保留数组顺序，不额外插入分隔符，也不自动补上行号或文件 meta。若脚本决定在成功结束时输出，可改用 `return {content: result.content}`，无需同时 log 和 return 同一份材料。
 
 ### 1.7 教程：全文、尾部与大范围读取
 
@@ -603,7 +603,7 @@ declare function write_file(args: WriteFileArgs): Promise<WriteFilePathSuccess>;
 
 删除现有创建前按展示预算检查创建结果能否装入一页、装不下就拒绝创建的路径。业务执行遵守原有参数、权限、实际资源和原子创建边界；创建完成后再处理结果保存与交付。后续保存或交付失败须保留已发生的创建事实，不把展示失败说成文件未创建，也不自动重做创建。
 
-JS 直接返回完整类型化创建结果，不分页、不附带原生时间外壳、tool_result 或 next。脚本通过 console.log／return 显式选择交给 ROOT 的内容；runtime 不自动回显输入文本，也不把中间调用结果自动加入 steer。
+JS 直接返回完整类型化创建结果，不分页、不附带原生时间外壳、tool_result 或 next。脚本通过 console.log／return 显式选择交给 ROOT 的内容；runtime 不自动回显输入文本，也不自动输出中间调用结果。
 
 ### 2.5 教程：创建文本文件
 

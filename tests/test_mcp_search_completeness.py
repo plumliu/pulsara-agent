@@ -284,7 +284,7 @@ console.log(JSON.stringify({partial,called}));"""
 
     async def stream(request):
         blocks = (
-            _tool_call("exec_cell", random_id("call"), {"code": code})
+            _tool_call("exec_cell", random_id("call"), {"code": code, "yield_time_ms": 0})
             if len(model.requests) == 1
             else _text(random_id("block"), "ROOT_DONE")
         )

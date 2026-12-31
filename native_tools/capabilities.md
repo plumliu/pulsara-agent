@@ -319,7 +319,7 @@ console.log(result);
 
 此时 content 的 object.value 与列表使用同一个 SkillRecord，没有精确查询专属的状态或资格字段；不带独立 skill_path／skill_root、原生 tool_result、next 或时间外壳。范围筛选可直接写为 tools.query_capabilities({kind:"SKILL",scope:"WORKSPACE"}) 或填写 parent，精确查询不混填它们。
 
-console.log／显式 return 按脚本选定的完整值沿 Cell steer 整条交付，首版不额外加展示预算或自动分页。查询本身不自动将完整值披露 ROOT，也不自动读取 Skill 正文或触发管理。
+显式输出按[Cell 输出规则](code_mode.md#15-启动结果steer-与错误边界)交付。查询本身不自动将完整值披露 ROOT，也不自动读取 Skill 正文或触发管理。
 
 ### 1.7 空结果与失败
 
@@ -594,7 +594,7 @@ const config = await tools.read_file({
 console.log({content: config.content});
 ```
 
-JS 取得的是全部精简 HookRecord，不能额外夹带被默认查询删除的详细执行字段。它不带原生时间外壳、tool_result 或 next；脚本按实际需要选取值，console.log／显式 return 沿 Cell steer 整条交付，不增加展示预算或自动分页。
+JS 取得的是全部精简 HookRecord，不能额外夹带被默认查询删除的详细执行字段。它不带原生时间外壳、tool_result 或 next；脚本按实际需要选取值。
 
 ### 2.6 空结果、失败与冻结分页
 
@@ -1054,7 +1054,7 @@ const inspected = await tools.query_capabilities({
 console.log(inspected);
 ```
 
-directory 的 object.value 为 McpToolListRecord，inspected 的 object.value 为 McpToolDetailRecord。schema 为完整 JSON 对象，可直接访问及组合；服务记录的两个可选资源计数也保留 number 类型，未知字段省略。JS 不携带原生 tool_result、next 或时间外壳，不隐含返回完整配置、资源或 Prompt。console.log／显式 return 只交付脚本选择的结果，沿 Cell steer 整条处理，不额外加展示预算或分页。
+directory 的 object.value 为 McpToolListRecord，inspected 的 object.value 为 McpToolDetailRecord。schema 为完整 JSON 对象，可直接访问及组合；服务记录的两个可选资源计数也保留 number 类型，未知字段省略。JS 不携带原生 tool_result、next 或时间外壳，不隐含返回完整配置、资源或 Prompt。console.log／显式 return 只交付脚本选择的结果。
 
 精确详情示例属于接口准备：输出 description、input_schema、存在时的 output_schema 及 invocation，让模型收到足以编写后续代码的信息。模型随后可原生调用 call_mcp_tool，也可编写业务 Cell 使用同一个引用，不要求重新查询。也允许直接原生调用 query_capabilities 取得详情；不强制先运行准备 Cell。查询结果只在 JS 内存中存在不等于模型已经看到。实际调用与图文组合示例见[MCP 接入草案](mcp.md)；资源目录与读取见其[第 4 章](mcp.md#4-read_mcp_resource按需列目录与读取资源)。
 
@@ -1351,7 +1351,7 @@ if (connection) {
 }
 ```
 
-JS 的列表与详情均完整返回，数组、计数字段及 Target 字段可直接访问。不带 tool_result、next 或时间外壳，console.log／显式 return 按脚本实际选择沿 Cell steer 整条交付，不新增输出预算或分页；返回组件引用本身不自动读取、执行或管理它们。
+JS 的列表与详情均完整返回，数组、计数字段及 Target 字段可直接访问。不带 tool_result、next 或时间外壳。返回组件引用本身不自动读取、执行或管理它们。
 
 ### 4.6 空结果、失败与冻结分页
 

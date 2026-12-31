@@ -52,7 +52,7 @@ def test_real_saved_effect_then_reread_timeout(
 
     async def stream(request):
         payloads = (
-            _tool_call("exec_cell", random_id("call"), {"code": code})
+            _tool_call("exec_cell", random_id("call"), {"code": code, "yield_time_ms": 0})
             if len(model.requests) == 1
             else _text(random_id("block"), "ROOT_DONE")
         )

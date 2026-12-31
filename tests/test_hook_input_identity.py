@@ -162,7 +162,9 @@ def test_child_final_real_host_dispatches_stop_with_actual_session(tmp_path, mon
                             for event in ("SessionStart", "SubagentStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SubagentStop", "SessionEnd")}}
         _install_trusted_sources(home=home, workspace_root=tmp_path, user_config=config, workspace_config=None)
         monkeypatch.setenv("PULSARA_HOME", str(home))
-        model = AgentModel()
+        # Exercise native Cell control hooks even when the launch already
+        # delivered the complete delegation result.
+        model = AgentModel(observe_cell=True)
         model.first_child_release.set()
         core, root = await _open_test_session(tmp_path=tmp_path, model=model,
             postgres_dsn=stage2_migrated_postgres_database.runtime_dsn, monkeypatch=monkeypatch)

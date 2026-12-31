@@ -79,7 +79,7 @@ call_mcp_tool 的结果适配不生成 object 或 target 内容项。不把 JSON
 
 新收到的坏图尚无已保存资产，不生成假 IMAGE_REF 或图片外键，保存的是该位置真实的 text 说明；已经有真实引用、仅后续读取失败的情况则保留引用及原因。后者继续采用共同投影规则，不改写已保存 image 项。整份结果本身无法可靠保存时仍沿共同保存失败规则处理，不能以局部占位冒充完整保存。
 
-structuredContent 是独立业务 JSON，原样保留，不搬进 content、不包装成 object 项、不展开到 Pulsara 顶层。其内部即使包含 content、type、value、target、status、error、isError 或 Base64，也不按字段名扫描、解析、替换或过滤。只转换正式 ImageContent 中的 Base64；业务 JSON 中的 Base64 可以保留。这不等于另外保存整份原始 MCP JSON 备份。这里约束的是结果接入与保存；脚本实际输出时，合法 Pulsara image 内容项仍按共同 steer 规则递归投影，不改写 JS 原值。
+structuredContent 是独立业务 JSON，原样保留，不搬进 content、不包装成 object 项、不展开到 Pulsara 顶层。其内部即使包含 content、type、value、target、status、error、isError 或 Base64，也不按字段名扫描、解析、替换或过滤。只转换正式 ImageContent 中的 Base64；业务 JSON 中的 Base64 可以保留。这不等于另外保存整份原始 MCP JSON 备份。这里约束的是结果接入与保存；脚本实际输出时，合法 Pulsara image 内容项仍按[Cell 输出规则](code_mode.md#15-启动结果steer-与错误边界)递归投影，不改写 JS 原值。
 
 content 与 structuredContent 可能重复，也可能互补，二者都按服务实际返回保留；不自动去重或仅选其中一份。structuredContent 在原生和导出中使用确定的 JSON 文字投影，不因此改变保存值或 JS 字段类型。
 
@@ -507,7 +507,7 @@ const result = await tools.read_mcp_resource({
 console.log(result);
 ```
 
-读取图片资源时，result.content 中的 image 项使用真实 IMAGE_REF。用 console.log 输出所需图片，或将图片项与其他内容一起输出。嵌套图片识别、模型能力投影和独立 steer 交付沿共同规则。
+读取图片资源时，result.content 中的 image 项使用真实 IMAGE_REF。用 console.log 输出所需图片，或将图片项与其他内容一起输出。嵌套图片识别、模型能力投影和输出交付沿共同规则。
 
 有完整失败值时可显式输出它：
 
@@ -550,7 +550,7 @@ call_mcp_tool 的原生与 JS 入口复用现有 meta executor、SDK 校验、�
 
 业务执行与展示预算分离，删除因原生结果页预算不足而在 MCP 派发前拒绝调用的旧检查。实际物理资源、SDK、权限及协议边界仍由原 owner 负责，真实失败明确报告；不新增总量 cap，不截断业务值、不伪造完整保存，也不自动重做。两个入口均按真实结算结果确定公开状态；取消请求到达不改写已确定的 SUCCESS／ERROR 或已保存内容。原生与 JS 的共同结果不改变当前 epoch 的 SYSTEM／provider tools 和 messages 前缀连续性。
 
-实施核对至少覆盖：删除远端 direct 安装、兼容、绑定及执行分支，保留内置原生安装和前缀冻结；ROOT／子代理统一 meta；同 session 原生与不同 Cell 共用引用、接纳后可调用、无每 epoch 1,024 个引用上限；原生与 JS 同形业务值；纯文字、纯图、多图和图文交错；混合正常图与坏图逐项处理，失败位置为 text、没有假引用，其他有效图片真实保存并回读，接入 ERROR 的 err.result 保留完整剩余内容；structuredContent 缺失/null/对象/数组/标量；JSON text 不解析；结构化值内相同 Base64 原样保留；业务失败携图及不符合成功 schema 的失败值；原生 12k／NEXT、JS 完整值和脚本显式 steer；引用失效、协议/通信失败及确定副作用不重放。
+实施核对至少覆盖：删除远端 direct 安装、兼容、绑定及执行分支，保留内置原生安装和前缀冻结；ROOT／子代理统一 meta；同 session 原生与不同 Cell 共用引用、接纳后可调用、无每 epoch 1,024 个引用上限；原生与 JS 同形业务值；纯文字、纯图、多图和图文交错；混合正常图与坏图逐项处理，失败位置为 text、没有假引用，其他有效图片真实保存并回读，接入 ERROR 的 err.result 保留完整剩余内容；structuredContent 缺失/null/对象/数组/标量；JSON text 不解析；结构化值内相同 Base64 原样保留；业务失败携图及不符合成功 schema 的失败值；原生 12k／NEXT、JS 完整值和脚本显式输出；引用失效、协议/通信失败及确定副作用不重放。
 
 资源另按第 4 章核对：两种 Target 分支与固定 JS 返回类型、独立／Plugin 连接映射及各调用范围、资源与模板共同目录、未知目录不冒充零项、具体资源 Target 及模板实际 server_id、模板实例不再要求模板 Target、文本与多资源顺序、图片 blob 接入及坏图保留其余结果、缺 MIME 的有效图片接入和无法识别内容的完整二进制文字保留、真实空 contents、读取失败和取消；已派发读取取得确定结果时不被后到取消改写；NEXT 不重新列目录或请求资源，不依赖工具调用引用，也不自动展开模板实例。
 

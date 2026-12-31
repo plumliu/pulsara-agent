@@ -40,6 +40,48 @@ async def _start(host, source, invoke=None, catalog=None, **kwargs):
     return identity
 
 
+def test_cancelling_the_launch_wait_keeps_the_prefix_and_releases_the_suffix():
+    async def run():
+        host = CodeModeHost()
+        ready = asyncio.Event()
+        release = asyncio.Event()
+        prefix = []
+        host.set_output_ready_callback(ready.set)
+
+        async def invoke(_):
+            await release.wait()
+            return CodeModeToolResult(value={})
+
+        try:
+            cell = await host.start(
+                source='console.log(1); await tools.read_file({}); return 2;',
+                source_exec_attempt_id="attempt", turn_id="turn", snapshot=object(),
+                tool_catalog={"decide": {}, "read_file": {}}, invoke=invoke,
+                decision_available=False, launch_output=prefix.append,
+            )
+            waiting = asyncio.create_task(host.wait_for_launch(cell, 30000))
+            await ready.wait()
+            ready.clear()
+            assert await host.lease_output(cell.cell_id) is None
+            await asyncio.sleep(0)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            release.set()
+            await ready.wait()
+            suffix = await host.lease_output(cell.cell_id)
+            assert [(item.record_sequence, item.record["kind"]) for item in [*prefix, suffix]] == [
+                (1, "log"), (2, "return"),
+            ]
+            await host.acknowledge_output(suffix)
+            assert not host.pending_output_cells()
+        finally:
+            release.set()
+            await host.aclose()
+
+    asyncio.run(asyncio.wait_for(run(), 10))
+
+
 def test_launch_budget_expires_without_stopping_and_only_its_own_output_holds_the_wait():
     async def run():
         host = CodeModeHost()

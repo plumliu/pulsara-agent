@@ -13,10 +13,11 @@ Each Cell has fresh variables and top-level `await`. Imports, Node modules, fetc
 It returns a CELL Target, `meta.cell_status` and `meta.pending_calls`. `SUCCESS` means
 accepted. Only use `manage_cell({target,action:"wait"})` if the Cell is `queued` or
 `running` and you need it to finish. `completed` means JS ended normally, even if it
-caught a tool error. Check the actual effect. Output and diagnostics arrive separately.
-Waiting again cannot replay them.
+caught a tool error. Check the actual effect.
 
-Use `console.log` or a non-`undefined` return to send output to ROOT. A successful
+Use `return` for the final value and `console.log` for progress. Ready output and
+diagnostics appear in `exec_cell.content` in order. Later output arrives separately.
+Waiting never replays output. A successful
 `await tools.name(args)` returns the full saved value. In JS, read each `content` part
 as `{type,value}` even when ROOT displays only its value. Preserve image parts intact.
 `NEXT` is for native pagination.
@@ -24,7 +25,7 @@ as `{type,value}` even when ROOT displays only its value. Preserve image parts i
 ```js
 const notes = await tools.read_file({target:{kind:"PATH",path:"README.md"}});
 const picture = await tools.view_image({target:{kind:"PATH",path:"chart.png"}});
-console.log({content:[...notes.content, ...picture.content]});
+return {content:[...notes.content, ...picture.content]};
 ```
 
 ## Desktop applications

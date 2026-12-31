@@ -470,40 +470,24 @@ class StructuredModelInputCompiler:
             if item.item_kind is FrozenProviderInputItemKind.PLAN_CONTINUATION:
                 continue
             modalities = request.compile_binding.target_fact.input_modalities
-            if (
-                item.native_page is not None
-                and modalities is not None
-                and "image" not in modalities
-            ):
+            page = item.pending_native_page
+            if page is not None and modalities is not None and "image" not in modalities:
                 from pulsara_agent.conversation_kernel.native_tool_delivery import (
                     prepare_unsupported_native_page,
                 )
 
-                page = prepare_unsupported_native_page(item.native_page)
-                text = page.canonical_text
-                item = replace(
-                    item,
-                    content=(LLMTextPart(text),),
-                    tool_result_body_text=text,
-                    native_page=page,
-                )
-            if unavailable_native_pages and item.native_page is not None:
+                page = prepare_unsupported_native_page(page)
+                item = item.with_native_page(page)
+            if unavailable_native_pages and page is not None:
                 from pulsara_agent.conversation_kernel.native_tool_delivery import (
                     prepare_unavailable_native_page,
                 )
 
-                page = prepare_unavailable_native_page(
-                    item.native_page,
+                item = item.with_native_page(prepare_unavailable_native_page(
+                    page,
                     session_id=identity.session_id,
                     error="实际 provider 输入在合法压缩后仍无法容纳当前页。",
-                )
-                text = page.canonical_text
-                item = replace(
-                    item,
-                    content=(LLMTextPart(text),),
-                    tool_result_body_text=text,
-                    native_page=page,
-                )
+                ))
             lowered.append(lower_canonical_item(item,
                 supports_images=modalities is None or "image" in modalities))
         tool_states = tuple(
@@ -646,24 +630,16 @@ class StructuredModelInputCompiler:
         )
         tools = surface.tool_specs if new_epoch else predecessor.tools
         system_prompt = base[0].text if new_epoch else predecessor.system_prompt
-        tool_decisions = tuple(
-            CompiledToolResultDecision(
+        tool_decisions = []
+        for item in tool_states:
+            page = item.source.pending_native_page
+            tool_decisions.append(CompiledToolResultDecision(
                 compiled_tool_result_source_fingerprint(item.source),
                 item.source.source_turn_id == identity.turn_id,
-                result_entry_id=item.source.source_entry_id
-                if item.source.native_page is not None
-                else None,
-                source_result_entry_id=item.source.native_page.source_entry_id
-                if item.source.native_page is not None
-                else None,
-                native_projection=freeze_json(
-                    item.source.native_page.projection_facts()
-                )
-                if item.source.native_page is not None
-                else None,
-            )
-            for item in tool_states
-        )
+                result_entry_id=item.source.source_entry_id if page else None,
+                source_result_entry_id=page.source_entry_id if page else None,
+                native_projection=freeze_json(page.projection_facts()) if page else None,
+            ))
         diagnostics = tuple(
             dict.fromkeys(item.code for item in request.sources.diagnostics)
         )
@@ -681,7 +657,7 @@ class StructuredModelInputCompiler:
             message_placements=placements,
             tools=tools,
             source_decisions=decisions,
-            tool_result_decisions=tool_decisions,
+            tool_result_decisions=tuple(tool_decisions),
             diagnostic_codes=diagnostics,
             source_collection_fingerprint=request.sources.collection_fingerprint,
             compile_binding_fingerprint=request.compile_binding.binding_fingerprint,

@@ -114,7 +114,7 @@ async def _exercise(runtime, binding_connection, workspace, evidence, timeout, s
         assert not {"run_agent", "wait_agent", "wait_work", "wait_message", "decide"} & set(names)
         if not requested:
             requested = True
-            payloads = _tool_call("exec_cell", random_id("call"), {"code":program})
+            payloads = _tool_call("exec_cell", random_id("call"), {"code":program, "yield_time_ms":0})
         else:
             payloads = _text(random_id("block"), "SCRIPTED_ROOT_OBSERVED_CELL")
         for payload in payloads:

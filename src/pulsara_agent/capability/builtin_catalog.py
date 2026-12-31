@@ -314,7 +314,7 @@ _BUILTIN_DESCRIPTORS: dict[str, BuiltinToolDescriptor] = {
             "Create a new file at target:PATH without overwriting. Supply exactly one source. "
             "content writes UTF-8 text. tool_result_target takes a saved tool result's SESSION_ENTRY "
             "and exports its complete UTF-8 projection, including unread pages. NEXT, ordinary messages "
-            "and Cell outputs are invalid result sources. image_target takes an image item's IMAGE_REF "
+            "and standalone Cell messages are invalid result sources. image_target takes an image item's IMAGE_REF "
             "value and writes the exact saved bytes. Use .png for PNG, .jpg or .jpeg for JPEG, "
             "and .webp for WebP. Success reports the path and bytes written. If publication is "
             "uncertain, inspect the destination before retrying."
@@ -482,7 +482,8 @@ _BUILTIN_DESCRIPTORS: dict[str, BuiltinToolDescriptor] = {
             "SUCCESS means accepted. Check meta.cell_status and meta.pending_calls. "
             "Only wait again with manage_cell if queued or running and you need completion. "
             "Read the relevant tool interfaces first. Successful calls return full values in JS. "
-            "NEXT is for native pagination. console.log and top-level return send output separately."
+            "Use return for the final value, console.log for progress. Ready output is in content, "
+            "later output arrives separately. NEXT reads more of this result."
         ),
         input_schema=exec_cell_parameters_schema(),
         provider_kind=BuiltinToolDomainKind.WORKFLOW,
@@ -490,7 +491,7 @@ _BUILTIN_DESCRIPTORS: dict[str, BuiltinToolDescriptor] = {
     ),
     "query_cells": _descriptor(
         name="query_cells",
-        description='Omit target to list Cells held by the current Host. Pass target:CELL to read the complete executed source and live or saved final state of a Cell in this session. If the final state could not be confirmed, it is unknown. Cell output is delivered separately.',
+        description='Omit target to list Cells held by the current Host. Pass target:CELL to read the complete executed source and live or saved final state of a Cell in this session. If the final state could not be confirmed, it is unknown. Queries do not replay output.',
         input_schema=query_cells_parameters_schema(),
         provider_kind=BuiltinToolDomainKind.WORKFLOW,
         is_read_only=True, permission_category="subagent_runtime",

@@ -1,4 +1,4 @@
-"""The Host confirms one canonical queue input before releasing its Cell record."""
+"""One Cell output occurrence goes to the launch result or the input queue."""
 
 import asyncio
 from datetime import datetime, timezone
@@ -113,7 +113,9 @@ def test_record_is_retained_until_original_queue_admission_is_confirmed(
 def test_short_cell_outputs_reach_the_very_next_request_once(
     tmp_path, monkeypatch, stage2_migrated_postgres_database, source_file,
 ):
-    from pulsara_agent.llm.input import PromptContent, text_part_values
+    from pulsara_agent.llm.input import MessageRole, PromptContent, text_part_values
+    from tests.support.dogfood_results import _tool_trace
+    from tests.test_agent_code_mode_execution import _formal_cell_rows
     from pulsara_agent.primitives.permission import PermissionMode
     from tests.support.round3 import CallbackScriptedKernelModel
     from tests.test_round4_plan_host import _open_test_session, _text, _tool_call
@@ -122,7 +124,7 @@ def test_short_cell_outputs_reach_the_very_next_request_once(
     async def run():
         monkeypatch.setenv("PULSARA_HOME", str(tmp_path / "home"))
         outputs = [random_id("block"), random_id("block")]
-        program = f"console.log({json.dumps(outputs[0])}); return {json.dumps(outputs[1])};"
+        program = f"console.log({json.dumps(outputs[0])}); console.log({json.dumps(outputs[0])}); return {json.dumps(outputs[1])};"
         calls = []
 
         async def stream(request):
@@ -146,10 +148,137 @@ def test_short_cell_outputs_reach_the_very_next_request_once(
                 requested_permission_mode=PermissionMode.BYPASS_PERMISSIONS,
             )
             assert len(calls) == 2
-            visible = [text for message in calls[1].compiled_input.messages
-                       for text in text_part_values(message.content) if text in outputs]
-            assert visible == outputs
+            visible = [(message.role, line) for message in calls[1].compiled_input.messages
+                       for text in text_part_values(message.content)
+                       for line in text.splitlines() if line in outputs]
+            assert visible == [(MessageRole.TOOL_RESULT, value)
+                               for value in (outputs[0], outputs[0], outputs[1])]
+            (launch,) = _tool_trace(host)
+            assert launch["result"]["meta"] == {
+                "status": "SUCCESS", "cell_status": "completed", "pending_calls": 0,
+            }
+            assert not _formal_cell_rows(host)
         finally:
+            await core.shutdown()
+
+    asyncio.run(run())
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("case", ["running", "preparing", "undefined", "failure", "large"])
+def test_launch_cut_owns_only_the_ready_prefix(
+    tmp_path, monkeypatch, stage2_migrated_postgres_database, case,
+):
+    import json
+    from pulsara_agent.llm.input import MessageRole, PromptContent, text_part_values
+    from pulsara_agent.primitives.permission import PermissionMode
+    from tests.support.dogfood_results import _tool_trace
+    from tests.support.round3 import CallbackScriptedKernelModel
+    from tests.test_agent_code_mode_execution import _formal_cell_rows, _native_fields
+    from tests.test_round4_plan_host import _open_test_session, _text, _tool_call
+
+    async def run():
+        monkeypatch.setenv("PULSARA_HOME", str(tmp_path / "home"))
+        first, second, final = (random_id("block") for _ in range(3))
+        gate = asyncio.Event()
+        waiting = asyncio.Event()
+        script = f"console.log({json.dumps(first)});"
+        if case == "running":
+            script += """await tools.exec_process({
+              command:"while [ ! -f release-cell ]; do sleep 0.01; done",yield_time_ms:30000});"""
+        if case == "failure":
+            script += f"throw new Error({json.dumps(second)});"
+        elif case == "undefined":
+            script += "return undefined;"
+        elif case == "large":
+            script += 'console.log("x".repeat(50000)); return ' + json.dumps(final)
+        else:
+            script += f"console.log({json.dumps(second)}); return {json.dumps(final)};"
+        requests = []
+
+        async def stream(request):
+            requests.append(request)
+            if len(requests) == 1:
+                events = _tool_call("exec_cell", random_id("call"), {"code": script})
+            elif len(requests) == 2 and case in ("running", "preparing"):
+                launch, = (m for m in request.compiled_input.messages if m.role is MessageRole.TOOL_RESULT)
+                fields = _native_fields(text_part_values(launch.content)[0])
+                if case == "preparing":
+                    assert waiting.is_set()
+                gate.set()
+                (tmp_path / "release-cell").touch()
+                events = _tool_call("manage_cell", random_id("call"), {
+                    "target": fields["target"], "action": "wait", "yield_time_ms": 30000,
+                })
+            else:
+                events = _text("done")
+            for event in events:
+                yield event
+
+        core, host = await _open_test_session(
+            tmp_path=tmp_path, model=CallbackScriptedKernelModel(stream),
+            postgres_dsn=stage2_migrated_postgres_database.runtime_dsn,
+            monkeypatch=monkeypatch,
+        )
+
+        async def prepare(lease):
+            if lease.record_sequence == 2:
+                waiting.set()
+                await gate.wait()
+            return await host._prepare_cell_output_content(lease)
+
+        if case == "preparing":
+            host._code_mode.set_output_preparer(prepare, quote=host._quote_cell_output_content)
+        try:
+            await host.run_turn(PromptContent.text("run"), command_id=random_id("command"),
+                                requested_permission_mode=PermissionMode.BYPASS_PERMISSIONS)
+            trace = _tool_trace(host)
+            (launch,) = (r["result"] for r in trace if r["tool_name"] == "exec_cell")
+            meta = launch["meta"]
+            assert meta["status"] == "SUCCESS"
+            assert meta["cell_status"] == {"running":"running", "failure":"failed"}.get(case, "completed")
+            content = launch["content"]
+            assert content[1] == {"type":"text", "value":first}
+            if case in ("preparing", "running"):
+                assert len(content) == 2
+                (wait,) = (r["result"] for r in trace if r["tool_name"] == "manage_cell")
+                assert wait["meta"]["cell_status"] == "completed"
+                assert wait["target"] == launch["target"]
+                async with asyncio.timeout(10):
+                    while True:
+                        rows = await asyncio.to_thread(_formal_cell_rows, host)
+                        if len(rows) >= 2 and all(row["status"] == "CONSUMED" for row, _ in rows):
+                            break
+                        await asyncio.sleep(.01)
+                assert [(row["source_record_sequence"], record["kind"], record["text"])
+                        for row, record in rows] == [(2, "log", second), (3, "return", final)]
+            else:
+                assert not _formal_cell_rows(host)
+                if case == "failure":
+                    assert json.loads(content[3]["value"])["message"] == second
+                elif case == "large":
+                    from pulsara_agent.conversation_kernel.native_tool_delivery import tool_result_segments
+                    from pulsara_agent.conversation_kernel.tool_outputs import PostgresToolOutputReadPort
+                    assert content[-1]["value"] == final
+                    port = PostgresToolOutputReadPort(host.repository.connection_provider,
+                        session_id=host.session_id, workspace_id=host.workspace.workspace_key)
+                    decision, = requests[1].compiled_input.tool_result_decisions
+                    saved = port.read_result({"kind":"SESSION_ENTRY", "entry_id":decision.result_entry_id})
+                    page = port.select_native_page(saved, position=(0,0))
+                    pages = []
+                    while True:
+                        pages.append(page.body)
+                        if not page.next:
+                            break
+                        continuation = port.read_native_page(page.next)
+                        page = port.select_native_page(continuation.source, position=continuation.position)
+                    assert len(pages) > 1
+                    assert "".join(pages) == "".join(seg.text for seg in tool_result_segments(launch))
+                else:
+                    assert len(content) == 2
+        finally:
+            gate.set()
+            (tmp_path / "release-cell").touch()
             await core.shutdown()
 
     asyncio.run(run())

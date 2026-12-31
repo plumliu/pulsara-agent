@@ -10,7 +10,7 @@ ROOT 在 `bypass-permissions` 模式下可执行三个原生控制工具 exec_ce
 
 提交一个独立 JavaScript 脚本。接纳后默认等待最多 2 秒，返回 CELL Target 和观察到的脚本状态。只有脚本仍在排队或运行、后续步骤又依赖其结束时，才需要用 manage_cell 等待。
 
-每次调用使用独立的 JS 变量，支持顶层 await。console.log 和非 undefined 的顶层 return 通过 steer 独立交付。桌面操作使用第 1.6 节的全局对象 `computer`。
+每次调用使用独立的 JS 变量，支持顶层 await。用顶层 return 返回最终值，用 console.log 记录进度。先读启动结果中的 content，后续输出由 steer 追加。桌面操作使用第 1.6 节的全局对象 `computer`。
 
 ### 1.2 最简参数表
 
@@ -22,7 +22,7 @@ ROOT 在 `bypass-permissions` 模式下可执行三个原生控制工具 exec_ce
 
 target 只接受 {kind:"PATH",path:string}，path 为非空字符串。路径解析和访问沿文件读取规则，支持工作区相对路径、绝对路径及 ~。两种源码分支严格互斥，都可传入 yield_time_ms。拒绝 null、其他 Target kind 或额外字段。
 
-脚本结束和已有输出入队共用这一次等待。两者都完成时即可提前返回，无需等待模型读取或所有工具效果结清。与 manage_cell wait 一样，30 秒上限只限制本次观察占用的时间。到期时返回实际状态，未完成的脚本和输出交付继续进行。
+脚本结束和已有输出准备共用这一次等待。两者都完成时即可提前返回，无需等待模型读取或所有工具效果结清。与 manage_cell wait 一样，30 秒上限只限制本次观察占用的时间。到期时返回实际状态，未完成的脚本和输出交付继续进行。
 
 ```typescript
 type ExecCellPathTarget = {kind: "PATH"; path: string};
@@ -42,9 +42,9 @@ type ExecCellArgs =
 | meta.status | SUCCESS／ERROR／CANCELLED，表示本次启动调用的实际结算 |
 | meta.cell_status | 成功时观察到的脚本状态，取值为 queued、running、completed、failed、terminated |
 | meta.pending_calls | 成功时观察到的尚未结清的脚本工具调用数量 |
-| content | 成功时为空数组，失败或取消时用文字项说明原因 |
+| content | 成功时按产生顺序包含已准备好的输出，无输出时为 []。启动失败或取消时用文字项说明原因 |
 
-SUCCESS 只确认接纳。脚本在等待期间失败时，meta.status 仍为 SUCCESS，meta.cell_status 为 failed。脚本诊断随输出独立交付。completed 表示 JS 正常结束，实际操作效果仍需核对。
+SUCCESS 只确认接纳。脚本在等待期间失败时，meta.status 仍为 SUCCESS，meta.cell_status 为 failed。诊断沿用相同的输出规则。completed 表示 JS 正常结束，实际操作效果仍需核对。
 
 ```typescript
 interface ExecCellTarget {
@@ -60,7 +60,7 @@ interface ExecCellTextPart {
 interface ExecCellSuccess {
   target: ExecCellTarget;
   meta: {status: "SUCCESS"; cell_status: QueryCellState; pending_calls: number};
-  content: [];
+  content: (ExecCellTextPart | {type: "image"; value: {kind: "IMAGE_REF"; image_ref: string}})[];
 }
 
 interface ExecCellFailure {
@@ -103,7 +103,10 @@ type ExecCellResult = ExecCellSuccess | ExecCellFailure;
 {
   "target": {"kind": "CELL", "cell_id": "cell:<ID>"},
   "meta": {"status": "SUCCESS", "cell_status": "completed", "pending_calls": 0},
-  "content": []
+  "content": [
+    {"type": "text", "value": "[log 1]\n"},
+    {"type": "text", "value": "检查完成"}
+  ]
 }
 ```
 
@@ -113,20 +116,22 @@ type ExecCellResult = ExecCellSuccess | ExecCellFailure;
 observed_at_utc: <实际观察时间>
 observation_duration_microseconds: <实际调用耗时>
 
-target: {"kind":"CELL","cell_id":"cell:<ID>"}
-
 meta:
   status: SUCCESS
-  cell_status: completed
-  pending_calls: 0
 
-content: []
+content:
+{
+  "meta": {"cell_status": "completed", "pending_calls": 0, "status": "SUCCESS"},
+  "target": {"cell_id": "cell:<ID>", "kind": "CELL"}
+}
+[log 1]
+检查完成
 
 tool_result: <本次完整启动结果的导出 Target>
 next: null
 ```
 
-上面的直接提交示例另产生一条“检查完成”的 Cell 输出。它通过 steer 独立交付，与启动结果之间没有显示顺序保证。
+上述输出已经包含在启动结果内，不再生成额外的会话输入。
 
 文件读取失败，且错误结果已保存并完整交付时：
 
@@ -145,7 +150,13 @@ next: null
 
 ### 1.5 启动结果、steer 与错误边界
 
-exec_cell 返回本次等待结束时取得的状态。脚本内部工具返回值保留在 JS 中。console.log 和非 undefined 的顶层 return 沿 Cell 输出队列主动交给 ROOT。启动和等待均不消费或重复交付输出。
+脚本内工具的完整业务值留在 JS。每次 console.log 产生一条记录，可调用多次。非 undefined 的顶层 return 产生最后一条值，null、false、0 和空串均保留。抛错保留已产生的日志并追加诊断。主动重复输出相同的值会得到多条记录。
+
+exec_cell 在同一时点冻结状态和已准备好的连续输出。即使状态为 running，已有的记录也随工具结果返回。每条记录先写一个文字项标明 [log 1]、[return]、[diagnostic] 或 [tool_result]，再按原顺序写入文字和图片项。第一条以外的标签前加换行，标签后加换行。log 使用本 Cell 的记录序号。标签仅供展示，正文不参与来源判定。
+
+到期时仍在准备的记录及后续记录按原序号逐条进入会话队列。yield_time_ms 为 0 时全部走队列。每条记录只归属一个渠道，只有队列中的记录可以作为 steer 或后续输入。工具结果存储或交付失败不能把它另发为 steer。query_cells 和 manage_cell 均不重发输出。
+
+例如先打印 A、B，等待外部操作后打印 C 并返回 D。若本次等待在 B 准备好后到期，content 包含 [log 1] A 和 [log 2] B。之后会话依次收到第 3 条 log C 和第 4 条 return D。
 
 保留现有异常诊断及晚到结果补发路径：非显式停止时，脚本异常结束等原因使已提交工具的结果未能交付 JS，仍沿原 Cell 输出链路将相应结果交给 ROOT，便于继续处理已发生的业务。这是既有异常路径，不扩展为正常调用自动输出全部中间值，不把晚到结果伪装为脚本成功 return。显式 stop 和 Host 关闭仍按现有规则抑制补发，不新增恢复任务、工具重做或输出读取入口。
 
@@ -409,7 +420,7 @@ next: null
 
 ### 3.1 用途与最简参数
 
-wait 等待指定 Cell 进入终态，或在本次等待期限到达时返回实际状态。已有本会话保存的终态时直接返回。stop 停止当前 Host 持有的 Cell 的后续 JS 执行和工具提交。源码用 query_cells 读取，Cell 输出通过会话输入队列独立交付。
+wait 等待指定 Cell 进入终态，或在本次等待期限到达时返回实际状态。已有本会话保存的终态时直接返回。stop 停止当前 Host 持有的 Cell 的后续 JS 执行和工具提交。源码用 query_cells 读取，等待或停止不消费 Cell 输出。
 
 | 参数 | 类型 | 必填与默认 | 明确含义 |
 | --- | --- | --- | --- |
@@ -453,12 +464,13 @@ stop 等待的是 Cell 的终态，不等待所有已派发工具都完成业务
 
 例如脚本正在等待写文件时停止，文件是否仍被创建由写入的实际阶段决定；已经创建的文件保留。随后尚未执行的 console.log 和下一次工具调用不再运行，不能把停止成功说明成“文件写入已撤销”。
 
-### 3.4 停止对各阶段 steer 输出的影响
+### 3.4 停止对各阶段输出的影响
 
 | 输出所处阶段 | 保持的当前语义 |
 | --- | --- |
 | 尚未执行的 console.log 或尚未产生的顶层 return 输出 | 不再产生 |
-| 输出已产生，仍在 Cell 缓冲中，尚未进入 ROOT 输入队列 | 丢弃，不再交付 |
+| 已交给启动结果的记录 | 保留并随已接纳的启动调用结算 |
+| 输出已产生，仍在 Cell 缓冲中，尚未移交 | 丢弃，不再交付 |
 | 正在移交队列，是否入队成功尚待确认 | 沿既有接纳确认路径按真实结果结算；未确认前不能声称已撤回，不因 stop 提前销毁确认所需内容 |
 | 已成功进入 ROOT 输入队列 | stop 不撤回，继续沿既有队列消费、取消或拒绝规则处理 |
 | 已进入会话或已经交给模型 | 保留，不改写已有上下文 |
@@ -641,6 +653,6 @@ wait 与 query_cells 共用本会话的终态查询。重复 stop 时，Host 仍
 
 ## 5. 当前执行工作集
 
-Code Mode 当前物理 profile 为每 Cell 32MiB 在途数据、Host 合计 128MiB，最多四个活动 QuickJS VM；每个 VM 的 guest heap 为 64MiB。额度覆盖源码、参数、待返回传输和尚未确认入队的输出；图片先读全局资产 metadata 预留同一额度，再加载实际 payload。它们约束同时占用，不限制累计输出、调用次数、任务历史或脚本寿命；没有余量时明确报告实际资源失败，不能截断成功返回或偷偷分页。
+Code Mode 当前物理 profile 为每 Cell 32MiB 在途数据、Host 合计 128MiB，最多四个活动 QuickJS VM；每个 VM 的 guest heap 为 64MiB。额度覆盖源码、参数、待返回传输和尚在准备、等待启动结果冻结或尚未确认入队的输出；图片先读全局资产 metadata 预留同一额度，再加载实际 payload。它们约束同时占用，不限制累计输出、调用次数、任务历史或脚本寿命；没有余量时明确报告实际资源失败，不能截断成功返回或偷偷分页。
 
-接纳确认、永久拒绝与停止释放原 reservation；未知接纳结果保留原输出直至确认。完整 JS 返回与 ROOT 独立 steer 交付保持分离。资源实验和实测峰值见[统一交付合同第 9.1 节](../archived_docs/PULSARA_UNIFIED_TOOL_RESULT_DELIVERY_AND_PAGINATION_HARD_CUT_DRAFT.zh.md#91-code-mode-的执行内存与暂存数据)。
+启动结果冻结后释放对应的在途预留。队列路径在接纳确认、永久拒绝或停止时释放，接纳结果未知时保留原输出直至确认。资源实验和实测峰值见[统一交付合同第 9.1 节](../archived_docs/PULSARA_UNIFIED_TOOL_RESULT_DELIVERY_AND_PAGINATION_HARD_CUT_DRAFT.zh.md#91-code-mode-的执行内存与暂存数据)。

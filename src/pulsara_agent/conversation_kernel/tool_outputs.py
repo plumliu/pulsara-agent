@@ -250,8 +250,7 @@ def prepare_native_tool_observation(repository, guard, *, workspace_id: str,
             return bind_native_observation(page,observed_at=row["observed_at"],
                 duration_microseconds=row["observation_duration_microseconds"],
                 continuation=row["result_entry_id"] != page.source_entry_id)
-        page, _pending = native_tool_observation_in_connection(connection, row, supports_images=supports_images)
-        return page
+        return native_tool_observation_in_connection(connection, row, supports_images=supports_images)
 
 
 def project_native_settlement(settlement, page):
@@ -284,7 +283,6 @@ def native_tool_observation_in_connection(connection, result, *, supports_images
                 start=NativeResultPosition.parse(start), value=source.value, error=error)
     else:
         page = native_tool_page_in_connection(connection, session_id=session_id, source=source, projection=projection)
-    page = bind_native_observation(page, observed_at=result["observed_at"],
+    return bind_native_observation(page, observed_at=result["observed_at"],
         duration_microseconds=result["observation_duration_microseconds"],
-        continuation=result["result_entry_id"] != source_id)
-    return page, projection is None
+        continuation=result["result_entry_id"] != source_id, projection_pending=projection is None)
