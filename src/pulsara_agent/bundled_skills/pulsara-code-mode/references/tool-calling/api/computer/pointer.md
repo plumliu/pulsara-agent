@@ -62,13 +62,12 @@ clipboard and requires nonempty text and a verified receiving focus.
 text. `"html"` supplies HTML and a text representation. `"md"` pastes Markdown source.
 
 ```js
-const result = await computer.paste("<b>April</b>", {
+return await computer.paste("<b>April</b>", {
   format:"html", expectFocus:{role:"textArea", name:"Notes"}
 })
-return {effect:result.meta.effect, content:(await computer.observe()).content}
 ```
 
-macOS can attempt restoration while it owns the write. Windows may leave the new content in place.
-Check `meta.effect.clipboard` and `consumed`. A failed paste can change the clipboard.
-If consumption is unknown, inspect the target before deciding what to do. Never automatically
-paste again. Avoid copy shortcuts or shell clipboard writes for verification, as they replace user data.
+Restoration is best effort. `meta.effect.clipboard` describes the clipboard, even on error.
+After dispatch, only `meta.effect.consumed === true` confirms target receipt. Otherwise inspect
+the target with `computer.observe()` or a read-only check, even on `SUCCESS`. Never paste again
+automatically or overwrite the clipboard to verify.

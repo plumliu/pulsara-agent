@@ -45,7 +45,14 @@ def _action(method: str, reply: dict, target: dict | None = None) -> Answer:
         raise Problem("未收到可靠的动作结算。请核实当前状态，不要自动重试。")
     messages = notes(reply)
     if effect["dispatch"] == "sent":
-        if "valueMatches" in effect:
+        if method == "paste":
+            summary = (
+                "已确认目标接收粘贴内容。"
+                if effect.get("consumed") is True
+                else "粘贴已派发，效果未确认。请先核实目标内容，勿重复粘贴。"
+            )
+            messages.insert(0, summary)
+        elif "valueMatches" in effect:
             match = effect["valueMatches"]
             if match is True:
                 messages.append("控件当前值与写入值一致。")
@@ -55,8 +62,6 @@ def _action(method: str, reply: dict, target: dict | None = None) -> Answer:
                 )
             else:
                 messages.append("已派发，无法读回控件值。请先核对结果。")
-        elif method == "paste" and effect.get("consumed") is True:
-            messages.append("已确认目标接收粘贴内容。")
         elif (
             method
             in {
@@ -68,7 +73,6 @@ def _action(method: str, reply: dict, target: dict | None = None) -> Answer:
                 "setValue",
                 "typeText",
                 "pressKey",
-                "paste",
             }
             and not messages
         ):

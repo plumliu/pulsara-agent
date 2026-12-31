@@ -430,13 +430,25 @@ class Call:
         )
 
     def enrich(self, answer: Answer) -> None:
-        if self.system_dialog:
-            answer.meta["systemDialog"] = True
-            hint = "检测到系统提示窗口，可能需要用户确认。若操作停滞，请交接用户核对，勿重复提交。"
+        def add_hint(hint: str) -> None:
             if answer.content and answer.content[0]["type"] == "text":
                 answer.content[0]["value"] += "\n" + hint
             else:
                 answer.content.append(text(hint))
+
+        if self.method == "paste" and self.effect:
+            clipboard = self.effect.get("clipboard")
+            if clipboard == "changedExternally":
+                add_hint("剪贴板已变更，已保留新内容。")
+            elif clipboard == "unknown":
+                add_hint("无法确认原剪贴板是否已恢复。")
+            elif clipboard == "replaced":
+                add_hint("原剪贴板未恢复。")
+        if self.system_dialog:
+            answer.meta["systemDialog"] = True
+            add_hint(
+                "检测到系统提示窗口，可能需要用户确认。若操作停滞，请交接用户核对，勿重复提交。"
+            )
         if self.runtime.held:
             answer.meta["held"] = self.runtime.held
         if self.interference:

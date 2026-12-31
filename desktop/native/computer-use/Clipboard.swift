@@ -117,25 +117,31 @@ struct PasteEvidence {
     }
   }
 
-  private func checkOwnership(_ count: Int, marker: Bool = true) throws {
+  private func ownsClipboard(_ count: Int, marker: Bool = true) -> Bool {
     guard board.changeCount == count,
       !marker || (board.data(forType: Self.marker) == request && board.changeCount == count)
     else {
       outcome = "changedExternally"
-      throw NativeError("interference", "Clipboard ownership changed. The new contents were left alone. Check the target before continuing.",
+      return false
+    }
+    return true
+  }
+
+  private func checkOwnership(_ count: Int, marker: Bool = true) throws {
+    guard ownsClipboard(count, marker: marker) else {
+      throw NativeError("interference", "Paste interrupted before dispatch completed.",
                         meta: ["interference": ["unknown"]])
     }
   }
 
-  private func restore(_ saved: [NSPasteboardItem], count: Int, published: Bool) throws {
-    try checkOwnership(count, marker: published)
+  // Cleanup owns only the clipboard outcome, never the dispatch result or its error.
+  private func restore(_ saved: [NSPasteboardItem], count: Int, published: Bool) {
+    guard outcome != "changedExternally", ownsClipboard(count, marker: published) else { return }
     outcome = "unknown"
     let cleared = board.prepareForNewContents(with: .currentHostOnly)
-    try checkOwnership(cleared, marker: false)
-    guard saved.isEmpty || board.writeObjects(saved) else {
-      throw NativeError("native_error", "The previous clipboard could not be restored. Check the clipboard and the target.")
-    }
-    try checkOwnership(cleared, marker: false)
+    guard ownsClipboard(cleared, marker: false) else { return }
+    let restored = saved.isEmpty || board.writeObjects(saved)
+    guard ownsClipboard(cleared, marker: false), restored else { return }
     outcome = "restored"
   }
 
@@ -159,45 +165,39 @@ struct PasteEvidence {
     outcome = "unknown"
     try checkOwnership(count, marker: false)
     let published = board.writeObjects([item])
-    do {
-      guard published else { throw NativeError("native_error", "Clipboard write failed. No paste was sent.") }
-      outcome = "replaced"
-      try checkOwnership(count)
-      try await dispatch { try self.checkOwnership(count) }
-      // Spec §6.2 limits temporary clipboard occupation after dispatch to the
-      // DSH macOS read window. Never retry a delayed or unobservable paste.
-      let clock = ContinuousClock()
-      let deadline = clock.now.advanced(by: .seconds(1))
-      while true {
-        // AppKit may deliver the promised-data callback on this main thread.
-        // A synchronous AX query can then block on the app waiting for those
-        // same bytes. Monitor desktop control and clipboard ownership without
-        // calling into the receiver until a reader has obtained the data.
-        try monitor()
-        try checkOwnership(count)
-        let supplied = provider.read
-        if supplied == false {
-          throw NativeError("native_error", "A clipboard reader could not obtain the data. Check the target before continuing.")
-        }
-        if supplied == true {
-          try check()
-          if confirmed() {
-            consumed = true
-            break
-          }
-        }
-        if clock.now >= deadline {
-          guard supplied == true else {
-            throw NativeError("native_error", "Paste sent, but no clipboard read was observed. A delayed paste may still run. Inspect the target before continuing.")
-          }
-          break
-        }
-        try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(20))))
+    defer { restore(saved, count: count, published: published) }
+    guard published else { throw NativeError("native_error", "Clipboard write failed. No paste was sent.") }
+    outcome = "replaced"
+    try checkOwnership(count)
+    try await dispatch { try self.checkOwnership(count) }
+
+    // Once the whole gesture was sent, a new owner ends observation and
+    // restoration. Neither clipboard ownership nor a read proves consumption.
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: .seconds(1))
+    while true {
+      // The receiver may be waiting for a promised-data callback on this
+      // thread. Avoid synchronous AX queries until a reader has the bytes.
+      try monitor()
+      let supplied = provider.read
+      if supplied == false {
+        throw NativeError("native_error", "A clipboard reader could not obtain the data.")
       }
-    } catch {
-      try restore(saved, count: count, published: published)
-      throw error
+      guard ownsClipboard(count) else { return }
+      if supplied == true {
+        try check()
+        if confirmed() {
+          consumed = true
+          return
+        }
+      }
+      if clock.now >= deadline {
+        guard supplied == true else {
+          throw NativeError("native_error", "No clipboard read was observed. A delayed paste may still run.")
+        }
+        return
+      }
+      try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(20))))
     }
-    try restore(saved, count: count, published: published)
   }
 }

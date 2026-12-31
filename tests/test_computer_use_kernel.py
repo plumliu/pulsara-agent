@@ -415,6 +415,103 @@ class _Desktop:
 
 
 @pytest.mark.postgres
+def test_paste_settles_once_per_input_independently_of_clipboard_restoration(
+    tmp_path, monkeypatch, stage2_migrated_postgres_database
+):
+    # Distinct inputs exercise both the resolved value and ToolError.result in one Cell.
+    cases = [
+        ("sent", None, "changedExternally", None),
+        ("sent", True, "changedExternally", None),
+        ("sent", None, "unknown", None),
+        ("sent", None, "restored", None),
+        ("none", None, "changedExternally", "interference"),
+        ("partial", None, "changedExternally", "interference"),
+        ("sent", None, "unknown", "wrong_focus"),
+    ]
+    inputs = []
+
+    class Desktop(_Desktop):
+        async def request(self, *, method, data, **kwargs):
+            if method != "paste":
+                return await super().request(method=method, data=data, **kwargs)
+            inputs.append(data["text"])
+            dispatch, consumed, clipboard, error = cases[int(data["text"])]
+            effect = {
+                "dispatch": dispatch,
+                "via": "clipboard",
+                "consumed": consumed,
+                "clipboard": clipboard,
+                "pointerMoved": False,
+                "foregroundChanged": None,
+            }
+            reply = {"ok": error is None, "held": [], "effect": effect}
+            if error:
+                reply["error"] = {"code": error, "message": "Input interrupted."}
+            return reply
+
+    code = (
+        f"const count = {len(cases)};"
+        + """
+const {target} = await computer.select("Fixture");
+const results = [];
+for (let i = 0; i < count; ++i) {
+  try { results.push({value:await computer.paste(String(i)), threw:false}); }
+  catch (e) { results.push({value:e.result, threw:true}); }
+}
+return JSON.stringify({target,results});
+"""
+    )
+
+    async def stream(request):
+        events = (
+            _tool_call(
+                "exec_cell", random_id("call"), {"code": code, "yield_time_ms": 0}
+            )
+            if len(model.requests) == 1
+            else _text("done")
+        )
+        for event in events:
+            yield event
+
+    model = CallbackScriptedKernelModel(stream)
+
+    async def scenario():
+        monkeypatch.setenv("PULSARA_HOME", str(tmp_path / "home"))
+        core, session = await _open_test_session(
+            tmp_path=tmp_path,
+            monkeypatch=monkeypatch,
+            model=model,
+            computer_host=Desktop(partial=False),
+            postgres_dsn=stage2_migrated_postgres_database.runtime_dsn,
+        )
+        try:
+            await session.run_turn(
+                PromptContent.text("Paste samples"), requested_permission_mode=BYPASS
+            )
+            (record,) = await _settled_formal_records(session, expected=1)
+            assert record["kind"] == "return", record
+            observed = json.loads(record["text"])
+            assert inputs == list(map(str, range(len(cases))))
+            for result, case in zip(observed["results"], cases, strict=True):
+                dispatch, consumed, clipboard, error = case
+                value = result["value"]
+                assert result["threw"] is (error is not None)
+                assert value["target"] == observed["target"]
+                assert value["meta"]["status"] == ("ERROR" if error else "SUCCESS")
+                effect = value["meta"]["effect"]
+                assert effect["dispatch"] == dispatch and effect["consumed"] is consumed
+                assert effect["clipboard"] == clipboard
+                assert (
+                    value["content"][0]["type"] == "text"
+                    and value["content"][0]["value"]
+                )
+        finally:
+            await core.shutdown()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.postgres
 @pytest.mark.parametrize(
     "case,expected",
     [

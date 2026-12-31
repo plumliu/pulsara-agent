@@ -209,7 +209,6 @@ extension Driver {
     let path = route == "direct" ? "CGEvent.postToPid" : "CGEvent.post(cgSessionEventTap)"
     var effect: JSON = ["dispatch": "none", "via": paste ? "clipboard" : route,
                         "path": paste ? "NSPasteboard + Command-V via \(path)" : path]
-    var clipboard: MacClipboard?
     if paste {
       effect["clipboard"] = "unchanged"
       effect["consumed"] = NSNull()
@@ -312,7 +311,10 @@ extension Driver {
         try recheck()
         let evidence = PasteEvidence(focus: initial.control, insertion: content.text)
         let transaction = MacClipboard(.general, requestID: requestID)
-        clipboard = transaction
+        defer {
+          effect["clipboard"] = transaction.outcome
+          if let consumed = transaction.consumed { effect["consumed"] = consumed }
+        }
         try await transaction.paste(content, monitor: check, check: recheck, dispatch: { owned in
           try await gesture(keys, hold: 8) {
             guard try MacKey.pasteKey().code == key.code else {
@@ -321,24 +323,12 @@ extension Driver {
             try owned()
           }
         }, confirmed: { evidence?.confirmed(initial.control) == true })
-        effect["clipboard"] = transaction.outcome
-        if let consumed = transaction.consumed { effect["consumed"] = consumed }
       default: throw NativeError.invalid
       }
-      var result: JSON = ["effect": effect]
-      if paste && clipboard?.consumed == nil {
-        result["warnings"] = ["A clipboard reader requested data. Target consumption is unconfirmed. Inspect the target before continuing."]
-      }
-      return result
+      return ["effect": effect]
     } catch {
-      if let clipboard {
-        effect["clipboard"] = clipboard.outcome
-        if let consumed = clipboard.consumed { effect["consumed"] = consumed }
-      }
       let failure = (error as? NativeError) ?? .cancelled
-      let dispatched = effect["dispatch"] as? String != "none"
-      let context = dispatched ? "Input was submitted. Do not resend before checking the target. " : ""
-      throw NativeError(failure.code, context + failure.message, meta: failure.meta).withEffect(effect)
+      throw failure.withEffect(effect)
     }
   }
 }

@@ -260,18 +260,49 @@ import Carbon.HIToolbox
   precondition(attempts == 1 && moved.consumed == nil && moved.outcome == "restored")
   precondition(board.string(forType: .string) == original)
 
-  let copied = transaction()
-  attempts = 0
-  do {
+  // Losing ownership after dispatch ends the wait, including when a clipboard
+  // reader has already requested bytes without a verifiable control change.
+  for readBeforeCopy in [false, true] {
+    let copied = transaction()
+    attempts = 0
     try await copied.paste(content, monitor: {
       board.clearContents()
       precondition(board.setString("newer copy", forType: .string))
     }, check: {}, dispatch: { owned in
       try owned()
       attempts += 1
+      if readBeforeCopy { precondition(board.string(forType: .string) == content.text) }
     }, confirmed: { preconditionFailure("Confirmed a paste after losing ownership") })
-    preconditionFailure("Overwrote the newer clipboard during the read wait")
-  } catch let error as NativeError { precondition(error.code == "interference") }
-  precondition(attempts == 1 && copied.consumed == nil && copied.outcome == "changedExternally")
-  precondition(board.string(forType: .string) == "newer copy")
+    precondition(attempts == 1 && copied.consumed == nil && copied.outcome == "changedExternally")
+    precondition(board.string(forType: .string) == "newer copy")
+  }
+
+  let confirmed = transaction()
+  attempts = 0
+  try await confirmed.paste(content, monitor: {}, check: {}, dispatch: { owned in
+    try owned()
+    attempts += 1
+    precondition(board.string(forType: .string) == content.text)
+  }, confirmed: {
+    board.clearContents()
+    precondition(board.setString("after confirmation", forType: .string))
+    return true
+  })
+  precondition(attempts == 1 && confirmed.consumed == true && confirmed.outcome == "changedExternally")
+  precondition(board.string(forType: .string) == "after confirmation")
+
+  let cancelled = transaction()
+  attempts = 0
+  do {
+    try await cancelled.paste(content, monitor: {}, check: {}, dispatch: { owned in
+      try owned()
+      attempts += 1
+      board.clearContents()
+      precondition(board.setString("during cancellation", forType: .string))
+      throw NativeError.cancelled
+    }, confirmed: { false })
+    preconditionFailure("Clipboard change masked cancellation")
+  } catch let error as NativeError { precondition(error.code == "cancelled") }
+  precondition(attempts == 1 && cancelled.consumed == nil && cancelled.outcome == "changedExternally")
+  precondition(board.string(forType: .string) == "during cancellation")
 }
