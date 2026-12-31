@@ -52,9 +52,7 @@ async def wait_for(call: Call, condition: dict, options: dict) -> Answer:
             if "foreground" in condition:
                 target = call.inventory.window_target(condition["foreground"])
                 listing = await windows(call, [target["instanceId"]])
-                listing.rows = [
-                    w for w in listing.rows if w["windowId"] == target["windowId"]
-                ]
+                listing.rows = [w for w in listing.rows if w["target"] == target]
                 if listing.complete and not listing.rows:
                     raise Problem("等待的前台窗口已关闭。请重新查询窗口。")
                 if listing.rows:
@@ -63,6 +61,8 @@ async def wait_for(call: Call, condition: dict, options: dict) -> Answer:
             else:
                 filters = dict(condition["window"])
                 ids = await instances(call, filters.pop("app", None), allow_empty=True)
+                # The selected window supplies the search scope, not the match.
+                call.target = None
                 listing = await windows(call, ids, filters)
                 satisfied = _satisfied(listing.rows, listing.complete, test)
             complete = listing.complete

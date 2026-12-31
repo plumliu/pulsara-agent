@@ -12,6 +12,17 @@ private func expectWindowFailure(_ code: String, _ operation: () throws -> Void)
 
 // No launch, enumeration of the user's apps, input, permissions or screen capture.
 @MainActor func testWindows() async throws {
+  // Only a visible surface owned by a system broker can provide this hint.
+  var dialog: JSON = [
+    kCGWindowOwnerPID as String: pid_t(42), kCGWindowAlpha as String: CGFloat(1),
+    kCGWindowBounds as String: CGRect(x: -200, y: 0, width: 170, height: 110).dictionaryRepresentation,
+  ]
+  precondition(MacApplication.promptBroker("com.apple.UserNotificationCenter"))
+  precondition(!MacApplication.promptBroker("com.apple.systempreferences"))
+  precondition(DesktopState.isDialogSurface(dialog, brokers: [42]))
+  precondition(!DesktopState.isDialogSurface(dialog, brokers: [10]))
+  dialog[kCGWindowAlpha as String] = CGFloat(0)
+  precondition(!DesktopState.isDialogSurface(dialog, brokers: [42]))
   // A disconnected capture service may never call back. Cancellation must
   // allow the next command to finish without waiting for that old reply.
   var late: (@Sendable (Int?, Error?) -> Void)?

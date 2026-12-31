@@ -1,6 +1,6 @@
 # `tools.exec_process(args)`
 
-Start a shell command and observe its complete available public output. meta.status SUCCESS means the observation succeeded. Check meta.process_status and meta.exit_code for the command outcome. RUNNING has exit_code null. EXITED reports the exit code, with 0 indicating a successful exit. Interpret nonzero codes according to the command. A PROCESS Target supports later metadata queries and wait/write/control. Initial wait does not limit process lifetime. Native NEXT reads a frozen result. JS returns the full observation.
+Start a shell command and observe its complete available public output. meta.status SUCCESS means the observation succeeded. Check meta.process_status and meta.exit_code for the command outcome. For RUNNING (exit_code null), keep target and use manage_process to wait or send input. For EXITED, 0 indicates success. Interpret nonzero codes according to the command. Initial wait does not limit process lifetime. Native NEXT reads a frozen result. JS returns the full observation.
 
 ```ts
 export type ExecProcessSuccess =

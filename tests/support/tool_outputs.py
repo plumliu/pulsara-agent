@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 from time import monotonic
+import yaml
 from pulsara_agent.identity import random_id
 from pulsara_agent.llm.input import FrozenPromptContent
 from pulsara_agent.conversation_kernel.blob import CanonicalContentPublisher
@@ -18,6 +19,12 @@ from tests.support.model_config import acquire_bound_test_writer, start_test_roo
 
 def _name(kind):
     return random_id(kind)
+
+
+def native_page_parts(text):
+    """Decode the metadata and keep even header-shaped user content intact."""
+    header, content = text.split("\ncontent:\n", 1)
+    return yaml.safe_load(header), content.rsplit("\ntool_result: ", 1)[0]
 
 
 def reassemble_split_object(pages):

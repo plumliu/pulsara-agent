@@ -238,7 +238,19 @@ def _describe(node: dict, *, details: bool, show_window: bool) -> str:
         parts.append(f"window={node['windowId'] or '?'}")
     if node["bounds"] is not None:
         parts.append(f"bounds={_rect(node['bounds'])}")
+    passive_label = (
+        role == "text"
+        and node.get("selectionWritable") is False
+        and not node.get("selectedText")
+        and node.get("selection") in (None, {"location": 0, "length": 0})
+    )
     for key in _TEXT:
+        if (
+            not details
+            and passive_label
+            and key in ("selectionWritable", "selection", "selectedText")
+        ):
+            continue
         if node.get(key) is not None:
             parts.append(f"{key}={_literal(node[key])}")
     if details:
@@ -262,6 +274,11 @@ def _full_row(index: int, parent: int | None, depth: int, body: str) -> str:
     return "  " * depth + row
 
 
+# A missing windowId inherits the selected window. Explicit null means
+# the native reader could not establish ownership. Never diff across these.
+_SELECTED_WINDOW = object()
+
+
 def _comparable(nodes: list[dict], base: list[dict], previous: dict[int, int]) -> bool:
     # A native element may have at most one row in either sample. Never
     # assume continuity from a reused ordinal, equal title or geometry.
@@ -273,7 +290,8 @@ def _comparable(nodes: list[dict], base: list[dict], previous: dict[int, int]) -
             and type(old) is int
             and 1 <= index <= len(nodes)
             and 1 <= old <= len(base)
-            and nodes[index - 1]["windowId"] == base[old - 1]["windowId"]
+            and nodes[index - 1].get("windowId", _SELECTED_WINDOW)
+            == base[old - 1].get("windowId", _SELECTED_WINDOW)
             for index, old in previous.items()
         )
     )
@@ -300,9 +318,11 @@ def render_tree(
         index, parent = node["index"], node["parent"]
         depth = 0 if parent is None else depths[parent] + 1
         depths.append(depth)
-        # The heading identifies a selected window. An application root has
-        # no window, so all its window-owned rows carry their full window ID.
-        show_window = node["windowId"] != nodes[0]["windowId"]
+        # A subtree in app scope can start at a window-owned node. Its
+        # window isn't in the application heading, even for the root row.
+        show_window = "windowId" in node and (
+            node["windowId"] is not None or "windowId" not in nodes[0]
+        )
         body = _describe(node, details=details, show_window=show_window)
         full.append(_full_row(index, parent, depth, body))
         if not base_nodes or not previous:

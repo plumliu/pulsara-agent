@@ -15,9 +15,9 @@ Verify the document, then reuse the selection. A complete tree may omit custom-d
 If the content area looks empty, `return await computer.observe({tree:false,screenshot:true})`
 before acting. If capture is unavailable and menus cannot locate the target, report the
 blocker. Do not guess coordinates, overwrite the clipboard or restart apps to work around it.
-Await dependent steps in order. A successful action can have empty `content`.
-`meta.effect.dispatch` describes submission. For delayed changes prefer [waitFor](search.md)
-with an observable condition. Verify the actual outcome in the app.
+Await dependent steps in order. `meta.effect.dispatch:"sent"` confirms submission only.
+For writes, `effect.valueMatches` compares the immediate readback (null if unknown).
+Verify the business outcome in the app or [wait for a change](search.md).
 
 ```js
 const edit = await computer.setValue({role:"textField", name:"Title"}, "Spring plan")
@@ -47,7 +47,7 @@ part has `type` and `value`. ROOT displays the unwrapped values. `null` means un
 ## Choose a target and read it
 
 Use an exact running app name for one window, `{app:"Editor",window:{title:"Draft"}}`,
-a returned `{windowId}` or a complete Target. `{app:"Editor",scope:"app"}` selects an
+`{windowId}` or a returned `target`. `{app:"Editor",scope:"app"}` selects an
 app on supported hosts. A failed selection keeps the previous target. Inspect
 [candidate windows](windows.md) and select explicitly before acting.
 
@@ -55,12 +55,13 @@ app on supported hosts. A failed selection keeps the previous target. Inspect
 | --- | --- | --- |
 | Read the tree | `tree:"auto"` (default) | Text. Later Cells may see a diff against the complete tree ROOT received (`meta.base`). Silent reads leave that base alone. Ignore deleted rows. |
 | Refresh all tree text | `tree:"full"` | Text. Filtering for object parts yields no nodes. |
-| Read fields in JS | `tree:"nodes"` | After the text header, read `part.value.name` on object parts or use [find](search.md) for matches. |
+| Read fields in JS | `tree:"nodes"` | Node objects have `role`. An omitted `windowId` inherits the selected window. `null` means unknown. |
 | See a window | `screenshot:true` | Adds an image. Use `tree:false` for image alone. |
 | Bind without reading | `tree:false` alone | Selection summary, only for `select`. |
 
-- Check `meta.complete`, focus and warnings even for a full tree. For a large tree
-  limit `maxDepth` (root is zero) or `maxElements` (includes root). Both default to
+- Check `meta.complete`, focus and warnings. Even a complete window screenshot may
+  omit a dialog. Related window objects carry `target` for [selection](windows.md).
+  For a large tree limit `maxDepth` (root is zero) or `maxElements` (includes root). Both default to
   unrestricted. `includeMenus`, `details` and `screenshot` default to false.
 - Limit to a `root` subtree and its visible crop, or use
   `screenshot:{crop:{x,y,width,height}}` in window-local units including the title bar.

@@ -39,11 +39,41 @@ async def _status(call: Call, options: dict) -> Answer:
     return Answer(meta, [text(summary), *map(obj, features)], target)
 
 
-def _action(reply: dict, target: dict | None = None) -> Answer:
+def _action(method: str, reply: dict, target: dict | None = None) -> Answer:
     effect = reply["effect"]
     if effect.get("dispatch") not in {"sent", "none"}:
         raise Problem("未收到可靠的动作结算。请核实当前状态，不要自动重试。")
-    return Answer({"effect": effect}, list(map(text, notes(reply))), target)
+    messages = notes(reply)
+    if effect["dispatch"] == "sent":
+        if "valueMatches" in effect:
+            match = effect["valueMatches"]
+            if match is True:
+                messages.append("控件当前值与写入值一致。")
+            elif match is False:
+                messages.append(
+                    "已派发，控件当前值与写入值不同。请检查目标，勿直接重写。"
+                )
+            else:
+                messages.append("已派发，无法读回控件值。请先核对结果。")
+        elif method == "paste" and effect.get("consumed") is True:
+            messages.append("已确认目标接收粘贴内容。")
+        elif (
+            method
+            in {
+                "click",
+                "drag",
+                "scroll",
+                "invoke",
+                "perform",
+                "setValue",
+                "typeText",
+                "pressKey",
+                "paste",
+            }
+            and not messages
+        ):
+            messages.append("已派发，应用效果未核实。")
+    return Answer({"effect": effect}, list(map(text, messages)), target)
 
 
 async def _launch(call: Call, selector: dict | str) -> Answer:
@@ -51,11 +81,13 @@ async def _launch(call: Call, selector: dict | str) -> Answer:
     native = call.inventory.apps.resolve(app["appId"])
     reply = await call.send("launch", {"app": native})
     launched = call.inventory.app({"app": native, "instances": reply["instances"]})
-    running = [row["instanceId"] for row in launched["instances"]]
-    answer = _action(reply)
-    answer.meta.update(appId=app["appId"], instances=running, outcome=reply["outcome"])
+    running = launched["instances"]
+    answer = _action(call.method, reply)
+    answer.meta["outcome"] = reply["outcome"]
     if len(running) == 1:
-        answer.target = {"kind": "DESKTOP_APP", "instanceId": running[0]}
+        answer.target = running[0]["target"]
+    else:
+        answer.content.extend(map(obj, running))
     return answer
 
 
@@ -102,7 +134,7 @@ async def _input(call: Call, args: list) -> Answer:
         data["chord"] = args[0]
     else:
         data["text"] = args[0]
-    return _action(await call.send_input(data), target)
+    return _action(method, await call.send_input(data), target)
 
 
 async def _semantic(call: Call, args: list) -> Answer:
@@ -125,7 +157,7 @@ async def _semantic(call: Call, args: list) -> Answer:
             [obj({"actions": reply["actions"]}), *map(text, notes(reply))],
             target,
         )
-    return _action(reply, target)
+    return _action(call.method, reply, target)
 
 
 async def execute(call: Call, args: list) -> Answer:
@@ -163,22 +195,20 @@ async def execute(call: Call, args: list) -> Answer:
         return await wait_for(call, *args)
     if method == "actionSchema":
         reply = await call.send(method, {"name": args[0]})
-        return Answer(
-            content=[obj({"name": args[0], "parameters": reply["parameters"]})]
-        )
+        return Answer(content=[obj(reply["parameters"])])
     if method in ("show", "activate"):
         target = call.selected()
         data = call.inventory.targeted(target)
         if method == "show":
             data["observationId"] = random_id("observation")
         reply = await call.send(method, data)
-        answer = _action(reply, target)
+        answer = _action(method, reply, target)
         if method == "show":
             answer.meta["restored"] = reply.get("restored")
             if reply.get("window"):
-                answer.content.append(
-                    obj(call.inventory.window(target["instanceId"], reply["window"]))
-                )
+                restored = call.inventory.window(target["instanceId"], reply["window"])
+                if restored["target"] != target:
+                    answer.content.append(obj(restored))
         return answer
     if method in ("up", "releaseAll", "handoff"):
         data = (
@@ -191,8 +221,7 @@ async def execute(call: Call, args: list) -> Answer:
         reply = await call.send(method, data)
         if method == "handoff":
             call.runtime.stop(by_user=True)
-        released = reply["effect"].get("released", [])
-        return _action(reply, released[0]["target"] if len(released) == 1 else None)
+        return _action(method, reply)
     if method in ("actions", "perform", "invoke", "setValue", "selectText"):
         return await _semantic(call, args)
     if method in (

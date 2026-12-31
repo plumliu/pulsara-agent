@@ -43,8 +43,7 @@ const condition = "Does this describe an export failure?";
 const inputs = ["Export did not create a file.", "The file opens correctly."];
 if (tools.decide.available()) {
   const result = await tools.decide({condition, inputs});
-  console.log(inputs.filter((_, i) => result.content[0].value.decisions[i]));
-} else {
-  console.log({condition, inputs});
+  return inputs.filter((_, i) => result.content[0].value.decisions[i]);
 }
+return {condition, inputs};
 ```

@@ -169,6 +169,8 @@ class NativeToolPage:
     observation_duration_microseconds: int | None = None
     continuation: bool = False
     projection_pending: bool = True
+    # Presentation only. Keep canonical body offsets for NEXT, export and image positions.
+    fields_header: tuple[int, str] | None = None
 
     def image_at(self, segment: int) -> LLMImagePart | None:
         """Resolve an actual occurrence, skipping references rendered as errors."""
@@ -335,8 +337,21 @@ def project_native_tool_page(*, session_id: str, entry_id: str, value: Mapping[s
         next_target = (None if end.segment == len(segments) else next_tool_result_target(
             session_id=session_id, entry_id=entry_id, position=end))
     status = "ERROR" if errors else str(value["meta"]["status"])
+    header = None
+    if beginning == NativeResultPosition(0) and end.segment > 0 and not errors:
+        # Only a whole fields segment can serve as the native header. Encode
+        # from the actual value, never by interpreting user-controlled text.
+        fields = "meta: " + encode_tool_public_json(value["meta"], sort_keys=True).decode()
+        if "target" in value:
+            fields += "\ntarget: " + encode_tool_public_json(value["target"], sort_keys=True).decode()
+        fields += "\n\ncontent:\n"
+        # Tool-specific data must never introduce native envelope keys.
+        extra = {k: v for k, v in value.items() if k not in {"meta", "target", "content"}}
+        if extra:
+            fields += encode_tool_public_json(extra, indent=2, sort_keys=True).decode() + "\n"
+        header = (len(segments[0].text), fields)
     return NativeToolPage(entry_id, projection, "".join(body), tuple(images), next_target, status, tokens,
-        image_positions=tuple(image_positions))
+        image_positions=tuple(image_positions), fields_header=header)
 
 
 def validate_native_projection(value: Mapping[str, object], projection: Mapping[str, object]) -> NativeToolResultRange:
@@ -377,8 +392,15 @@ def render_native_tool_page(page: NativeToolPage, *, observed_at, duration_micro
     status = ("ERROR" if page.page_error or page.range.image_errors else "SUCCESS") if continuation else page.status
     prefix = "observed_at_utc: " + canonical_utc_timestamp(observed_at) + "\n"
     prefix += "observation_duration_microseconds: " + ("null" if duration_microseconds is None else str(duration_microseconds)) + "\n\n"
-    prefix += "meta:\n  status: " + status + "\n\ncontent:\n"
     body = page.page_error if page.page_error is not None else page.body
+    if page.fields_header is not None and not (continuation or page.page_error or page.range.image_errors):
+        offset, fields = page.fields_header
+        prefix += fields
+        body = body[offset:]
+    else:
+        # A continuation or delivery failure has its own status, independent
+        # of the original business result. A split fields segment is just text.
+        prefix += "meta:\n  status: " + status + "\n\ncontent:\n"
     return (prefix + body + "\ntool_result: " + encode_tool_public_json({"kind": "SESSION_ENTRY", "entry_id": page.source_entry_id}).decode()
             + "\nnext: " + encode_tool_public_json(None if page.next is None else dict(page.next)).decode())
 

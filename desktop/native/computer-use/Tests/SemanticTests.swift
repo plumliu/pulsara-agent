@@ -3,6 +3,11 @@ import ApplicationServices
 import Foundation
 
 @MainActor func testSemanticParameters() throws {
+  let desired = "new" as CFString
+  precondition(valueMatches(desired) { desired } == true)
+  precondition(valueMatches(desired) { "old" as CFString } == false)
+  precondition(valueMatches(desired) { nil } == nil)
+  precondition(valueMatches(kCFBooleanTrue) { NSNumber(value: 1) } == false)
   func expectError(_ code: String, _ operation: () throws -> Void) {
     do {
       try operation()

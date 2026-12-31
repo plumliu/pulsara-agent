@@ -1,6 +1,7 @@
 """Real QuickJS bridge full values and explicit-output boundaries."""
 
 import asyncio
+import json
 
 from pulsara_agent.code_mode.contracts import CodeModeToolResult
 from pulsara_agent.code_mode.host import CodeModeHost
@@ -120,6 +121,26 @@ def test_failure_without_business_value_does_not_invent_err_result():
         invoke,
     )
     assert records == [{"kind": "log", "values": [{"type": "value", "value": False}]}]
+
+
+def test_structured_rows_keep_the_same_access_path_in_js_and_model_output():
+    target = {"kind": "PATH", "path": "report.md"}
+    row = {"type": "object", "value": {"target": target, "content": []}}
+    value = {"meta": {"status": "SUCCESS"}, "content": [row]}
+
+    async def invoke(_):
+        return CodeModeToolResult(value=value)
+
+    records = run(
+        "const listing=await tools.sample({});console.log(listing);return listing.content;",
+        invoke,
+    )
+    displayed = []
+    for record in records:
+        _, parts = project_output_record(record)
+        displayed.append(json.loads("".join(p["value"] for p in parts)))
+    assert displayed == [value, value["content"]]
+    assert displayed[0]["content"][0]["value"]["target"] == target
 
 
 def test_output_recognizes_nested_image_occurrences_but_never_reference_strings():

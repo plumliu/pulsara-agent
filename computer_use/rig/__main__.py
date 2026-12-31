@@ -195,7 +195,8 @@ async def secure(d):
 async def edit(d):
     observation, tree = await d.observe()
     entry = ref(observation, tree, "entry")
-    await d.action("setValue", element=entry, value="春季计划🌙")
+    edit = await d.action("setValue", element=entry, value="春季计划🌙")
+    assert edit["effect"]["valueMatches"] is True
     assert one((await d.state())["windows"])["entry"] == "春季计划🌙"
     await d.action("invoke", element=ref(observation, tree, "apply"))
     state = await d.state(
@@ -288,9 +289,16 @@ async def windows(d):
     # Direct keyboard input still has an exact window precondition. It
     # cannot drift into the application's other focused window.
     d.scope = one(outside_focus)
-    await d.call(
-        "typeText", **d.scope, text="wrong window", options={}, error="wrong_focus"
+    rejected = await d.call(
+        "typeText",
+        **d.scope,
+        text="wrong window",
+        options={},
+        error="wrong_focus",
+        observationId=random_id("observation"),
     )
+    receiver = one(row for row in rows if row["ref"] != d.scope["window"])
+    assert rejected["receiverWindow"]["ref"] == receiver["ref"]
     state = await d.state()
     assert all(w["entry"] == "" for w in state["windows"]) and not state["events"]
     d.scope, entry = bindings["Card B"]
@@ -298,9 +306,39 @@ async def windows(d):
     state = await d.state()
     assert {w["card"]: w["entry"] for w in state["windows"]} == {"A": "", "B": "B only"}
     await d.state("sheet", card="B")
+    sample, parent = await d.observe()
+    dialog = one(row for row in parent["windows"] if row["modal"])
     sheet = one(row for row in await d.windows() if row["modal"])
-    assert sheet["parent"] == d.scope["window"]
+    assert sheet["parent"] == d.scope["window"] and dialog["ref"] == sheet["ref"]
+    bounds = one(row for row in parent["windows"] if row["ref"] == sheet["parent"])[
+        "bounds"
+    ]
+    frame = sheet["bounds"]
+    center = [
+        round(1000 * (frame[axis] + frame[extent] / 2 - bounds[axis]) / bounds[extent])
+        for axis, extent in (("x", "width"), ("y", "height"))
+    ]
+    hit = await d.call(
+        "elementAt",
+        **d.scope,
+        observationId=random_id("observation"),
+        point={"observationId": sample, "normalized": center},
+    )
+    assert not hit["complete"] and hit["node"] is None
+    assert hit["receiverWindow"]["ref"] == sheet["ref"]
+    blocked = await d.call(
+        "click",
+        **d.scope,
+        observationId=random_id("observation"),
+        at={"observationId": sample, "normalized": center},
+        options={},
+        error="obstructed",
+    )
+    assert blocked["receiverWindow"]["ref"] == sheet["ref"]
+    assert blocked["effect"]["dispatch"] == "none"
     await d.state("dismiss", card="B")
+    _, parent = await d.observe()
+    assert all(row["ref"] != sheet["ref"] for row in parent["windows"])
     await d.state("replace", card="B")
     await d.call(
         "setValue",

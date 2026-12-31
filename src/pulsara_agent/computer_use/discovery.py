@@ -48,10 +48,10 @@ async def apps(call: Call, options: dict) -> Listing:
 async def resolve_app(call: Call, selector: str | dict) -> dict:
     if isinstance(selector, str):
         selector = {"name": selector}
-    key, value = next(iter(selector.items()))
-    if key == "instanceId":
-        instance = call.inventory.instances.resolve(value)
+    if "instanceId" in selector:
+        instance = call.inventory.instances.resolve(selector["instanceId"])
         return call.inventory.app({"app": instance["app"], "instances": [instance]})
+    key, value = next(iter(selector.items()))
     if key == "appId":
         app = call.inventory.apps.resolve(value)
         query = app.get("path") or app.get("platformId") or app["name"]
@@ -81,7 +81,7 @@ async def instances(
             "应用未运行。可显式用 computer.launch(...) 启动并等待窗口。",
             candidates=[app],
         )
-    return [entry["instanceId"] for entry in app["instances"]]
+    return [entry["target"]["instanceId"] for entry in app["instances"]]
 
 
 async def windows(
@@ -136,11 +136,13 @@ async def resolve_target(call: Call, selector: str | dict) -> dict:
             raise Problem(
                 "应用有多个运行实例，未切换。请按 instanceId 选择。", candidates=[app]
             )
-        return {"kind": "DESKTOP_APP", "instanceId": app["instances"][0]["instanceId"]}
+        return app["instances"][0]["target"]
     listing = await windows(
-        call, [r["instanceId"] for r in app["instances"]], selector.get("window")
+        call,
+        [r["target"]["instanceId"] for r in app["instances"]],
+        selector.get("window"),
     )
     window = listing.only(
         "窗口", "请用 computer.windows(...) 核对，再按 windowId 选择。"
     )
-    return call.inventory.window_target(window["windowId"])
+    return window["target"]

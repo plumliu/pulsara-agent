@@ -205,10 +205,9 @@ def _tool_page(name: str, declarations: str, *, shared_failure: bool) -> str:
             'const inputs = ["Export did not create a file.", "The file opens correctly."];\n'
             'if (tools.decide.available()) {\n'
             '  const result = await tools.decide({condition, inputs});\n'
-            '  console.log(inputs.filter((_, i) => result.content[0].value.decisions[i]));\n'
-            '} else {\n'
-            '  console.log({condition, inputs});\n'
-            '}\n```\n'
+            '  return inputs.filter((_, i) => result.content[0].value.decisions[i]);\n'
+            '}\n'
+            'return {condition, inputs};\n```\n'
         )
     return (
         f"# `tools.{name}(args)`\n\n"

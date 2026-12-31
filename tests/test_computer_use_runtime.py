@@ -9,6 +9,7 @@ from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
+from jsonschema import Draft202012Validator
 from PIL import Image
 
 from pulsara_agent.computer_use.context import ComputerInput
@@ -200,11 +201,95 @@ class Desktop:
 
     async def discover(self, cell):
         listing = await self.call(cell, "windows", {"path": "/alias/Editor.app"})
-        return [row.value["windowId"] for row in listing.content]
+        return [row.value["target"]["windowId"] for row in listing.content]
 
     @property
     def count(self):
         return Counter(name for name, _ in self.calls)
+
+
+def test_discovery_targets_are_reusable_and_only_known_window_ownership_is_inherited():
+    class Editor(Desktop):
+        async def request(self, **kwargs):
+            reply = await super().request(**kwargs)
+            if kwargs["method"] == "observe":
+                if not kwargs["data"].get("window"):
+                    reply["nodes"][0]["window"] = self.windows[0]["ref"]
+                reply["nodes"][-1]["window"] = None
+            return reply
+
+    async def run():
+        desk = Editor()
+        cell = desk.cell()
+        applications = await desk.call(cell, "apps")
+        app = dict(applications.content[0].value["instances"][0]["target"])
+        listing = await desk.call(cell, "windows", app)
+        first, second = [dict(row.value["target"]) for row in listing.content]
+        assert first != second
+        selection = await desk.call(cell, "select", app, {"tree": "nodes"})
+        assert selection.public_fields["target"] == app
+        assert selection.content[1].value["windowId"] == first["windowId"]
+
+        await desk.call(cell, "select", first)
+        found = await desk.call(
+            cell, "waitFor", {"window": {"title": "Draft"}}, {"timeoutMs": 0}
+        )
+        assert found.public_fields["meta"]["satisfied"]
+        assert "target" not in found.public_fields and cell.selection.target == first
+        other = dict(found.content[1].value["target"])
+        selected = await desk.call(cell, "select", other, {"tree": "nodes"})
+        assert selected.public_fields["target"] == second
+        assert "windowId" not in selected.content[1].value
+        assert selected.content[-1].value["windowId"] is None
+        await desk.runtime.aclose()
+
+    asyncio.run(run())
+
+
+def test_launch_exposes_exact_instance_or_resolvable_candidates_and_action_schema_is_usable():
+    class Editor(Desktop):
+        multiple = False
+
+        async def request(self, **kwargs):
+            if kwargs["method"] == "launch":
+                running = [self.instance]
+                if self.multiple:
+                    running.append({**self.instance, "pid": 102})
+                return {
+                    "ok": True,
+                    "instances": running,
+                    "outcome": "reused",
+                    "effect": self.effect,
+                }
+            if kwargs["method"] == "actionSchema":
+                return {
+                    "ok": True,
+                    "parameters": {"type": "object", "required": ["value"]},
+                }
+            return await super().request(**kwargs)
+
+    async def run():
+        desk = Editor()
+        cell = desk.cell()
+        started = await desk.call(cell, "launch", "Editor")
+        instance = dict(started.public_fields["target"])
+        assert not started.content
+        desk.multiple = True
+        choices = await desk.call(cell, "launch", instance)
+        assert "target" not in choices.public_fields
+        one, two = [dict(row.value["target"]) for row in choices.content]
+        assert one == instance and one != two
+        windows = await desk.call(cell, "windows", two)
+        assert all(
+            part.value["target"]["instanceId"] == two["instanceId"]
+            for part in windows.content
+        )
+        schema = await desk.call(cell, "actionSchema", "Set")
+        validator = Draft202012Validator(schema.content[0].value)
+        assert validator.is_valid({"value": 0}) and not validator.is_valid({})
+        await desk.runtime.aclose()
+
+    asyncio.run(run())
 
 
 def test_selection_requires_accepted_result_and_model_evidence_even_for_locator_writes():
@@ -213,7 +298,7 @@ def test_selection_requires_accepted_result_and_model_evidence_even_for_locator_
         cell = desk.cell()
         a, b = await desk.discover(cell)
         failed = await desk.call(cell, "select", "Editor", expected="APPLICATION_ERROR")
-        assert [r.value["windowId"] for r in failed.content[1:]] == [a, b]
+        assert [r.value["target"]["windowId"] for r in failed.content[1:]] == [a, b]
         assert desk.runtime.selection is None and not desk.count["observe"]
         await desk.call(cell, "select", {"windowId": a}, accept=False)
         assert desk.runtime.selection is None
@@ -352,6 +437,130 @@ def test_only_stale_target_requires_a_new_cell_and_selection(code):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "method,arg,code",
+    [
+        ("click", 4, "obstructed"),
+        ("typeText", "example", "wrong_focus"),
+    ],
+)
+def test_new_receiver_is_selectable_without_retargeting_or_repeating_input(
+    method, arg, code
+):
+    async def run():
+        desk = Desktop()
+        cell = desk.cell()
+        parent, other = await desk.discover(cell)
+        await desk.call(cell, "select", {"windowId": parent})
+        request = desk.request
+        modal = None
+
+        async def blocked(**kwargs):
+            nonlocal modal
+            result = await request(**kwargs)
+            if kwargs["method"] == method:
+                modal = {
+                    "ref": {
+                        "observationId": kwargs["data"]["observationId"],
+                        "index": 3,
+                    },
+                    "title": "Confirm",
+                    "modal": True,
+                    "parent": desk.windows[0]["ref"],
+                }
+                return {
+                    "ok": False,
+                    "error": {"code": code, "message": "blocked"},
+                    "effect": {**desk.effect, "dispatch": "none"},
+                    "receiverWindow": modal,
+                }
+            if kwargs["method"] == "elementAt":
+                return {
+                    "ok": True,
+                    "complete": False,
+                    "node": None,
+                    "receiverWindow": modal,
+                }
+            if kwargs["method"] == "observe" and modal:
+                result["windows"] = [
+                    *desk.windows,
+                    modal,
+                    {**modal, "ref": {**modal["ref"], "index": 4}, "visible": False},
+                    {
+                        **modal,
+                        "ref": {**modal["ref"], "index": 5},
+                        "parent": desk.windows[1]["ref"],
+                    },
+                ]
+                result["focusedWindow"] = modal["ref"]
+            return result
+
+        desk.request = blocked
+        failure = await desk.call(cell, method, arg, expected="APPLICATION_ERROR")
+        assert failure.public_fields["target"]["windowId"] == parent
+        assert failure.public_fields["meta"]["effect"]["dispatch"] == "none"
+        candidate = failure.content[1].value
+        assert candidate["parentId"] == parent and candidate["modal"]
+        assert candidate["target"]["windowId"] not in {parent, other}
+        observed = await desk.call(cell, "observe")
+        meta = observed.public_fields["meta"]
+        assert meta["complete"] and [
+            part.value for part in observed.content if part.type == "object"
+        ] == [candidate]
+        assert meta["focusedWindowId"] == candidate["target"]["windowId"]
+        assert desk.runtime.selection.target["windowId"] == parent
+        hit = await desk.call(cell, "elementAt", {"normalized": [500, 500]})
+        assert not hit.public_fields["meta"]["complete"]
+        assert (
+            hit.content[0].value["match"] is None and hit.content[-1].value == candidate
+        )
+        assert cell.current.observation_id == meta["observationId"]
+        chosen = await desk.call(cell, "select", dict(candidate["target"]))
+        assert (
+            chosen.public_fields["target"]["windowId"]
+            == candidate["target"]["windowId"]
+        )
+        modal = None
+        again = await desk.call(cell, "select", {"windowId": parent})
+        assert all(part.type != "object" for part in again.content)
+        assert desk.count[method] == 1
+
+    asyncio.run(run())
+
+
+def test_system_prompt_is_transient_and_independent_of_grants_and_sent_input():
+    async def run():
+        desk = Desktop()
+        cell = desk.cell()
+        parent, _ = await desk.discover(cell)
+        await desk.call(cell, "select", {"windowId": parent})
+        request = desk.request
+
+        async def prompt(**kwargs):
+            return {**await request(**kwargs), "systemDialog": True}
+
+        desk.request = prompt
+        status = (await desk.call(cell, "status")).public_fields["meta"]
+        assert status["systemDialog"] and status["control"] == "agent"
+        assert set(status["grants"].values()) == {"granted"}
+        assert "requiredGrant" not in status
+        click = await desk.call(cell, "click", 4)
+        assert click.public_fields["meta"]["systemDialog"] and click.content
+        assert click.public_fields["meta"]["effect"] == desk.effect
+        desk.request = request
+        for match in (False, None, True):
+            desk.effect = {**desk.effect, "via": "accessibility", "valueMatches": match}
+            edit = await desk.call(cell, "setValue", 3, "new")
+            meta = edit.public_fields["meta"]
+            assert (
+                not meta.get("systemDialog") and meta["effect"]["valueMatches"] is match
+            )
+            assert edit.content and meta["effect"]["dispatch"] == "sent"
+        assert desk.count["click"] == 1 and desk.count["setValue"] == 3
+
+    asyncio.run(run())
+
+
 def test_missing_capture_allows_tree_recovery_without_guessing_a_pixel_or_switching():
     async def run():
         desk = Desktop()
@@ -377,6 +586,7 @@ def test_missing_capture_allows_tree_recovery_without_guessing_a_pixel_or_switch
         await desk.call(cell, "select", {"windowId": a})
         partial = await desk.call(cell, "observe", {"screenshot": True})
         meta = partial.public_fields["meta"]
+        assert meta["requiredGrant"] == "capture"
         assert (
             not meta["complete"]
             and meta["focusedWindowId"] == a

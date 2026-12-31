@@ -220,10 +220,25 @@ extension Driver {
             meta: error.meta)
         }
       }
-      return ["effect": effect.json(target)]
+      var result = effect.json(target)
+      if action.attribute == kAXValueAttribute, let value {
+        // A setter may succeed while the application rejects, normalizes or
+        // defers the edit. Never export the value or retry a submitted write.
+        let matches = try? valueMatches(value) {
+          try checkElement(element, in: target)
+          return try axAttribute(element, kAXValueAttribute)
+        }
+        result["valueMatches"] = matches as Any? ?? NSNull()
+      }
+      return ["effect": result]
     } catch let error as NativeError {
       effect.via = "accessibility"
       throw error.withEffect(effect.json(target))
     }
   }
+}
+
+func valueMatches(_ expected: CFTypeRef, read: () throws -> CFTypeRef?) rethrows -> Bool? {
+  guard let actual = try read() else { return nil }
+  return CFGetTypeID(actual) == CFGetTypeID(expected) && CFEqual(actual, expected)
 }

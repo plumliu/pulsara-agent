@@ -181,11 +181,15 @@ _REGION = {
 }
 _IS = _enum("present", "absent", "unique")
 _PIXEL = _pair(_UNSIGNED)
+_APP_TARGET = _object(
+    "kind", "instanceId", kind={"const": "DESKTOP_APP"}, instanceId=_INSTANCE
+)
 _DEFS = {
     "AppSelector": _union(
         _NAME,
         _object("appId", appId=_id("desktop-app")),
         _object("instanceId", instanceId=_INSTANCE),
+        _APP_TARGET,
         _object("platformId", platformId=_NAME),
         # The desktop (which can differ from the Kernel OS) resolves the path.
         _object(
@@ -199,9 +203,7 @@ _DEFS = {
     "Selector": _union(
         _NAME,
         _object("windowId", windowId=_WINDOW),
-        _object(
-            "kind", "instanceId", kind={"const": "DESKTOP_APP"}, instanceId=_INSTANCE
-        ),
+        _APP_TARGET,
         _object(
             "kind",
             "instanceId",
@@ -416,7 +418,18 @@ def validate_call(arguments: dict) -> tuple[str, list]:
             hint = suggest_name(arguments["method"], COMPUTER_METHODS)
             if hint:
                 raise ValueError(f"Unknown computer method. Did you mean {hint!r}?")
-        raise ValueError(f"Invalid computer call at {error.json_path}: {error.message}")
+        # jsonschema includes the offending value (sometimes the entire paste
+        # or argument list) in most messages. Report the constraint instead.
+        rule = error.validator
+        if rule in {"required", "additionalProperties"}:
+            detail = error.message
+        elif rule in {"anyOf", "not"}:
+            detail = f"Check the argument form for computer.{arguments['method']}"
+        elif rule == "pattern":
+            detail = "Invalid string format"
+        else:
+            detail = f"Expected {rule}: {error.validator_value!r}"
+        raise ValueError(f"Invalid computer call at {error.json_path}: {detail}")
 
     method, args = arguments["method"], arguments["args"]
     if method == "select" and len(args) == 2 and isinstance(args[0], dict):

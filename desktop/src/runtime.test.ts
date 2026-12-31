@@ -31,6 +31,14 @@ const mode = ${JSON.stringify(mode)};
 fs.writeFileSync(path.join(home, 'spawned'), 'child imports started');
 if (mode === 'early-exit') process.exit(3);
 const output = value => process.stdout.write(JSON.stringify(value) + '\\n');
+function waitForRelease(message, done) {
+  const release = path.join(home, 'release');
+  const finish = () => { if (fs.existsSync(release)) done(); };
+  // As in the parent's waitForFile, the directory event can be missed on macOS.
+  fs.watchFile(release, {interval:10}, finish);
+  fs.writeFileSync(path.join(home, 'closing'), message);
+  finish();
+}
 if (process.argv.includes('--wait-owner')) process.exit(0);
 const lines = require('node:readline').createInterface({input:process.stdin});
 lines.on('line', line => {
@@ -49,9 +57,7 @@ lines.on('line', line => {
       if (mode === 'startup-settlement-close-then-startup') output({type:'failed', phase:'startup', error:'later startup failure'});
       if (mode !== 'startup-settlement-missing') output({type:'stopped', ...(mode === 'startup-settlement-no-clean' ? {} : {clean:mode !== 'startup-settlement-unclean'})});
       if (mode === 'startup-settlement-drain') {
-        const release = path.join(home, 'release');
-        const finish = () => { if (fs.existsSync(release)) process.exit(1); };
-        fs.watch(home, finish); fs.writeFileSync(path.join(home, 'closing'), 'clean signal sent, process still alive'); finish();
+        waitForRelease('clean signal sent, process still alive', () => process.exit(1));
         return;
       }
       if (mode === 'startup-settlement-signal') { process.kill(process.pid, 'SIGTERM'); return; }
@@ -94,11 +100,7 @@ lines.on('line', line => {
     if (mode === 'wsl-partial-stopped') { process.stdout.write(JSON.stringify({type:'stopped'})); process.exit(0); }
     if (mode === 'wsl-invalid-utf8') { process.stdout.write(Buffer.from([0xc3,0x28,0x0a])); process.exit(0); }
     if (mode === 'drain') {
-      const release = path.join(home, 'release');
-      const finish = () => { if (fs.existsSync(release)) { output({type:'stopped'}); process.exit(0); } };
-      fs.watch(home, finish);
-      fs.writeFileSync(path.join(home, 'closing'), 'physical child still alive');
-      finish();
+      waitForRelease('physical child still alive', () => { output({type:'stopped'}); process.exit(0); });
     } else { output({type:'stopped'}); process.exit(['close-failure','ready-on-shutdown-failure'].includes(mode) ? 1 : 0); }
   }
 });

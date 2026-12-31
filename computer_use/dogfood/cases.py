@@ -53,7 +53,7 @@ SCENARIOS = {
     "same": "select 已返回 B 的完整树，focusedWindowId 却仍为 A。此时 setValue 和 typeText 分别能否直接改 B 的 Title？",
     "wait": "Apply 已派发，waitFor(changed) 满足，Result 从空变成 Applying…。此时如何判断任务是否完成，接下来怎么做？",
     "region": "一条 click 返回 dispatch=sent，读回 Hits 仍为 0。你能断定什么，还能再点一次吗？如果重拍了图，旧坐标怎么处理？",
-    "native": "若 actionSchema 返回 parameters 要求对象有 argument 字符串字段，写入“春”时 perform 第三个参数具体传什么？成功返回空 content 说明什么？",
+    "native": "若 actionSchema 给出的对象要求 argument 是字符串，写入“春”时 perform 第三个参数具体传什么？dispatch 为 sent 说明什么？",
     "unavailable_button": "若 invoke 返回错误，dispatch 为 none 和 unknown 分别能说明什么？可以改用 click 再试吗？",
     "handoff": "handoff 成功后收到了文字“已经处理好了”。这时能否直接向原来的窗口输入？如何确认能继续？",
 }

@@ -65,6 +65,7 @@ struct Command {
 @MainActor final class Driver {
   private var sessions: [String: Session] = [:]
   private(set) var requestID = ""
+  private(set) var observationID: String?
   private(set) var owner = ""
   private(set) var cellID = ""
   var session: Session {
@@ -141,6 +142,7 @@ struct Command {
     owner = request.owner
     cellID = request.cellID
     requestID = request.requestID
+    observationID = request.data["observationId"] as? String
     let fact =
       request.mutating || !held.isEmpty
         || ["up", "releaseAll", "closeSession"].contains(request.method)
@@ -188,6 +190,11 @@ struct Command {
       }
     }
     if let effect = reply["effect"] as? JSON { reply["effect"] = fact?.complete(effect) ?? effect }
+    if (request.method == "status" || request.method == "observe" || request.method == "windows"
+        || request.mutating || reply["ok"] as? Bool == false),
+       !Task.isCancelled, reply["locked"] as? Bool != true, DesktopState.systemDialogVisible() {
+      reply["systemDialog"] = true
+    }
     if held.isEmpty { activity = nil }
     reply["held"] = heldBy(owner)
     reply["requestId"] = request.requestID
@@ -238,7 +245,7 @@ struct Command {
       return try await windows.request(method, data, target: nil, observationId: nil, check: check)
     }
     if method == "windows" {
-      let app = try windows.resolve(["instance": request.argument("instance")])
+      let app = try windows.resolve(["instance": request.argument("instance")]).target
       return try await windows.request(
         method, data, target: app, observationId: request.observation(), check: check)
     }
@@ -247,8 +254,9 @@ struct Command {
       (kind == "DESKTOP_WINDOW" && data["window"] is JSON && business["windowId"] is String)
         || (kind == "DESKTOP_APP" && data["window"] == nil && business["windowId"] == nil)
     else { throw NativeError.invalid }
-    let target = try windows.resolve(
-      data.filter { ["target", "instance", "window"].contains($0.key) })
+    let (target, rows) = try windows.resolve(
+      data.filter { ["target", "instance", "window"].contains($0.key) },
+      observing: method == "observe" ? observationID : nil)
     let options = data["options"] as? JSON ?? [:]
     let route = options["route"] as? String ?? "direct"
     let input = ["typeText", "paste", "pressKey", "drag", "click", "move", "scroll", "down"]
@@ -263,7 +271,14 @@ struct Command {
     }
     try check()
     switch method {
-    case "observe": return try await sample(data, target: target, id: request.observation())
+    case "observe":
+      var result = try await sample(data, target: target, id: request.observation())
+      if let selected = data["window"] as? JSON {
+        result["windows"] = rows.filter { row in
+          (row["ref"] as? NSDictionary)?.isEqual(to: selected) == true || row["modal"] as? Bool == true
+        }
+      }
+      return result
     case "elementAt": return try hit(data, target: target, id: request.observation())
     case "show", "activate":
       invalidateSelectedText()

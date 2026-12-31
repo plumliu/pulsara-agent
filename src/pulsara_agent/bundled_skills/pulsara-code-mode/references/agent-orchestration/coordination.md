@@ -36,9 +36,9 @@ function unfinishedWorks(result) {
 let pending = unfinishedWorks(accepted);
 while (pending.length > 0) {
   const observed = await tools.wait_agent({works: pending, settle: "first", timeout_seconds: 60});
-  console.log(observed);
-  if (observed.meta.wait_reason === "timeout") break;
   pending = unfinishedWorks(observed);
+  if (!pending.length || observed.meta.wait_reason === "timeout") return observed;
+  console.log(observed);
 }
 ```
 
@@ -57,7 +57,7 @@ Cell. Copy the actual `work_id` into the example:
 
 ```js
 const workB = {kind: "WORK", work_id: "queue:<B>"};
-console.log(await tools.query_agents({target: workB}));
+return await tools.query_agents({target: workB});
 ```
 
 Read `work_status` for the assignment state and `final` or `diagnostic` when
@@ -80,10 +80,9 @@ Copy the AGENT Target from an accepted record to submit a new Work in that
 Agent's conversation. Each Cell starts with its own JavaScript variables.
 
 ```js
-const next = await tools.run_agent([{
+return await tools.run_agent([{
   target: {kind: "AGENT", agent_id: "session:<copy the accepted agent_id>"},
   instruction: "Review the follow-up changes.",
   materials: [{kind: "CONTEXT_MATERIAL", turns: 1}]
 }]);
-console.log(next);
 ```

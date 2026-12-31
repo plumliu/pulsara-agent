@@ -29,14 +29,16 @@ declare namespace PulsaraComputer {
   type AppTarget = {kind: "DESKTOP_APP", instanceId: InstanceId}
   type WindowTarget = {kind: "DESKTOP_WINDOW", instanceId: InstanceId, windowId: WindowId}
   type Target = AppTarget | WindowTarget
+  interface Instance {target: AppTarget, pid: number | null}
   interface App {
     appId: AppId
     name: string
     platformId: string | null
     path: string | null
-    instances: {instanceId: InstanceId, pid: number | null}[]
+    instances: Instance[]
   }
-  interface WindowInfo extends WindowTarget {
+  interface WindowInfo {
+    target: WindowTarget
     title: string
     bounds: Rect | null
     unit: "point" | "physicalPixel" | "logicalPixel" | null
@@ -47,7 +49,7 @@ declare namespace PulsaraComputer {
     modal: boolean | null
     parentId: WindowId | null
   }
-  type AppSelector = string | {appId: AppId} | {instanceId: InstanceId}
+  type AppSelector = string | AppTarget | {appId: AppId} | {instanceId: InstanceId}
     | {platformId: string} | {path: string}
   type WindowFilter = {title?: string, modal?: boolean}
   type Selector = string | Target | {windowId: WindowId}
@@ -60,7 +62,7 @@ declare namespace PulsaraComputer {
   type Interference = "user" | "otherSession" | "focus" | "geometry" | "unknown"
   type ObjectPart<T extends object> = {type: "object", value: T}
   type Part = TextPart | ImagePart | ObjectPart<object>
-  type Meta = {held?: Held[], interference?: Interference[]}
+  type Meta = {held?: Held[], interference?: Interference[], systemDialog?: true}
   type Result<M extends object, C extends Part[], T extends Target | undefined = undefined> =
     {meta: Meta & {status: "SUCCESS"} & M, content: C} &
     ([T] extends [undefined] ? {target?: never}
@@ -77,11 +79,12 @@ declare namespace PulsaraComputer {
     deliveredTo?: Scope
     clipboard?: "unchanged" | "restored" | "replaced" | "changedExternally" | "unknown"
     consumed?: boolean | null
+    valueMatches?: boolean | null
     released?: Held[]
   }
   type Action = Result<{effect: Effect}, TextPart[], Target | undefined>
-  type LaunchResult = Result<{effect: Effect, appId: AppId, instances: InstanceId[],
-    outcome: "started" | "reused" | "pending" | "unknown"}, TextPart[], AppTarget | undefined>
+  type LaunchResult = Result<{effect: Effect,
+    outcome: "started" | "reused" | "pending" | "unknown"}, (TextPart | ObjectPart<Instance>)[], AppTarget | undefined>
   type ShowResult = Result<{effect: Effect, restored: boolean | null},
     (TextPart | ObjectPart<WindowInfo>)[], Target>
   type Method = keyof API
@@ -128,7 +131,7 @@ declare namespace PulsaraComputer {
   type Flags = Partial<Record<Flag, boolean | null>>
   type Ref = {observationId: ObservationId, index: number}
   type Node = {
-    index: number, parent: number | null, windowId: WindowId | null,
+    index: number, parent: number | null, windowId?: WindowId | null,
     role: Role, name: string | null, value?: Scalar | null, state: Flags, bounds: Rect | null,
     nativeRole?: string, identifier?: string, nativeBounds?: Rect, nativeUnit?: WindowInfo["unit"], actions?: string[],
     description?: string, subrole?: string, placeholder?: string, help?: string, url?: string
@@ -156,17 +159,18 @@ declare namespace PulsaraComputer {
   interface Frame {
     width: number
     height: number
-    windowId: WindowId
     region: Rect
   }
   type Sample = Complete & {observationId: ObservationId}
   type Observation = Result<Sample & {
     focusedWindowId: WindowId | null, focusedIndex: number | null, frame?: Frame
+    requiredGrant?: GrantName
   } & ({tree: "diff", base: ObservationId}
     | {tree: "full" | "nodes" | "unavailable" | "omitted", base?: never}),
-    [TextPart, ...(ObjectPart<Node> | TextPart | ImagePart)[]], Target>
+    [TextPart, ...(ObjectPart<Node | WindowInfo> | TextPart | ImagePart)[]], Target>
   type Search = Result<Sample, [ObjectPart<{matches: Node[]}>, ...TextPart[]], Target>
-  type HitResult = Result<Sample, [ObjectPart<{match: Node | null}>, ...TextPart[]], WindowTarget>
+  type HitResult = Result<Sample, [ObjectPart<{match: Node | null}>,
+    ...(TextPart | ObjectPart<WindowInfo>)[]], WindowTarget>
   type Condition =
     | {element: Locator, is?: "present" | "absent" | "unique"}
     | {window: WindowFilter & {app?: AppSelector}, is?: "present" | "absent" | "unique"}
@@ -178,7 +182,7 @@ declare namespace PulsaraComputer {
   type PixelData = Result<{width: number, height: number},
     [ObjectPart<{rgbaBase64: string}>], WindowTarget>
   type ActionList = Result<Complete, [ObjectPart<{actions: string[]}>, ...TextPart[]], Target>
-  type ActionSchema = Result<object, [ObjectPart<{name: string, parameters: {[key: string]: Json}}>]>
+  type ActionSchema = Result<object, [ObjectPart<{[key: string]: Json}>]>
   type WritableValue = Scalar | {x: number, y: number} | {width: number, height: number}
     | {location: number, length: number}
   type Routing = {route?: Route}

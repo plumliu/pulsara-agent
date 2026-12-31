@@ -27,6 +27,7 @@ import psycopg
 from PIL import Image
 
 from pulsara_agent.primitives.permission import DEFAULT_PERMISSION_MODE, PermissionMode
+from tests.support.tool_outputs import native_page_parts
 from pulsara_agent.conversation_kernel.contracts import (
     PromptDeliveryMode,
 )
@@ -855,7 +856,7 @@ class _SemanticInvalidArgumentsThenSuccessTool(_AssertingTool):
         if len(self.invocations) == 1:
             return KernelToolResult(
                 state="INVALID_ARGUMENTS",
-                content=ToolBusinessValue(public_fields={"error":self.diagnostic}),
+                content=ToolBusinessValue(content=(ResultPart("text", self.diagnostic),)),
             )
         return result
 
@@ -1699,9 +1700,8 @@ def test_stage2_runner_commits_semantic_invalid_arguments_then_retries_and_compl
     )
     assert len(retry_tool_results) == 1
     assert retry_tool_results[0].tool_call_id == "call:semantic-invalid"
-    content = join_text_content(retry_tool_results[0].content).split("\ncontent:\n", 1)[1]
-    fields, _ = json.JSONDecoder().raw_decode(content)
-    assert fields["error"] == tool.diagnostic and fields["meta"]["status"] == "ERROR"
+    fields, diagnostic = native_page_parts(join_text_content(retry_tool_results[0].content))
+    assert diagnostic == tool.diagnostic and fields["meta"]["status"] == "ERROR"
     assert any(
         message.role is MessageRole.USER
         and message.content

@@ -157,6 +157,18 @@ extension Driver {
     return axAsElement(try axAttribute(target.appAX, kAXMenuBarAttribute))
   }
 
+  // Only the actual AX receiver is evidence of a conflict. A newly opened sheet
+  // may not have an identity yet. A failed lookup must preserve the input error.
+  private func conflict(_ code: String, _ message: String, _ receiver: AXUIElement?,
+                        in target: NativeTarget) -> NativeError {
+    guard let receiver, let observationID, axHasPID(receiver, target.pid),
+      let list = try? windows.list(target, observationId: observationID),
+      let ref = windows.windowIdentity(receiver, in: target),
+      let row = list.rows.first(where: { ($0["ref"] as? NSDictionary)?.isEqual(to: ref) == true })
+    else { return NativeError(code, message + " Check computer.windows().") }
+    return NativeError(code, message, meta: ["receiverWindow": row])
+  }
+
   func keyboardFocus(_ target: NativeTarget, requiresControl: Bool) throws
     -> (window: AXUIElement, control: AXUIElement?)
   {
@@ -167,7 +179,7 @@ extension Driver {
       throw NativeError("wrong_focus", "Cannot verify the keyboard receiver window. Check the application's windows.")
     }
     if let expected = target.window, !CFEqual(window, expected) {
-      throw NativeError("wrong_focus", "Another window in this app has keyboard focus. Check for a dialog or a different document.")
+      throw conflict("wrong_focus", "Another window in this app has keyboard focus.", window, in: target)
     }
     let noReceiver = NativeError("wrong_focus",
       "The window has focus but no receiving control can be verified. Observe the intended field or menu. If you cannot locate it, ask the user to focus it.")
@@ -207,7 +219,12 @@ extension Driver {
         && axAttribute(other, kAXModalAttribute) as? Bool != true
         && axAsElement(axAttribute(other, kAXParentAttribute)) == target.appAX
       if ordinary || purpose == .directPoint {
-        let local = try hitInCoveredWindow(expected, at: point, pid: target.pid)
+        let local: AXUIElement
+        do {
+          local = try hitInCoveredWindow(expected, at: point, pid: target.pid)
+        } catch let error as NativeError where !ordinary && ["obstructed", "incomplete"].contains(error.code) {
+          throw conflict("obstructed", "Another window received the app's hit test.", other, in: target)
+        }
         if try purpose.acceptsPopup(
           hit: found, localHit: local, secure: path.secure,
           windowID: target.windowID, bounds: rect,
@@ -222,7 +239,7 @@ extension Driver {
       }
     }
     guard let window = path.window, CFEqual(window, expected) else {
-      throw NativeError("obstructed", "The hit belongs to another window. Check computer.windows() for a popup or dialog and select it separately.")
+      throw conflict("obstructed", "The hit could not be attributed to the selected window.", path.window, in: target)
     }
     guard !path.secure else { throw secureField }
     return hit

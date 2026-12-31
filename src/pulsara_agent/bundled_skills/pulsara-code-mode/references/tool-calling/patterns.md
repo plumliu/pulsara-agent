@@ -5,8 +5,7 @@ available result schema and its invocation Target. Query natively, or run a
 preparation Cell and send the result to ROOT:
 
 ```js
-const matches = await tools.query_capabilities({kind:"MCP",query:"find issues"});
-console.log(matches);
+return await tools.query_capabilities({kind:"MCP",query:"find issues"});
 ```
 
 Search may return configured services and tool details. Use an MCP_CONNECTION

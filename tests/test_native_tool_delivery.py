@@ -1,18 +1,20 @@
 """Pages are ordered views of one frozen value, never new business executions."""
+from datetime import datetime, timezone
 from io import BytesIO
+import json
 
 from PIL import Image
 import pytest
 
 from pulsara_agent.conversation_kernel.native_tool_delivery import (
     NATIVE_TOOL_PAGE_TOKENS, NativeResultPosition, next_tool_result_target,
-    project_native_tool_page, resolve_tool_result_next,
+    project_native_tool_page, render_native_tool_page, resolve_tool_result_next,
 )
 from pulsara_agent.conversation_kernel.tool_outputs import assemble_tool_business_value, project_tool_result_export
 from pulsara_agent.conversation_kernel.content_parts import ResultPart
 from pulsara_agent.identity import random_id
 from tests.support.images import bound_test_image
-from tests.support.tool_outputs import reassemble_split_object
+from tests.support.tool_outputs import native_page_parts, reassemble_split_object
 
 
 @pytest.fixture
@@ -40,17 +42,54 @@ def pages(identities, value, **kwargs):
         assert selected == entry
 
 
+def _delivered(page, *, continuation=False):
+    rendered = render_native_tool_page(page, observed_at=datetime.now(timezone.utc),
+        duration_microseconds=1, continuation=continuation)
+    return native_page_parts(rendered)
+
+
+def test_native_header_carries_the_business_fields_once_and_next_reads_only_content(identities):
+    target = {"kind": "CELL", "cell_id": random_id("cell")}
+    text = "abc\ncontent:\n" * 20000
+    value = assemble_tool_business_value(public_fields={"target": target, "meta": {"pending_calls": 1}},
+        content_parts=(ResultPart("text", text),), result_state="CANCELLED")
+    selected = list(pages(identities, value))
+    assert len(selected) > 1
+    first, content = _delivered(selected[0])
+    assert first["meta"] == value["meta"] and first["target"] == target
+    for page in selected[1:]:
+        header, tail = _delivered(page, continuation=True)
+        assert header["meta"] == {"status": "SUCCESS"} and "target" not in header
+        content += tail
+    assert content == text
+
+
 def test_long_text_and_external_next_keep_a_contiguous_prefix(identities):
     value = assemble_tool_business_value(public_fields={"external": {"next": {"page": 9}}},
         content_parts=(ResultPart("text", "a\r\nb\n" * 25000),), result_state="CANCELLED")
     selected = list(pages(identities, value))
     assert len(selected) > 2
+    header, body = _delivered(selected[0])
+    extra, _ = json.JSONDecoder().raw_decode(body)
+    assert "external" not in header and extra["external"] == value["external"]
     assert all(page.estimated_tokens <= NATIVE_TOOL_PAGE_TOKENS for page in selected)
     assert all(page.status == "CANCELLED" for page in selected)
     assert "".join(page.body for page in selected).encode() == project_tool_result_export(value)
     assert selected[-1].next is None
     for left, right in zip(selected, selected[1:]):
         assert left.range.end == right.range.start
+
+
+def test_split_fields_cannot_promote_partial_metadata_or_hide_the_page_status(identities):
+    value = assemble_tool_business_value(public_fields={"meta": {"detail": "子" * 40000}},
+        content_parts=(), result_state="ERROR")
+    first, *rest = pages(identities, value)
+    assert first.range.end.segment == 0 and rest
+    header, body = _delivered(first)
+    assert header["meta"] == {"status": "ERROR"} and body == first.body
+    for page in rest:
+        header, body = _delivered(page, continuation=True)
+        assert header["meta"] == {"status": "SUCCESS"} and body == page.body
 
 
 def test_long_object_splits_its_deterministic_json_without_structural_shards(identities):
@@ -110,6 +149,8 @@ def test_unsupported_image_text_projection_advances_and_is_frozen(identities):
     page = project_native_tool_page(session_id=identities[0], entry_id=identities[1], value=value,
         image_reader=never_read, image_dimensions=lambda _ref: (8,9), supports_images=False)
     assert page.status == "ERROR" and page.images == () and page.next is None
+    header, body = _delivered(page)
+    assert header["meta"]["status"] == "ERROR" and body == page.body
     (segment, error), = page.range.image_errors
     (image_segment, offset), = page.image_positions
     assert image_segment == segment == 2

@@ -22,6 +22,7 @@ from pulsara_agent.primitives.context import freeze_json
 from pulsara_agent.primitives.tool_observation import ToolObservationOrigin, canonical_utc_timestamp
 from pulsara_agent.storage.postgres_connection_provider import PostgresConnectionLane
 from tests.support.images import bound_test_image
+from tests.support.tool_outputs import native_page_parts
 from tests.support.postgres import verified_postgres_provider
 from tests.test_hardcut_entry_parts import open_turn
 
@@ -93,7 +94,14 @@ def test_native_first_page_next_export_and_exact_history_never_copy_page_body(re
     row,parts,restored,text = stored(repo,source.result_entry_id)
     assert restored.body == first.body and restored.next == first.next
     assert row["source_result_entry_id"] == source.result_entry_id and len(parts)==1
-    assert "1|a\r\n2|b\n" in first.body and first.body in text
+    header, delivered = native_page_parts(text)
+    assert header["target"] == {"kind":"PATH","path":"result.txt"}
+    assert header["meta"] == {"status":"SUCCESS","total_lines":40000,"file_size":len(raw.encode()),"had_utf8_bom":False}
+    assert header["observed_at_utc"] == row["observed_at"]
+    assert first.range.end.segment == 1 and first.range.end.offset > 0
+    lines = raw[:first.range.end.offset].splitlines(keepends=True)
+    assert delivered == "".join(f"{i}|{line}" for i, line in enumerate(lines, 1))
+    assert first.body.endswith(delivered)
     assert source.result_entry_id in text and canonical_utc_timestamp(row["observed_at"]) in text
     # A future page chooser must not enlarge any already frozen observation.
     monkeypatch.setattr("pulsara_agent.conversation_kernel.native_tool_delivery.NATIVE_TOOL_PAGE_TOKENS",1000)

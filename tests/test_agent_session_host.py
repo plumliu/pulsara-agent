@@ -15,6 +15,7 @@ from pulsara_agent.identity import random_id
 from pulsara_agent.llm.input import LLMImagePart, PromptContent, text_part_values
 from pulsara_agent.primitives.permission import PermissionMode
 from pulsara_agent.storage.postgres_connection_provider import PostgresConnectionLane
+from tests.support.tool_outputs import native_page_parts
 from tests.test_round4_plan_host import _DetachedDraftModel, _open_test_session, _tool_call, _text
 
 pytestmark = pytest.mark.postgres
@@ -54,7 +55,7 @@ def _wait_for_delegation_cell(request, pending):
     message = next(message for message in reversed(request.compiled_input.messages)
                    if message.role == 'tool_result' and message.tool_call_id == pending['call_id'])
     text=text_part_values(message.content)[0]
-    payload=json.JSONDecoder().raw_decode(text[text.index('{'):])[0]
+    payload, _ = native_page_parts(text)
     assert payload['meta']['status']=='SUCCESS', text
     if pending['target'] is None:
         pending['target']=payload['target']

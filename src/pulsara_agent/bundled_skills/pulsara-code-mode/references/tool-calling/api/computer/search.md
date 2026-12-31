@@ -39,7 +39,8 @@ declare namespace PulsaraComputer {
   `content[0].value.match` without moving the pointer. Only `null` with
   `meta.complete:true` establishes no hit. Use `{observationId,index}` for a
   specific node while the sample remains valid. Queries leave the default
-  tree and image unchanged. Reobserve stale geometry or refs.
+  tree and image unchanged. An incomplete hit may include the other receiving
+  window as a later object part. Reobserve stale geometry or refs.
 
 ```js
 const ready = await computer.waitFor({
@@ -54,18 +55,17 @@ return (await computer.observe({root:{role:"group", name:"Export options"}, scre
   `unique` complete one. Window filters take `title` and/or `modal`, default to the
   current instance and accept `app` even before selection. `{foreground:windowId}`
   only checks the foreground. Waiting leaves the current selection unchanged.
-- For `{changed,field,since}`, identify the same control uniquely in both samples by
-  stable attributes. Put the changing attribute in `field` (`name`, `value` or state
-  flag) and the baseline observation ID in `since`. For example, when a result
-  is already pending, watch the value of the control named Result. Any change
-  can satisfy this test, including a progress message. When you know the final
-  value, wait for it directly, e.g. `{element:{role:"text",value:"Complete"}}`.
+- Prefer a known final state, e.g. `{element:{role:"text",value:"Complete"}}`.
+  `changed` also matches progress. Locate the same unique control by stable attributes.
+  Keep the baseline `find` and wait in one Cell. A sample ID alone cannot restore it.
+  Before waiting again, check that the new baseline is still pending.
 - Inspect `meta.satisfied`, `complete` and `elapsedMs`. A false result with `reason`
   of `timeout` or `incomplete` leaves the condition unconfirmed. A timeout proves
   neither stability nor completion. Never repeat the original action on timeout.
 
 ```js
-const pending = await computer.observe()
+const pending = await computer.find({role:"text", name:"Result"}, {unique:true})
+if (pending.content[0].value.matches[0].value !== "Working…") return pending
 return await computer.waitFor({
   changed:{role:"text", name:"Result"}, field:"value", since:pending.meta.observationId
 }, {timeoutMs:8000})

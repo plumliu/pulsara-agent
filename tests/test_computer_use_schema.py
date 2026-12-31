@@ -82,6 +82,8 @@ _OTHER_BRANCHES = [
     ("windows", []),
     ("observe", []),
     ("windows", [{"instanceId": _INSTANCE}]),
+    ("windows", [{"kind": "DESKTOP_APP", "instanceId": _INSTANCE}]),
+    ("launch", [{"kind": "DESKTOP_APP", "instanceId": _INSTANCE}]),
     ("windows", [{"path": "/Applications/Fixture.app"}]),
     ("launch", [{"platformId": "org.example.Fixture"}]),
     ("select", ["Fixture"]),
@@ -294,6 +296,20 @@ def test_validate_call_preserves_input(method, args):
 def test_invalid_positions_branches_and_domains(method, args):
     with pytest.raises(ValueError):
         validate_call({"method": method, "args": args})
+
+
+def test_diagnostics_identify_invalid_arguments_without_echoing_document_values():
+    def diagnostic(method, args):
+        with pytest.raises(ValueError) as failure:
+            validate_call({"method": method, "args": args})
+        return failure.value.args
+
+    first, second = "first document", "second document"
+    arity = diagnostic("paste", [first, {}, 1])
+    assert arity == diagnostic("paste", [second, {}, 1])
+    value = diagnostic("setValue", [3, {"text": first}])
+    assert value == diagnostic("setValue", [3, {"text": second}])
+    assert value != arity
 
 
 @pytest.mark.parametrize(

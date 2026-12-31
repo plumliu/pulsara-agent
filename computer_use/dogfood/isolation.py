@@ -116,7 +116,7 @@ def allowed(name, args, workspace):
     if name in {"computer", "manage_cell", "query_cells", "todo"}:
         return True
     if name == "exec_cell":
-        return set(args) == {"code"}
+        return "code" in args and set(args) <= {"code", "yield_time_ms"}
     if name == "query_capabilities":
         return args.get("kind") == "SKILL"
     target = args.get("target")

@@ -193,6 +193,7 @@ class _Desktop:
         "return {content:r.content}",
         "return r",
         "console.log('other', {nested:[r]})",
+        "return [{type:'object', value:{nested:r}}]",
     ],
 )
 def test_original_complete_occurrences_reach_actual_model(output):

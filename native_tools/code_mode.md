@@ -10,7 +10,7 @@ ROOT 在 `bypass-permissions` 模式下可执行三个原生控制工具 exec_ce
 
 提交一个独立 JavaScript 脚本。接纳后默认等待最多 2 秒，返回 CELL Target 和观察到的脚本状态。只有脚本仍在排队或运行、后续步骤又依赖其结束时，才需要用 manage_cell 等待。
 
-每次调用使用独立的 JS 变量，支持顶层 await。用顶层 return 返回最终值，用 console.log 记录进度。先读启动结果中的 content，后续输出由 steer 追加。桌面操作使用第 1.6 节的全局对象 `computer`。
+每次调用使用独立的 JS 变量，支持顶层 await。默认用顶层 return 返回一次结果，仅在中间进度有用时调用 console.log。先读启动结果中的 content，后续输出由 steer 追加。桌面操作使用第 1.6 节的全局对象 `computer`。
 
 ### 1.2 最简参数表
 
@@ -82,7 +82,7 @@ type ExecCellResult = ExecCellSuccess | ExecCellFailure;
 工具：exec_cell
 参数：
 {
-  "code": "console.log('检查完成');"
+  "code": "return '检查完成';"
 }
 ```
 
@@ -104,27 +104,23 @@ type ExecCellResult = ExecCellSuccess | ExecCellFailure;
   "target": {"kind": "CELL", "cell_id": "cell:<ID>"},
   "meta": {"status": "SUCCESS", "cell_status": "completed", "pending_calls": 0},
   "content": [
-    {"type": "text", "value": "[log 1]\n"},
+    {"type": "text", "value": "[return]\n"},
     {"type": "text", "value": "检查完成"}
   ]
 }
 ```
 
-原生交付：
+首屏能完整展示业务字段时，直接用它们作为页头。续读、字段分片或交付出错时，页头单独说明本次读取或交付状态，原结果保持原义。
 
 ```text
 observed_at_utc: <实际观察时间>
 observation_duration_microseconds: <实际调用耗时>
 
-meta:
-  status: SUCCESS
+meta: {"cell_status":"completed","pending_calls":0,"status":"SUCCESS"}
+target: {"cell_id":"cell:<ID>","kind":"CELL"}
 
 content:
-{
-  "meta": {"cell_status": "completed", "pending_calls": 0, "status": "SUCCESS"},
-  "target": {"cell_id": "cell:<ID>", "kind": "CELL"}
-}
-[log 1]
+[return]
 检查完成
 
 tool_result: <本次完整启动结果的导出 Target>
@@ -150,7 +146,9 @@ next: null
 
 ### 1.5 启动结果、steer 与错误边界
 
-脚本内工具的完整业务值留在 JS。每次 console.log 产生一条记录，可调用多次。非 undefined 的顶层 return 产生最后一条值，null、false、0 和空串均保留。抛错保留已产生的日志并追加诊断。主动重复输出相同的值会得到多条记录。
+脚本内工具的完整业务值留在 JS。子进程可以在 Cell 结束后继续运行。建议直接 `return await tools.exec_process({command})`，运行中保留 PROCESS target，后续用 manage_process 等待同一进程。每次 console.log 产生一条记录，可调用多次。非 undefined 的顶层 return 产生最后一条值，null、false、0 和空串均保留。抛错保留已产生的日志并追加诊断。主动重复输出相同的值会得到多条记录。
+
+返回完整工具值或数组时，嵌入其中的 object 项按紧凑的 `{"type":"object","value":…}` 显示，模型可沿用 JS 的 `part.value.target` 等访问路径。单独输出内容项或用 `{content: parts}` 拼接正文时，直接显示该项的值。图片仍在原位置投递。
 
 exec_cell 在同一时点冻结状态和已准备好的连续输出。即使状态为 running，已有的记录也随工具结果返回。每条记录先写一个文字项标明 [log 1]、[return]、[diagnostic] 或 [tool_result]，再按原顺序写入文字和图片项。第一条以外的标签前加换行，标签后加换行。log 使用本 Cell 的记录序号。标签仅供展示，正文不参与来源判定。
 

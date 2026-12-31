@@ -47,7 +47,8 @@ def project_output_values(values, *, on_part=None):
             if operation == "text":
                 text(value)
                 continue
-            if isinstance(value, Mapping):
+            mapping = isinstance(value, Mapping)
+            if mapping:
                 kind = value.get("type")
                 if kind == "image":
                     flush_text()
@@ -83,10 +84,16 @@ def project_output_values(values, *, on_part=None):
                 ):
                     if on_part is not None:
                         on_part(value, len(parts))
-                    stack.append(("value", value["value"], depth))
-                    continue
+                    # Inside JS containers preserve the path a script can
+                    # actually read (e.g. part.value.target). Render the row
+                    # inline. A standalone content stream emits just the value.
+                    if depth == 0:
+                        stack.append(("value", value["value"], None))
+                        continue
+                    depth = None
                 if (
-                    set(value) == {"content"}
+                    depth is not None
+                    and set(value) == {"content"}
                     and isinstance(value["content"], list)
                     and all(
                         isinstance(item, Mapping)
@@ -98,37 +105,31 @@ def project_output_values(values, *, on_part=None):
                         ("value", item, depth) for item in reversed(value["content"])
                     )
                     continue
+                left, right = "{", "}"
                 items = list(value.items())
-                text("{")
-                if items:
-                    stack.append(("text", "\n" + "  " * depth + "}", depth))
-                    for index in range(len(items) - 1, -1, -1):
-                        key, item = items[index]
-                        if index < len(items) - 1:
-                            stack.append(("text", ",", depth))
-                        stack.append(("value", item, depth + 1))
-                        stack.append(
-                            (
-                                "text",
-                                "\n" + "  " * (depth + 1) + _json(key) + ": ",
-                                depth,
-                            )
-                        )
-                else:
-                    text("}")
             elif isinstance(value, list):
-                text("[")
-                if value:
-                    stack.append(("text", "\n" + "  " * depth + "]", depth))
-                    for index in range(len(value) - 1, -1, -1):
-                        if index < len(value) - 1:
-                            stack.append(("text", ",", depth))
-                        stack.append(("value", value[index], depth + 1))
-                        stack.append(("text", "\n" + "  " * (depth + 1), depth))
-                else:
-                    text("]")
+                left, right = "[", "]"
+                items = value
             else:
                 text(_json(value))
+                continue
+
+            text(left)
+            if not items:
+                text(right)
+                continue
+            inline = depth is None
+            child = None if inline else depth + 1
+            indent = "" if inline else "\n" + "  " * child
+            suffix = "" if inline else "\n" + "  " * depth
+            stack.append(("text", suffix + right, depth))
+            for index in range(len(items) - 1, -1, -1):
+                key, item = items[index] if mapping else (None, items[index])
+                if index < len(items) - 1:
+                    stack.append(("text", ",", depth))
+                stack.append(("value", item, child))
+                label = "" if key is None else _json(key) + (":" if inline else ": ")
+                stack.append(("text", indent + label, depth))
     flush_text()
     return tuple(parts)
 

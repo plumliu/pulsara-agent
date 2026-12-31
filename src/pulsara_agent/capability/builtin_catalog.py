@@ -482,7 +482,7 @@ _BUILTIN_DESCRIPTORS: dict[str, BuiltinToolDescriptor] = {
             "SUCCESS means accepted. Check meta.cell_status and meta.pending_calls. "
             "Only wait again with manage_cell if queued or running and you need completion. "
             "Read the relevant tool interfaces first. Successful calls return full values in JS. "
-            "Use return for the final value, console.log for progress. Ready output is in content, "
+            "Default to return. Use console.log only for useful progress. Ready output is in content, "
             "later output arrives separately. NEXT reads more of this result."
         ),
         input_schema=exec_cell_parameters_schema(),

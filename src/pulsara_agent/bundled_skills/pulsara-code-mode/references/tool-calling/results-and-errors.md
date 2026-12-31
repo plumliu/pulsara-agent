@@ -9,15 +9,16 @@ Tool calls can throw a `ToolError` with `code` and `message`. When present,
 `content` for failure, cancellation or usable results. A save or delivery error
 may carry a known `SUCCESS` value. Check the actual effects before retrying.
 
-Each `console.log` adds one record. A top-level `return` adds the final value
-unless it is `undefined`. Returning something you already logged shows it twice.
+Return the final value once. `undefined` produces no record. Each `console.log`
+adds a progress record, even if you return the same value later.
 Pass typed image items as values, including inside an object or array.
 A bare IMAGE_REF or a JSON string is delivered as text. A failed image lookup
 leaves a text explanation and preserves the surrounding output.
 
 ```js
-const result = await tools.view_image({target:{kind:"PATH",path:"chart.png"}});
-return {comparison:{selected:result.content.filter(p=>p.type==="image")}};
+const notes = await tools.read_file({target:{kind:"PATH",path:"README.md"}});
+const picture = await tools.view_image({target:{kind:"PATH",path:"chart.png"}});
+return {content:[...notes.content, ...picture.content]};
 ```
 
 Read ready output in `exec_cell.content`, even while running. `NEXT` continues

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 import sys
 
@@ -501,7 +502,7 @@ def test_code_mode_examples_reuse_actual_agent_in_a_fresh_cell():
         return CodeModeToolResult(value=value)
 
     first = asyncio.run(_execute_code_mode_example(
-        'console.log(await tools.run_agent([{instruction:"Investigate."}]));',
+        'return await tools.run_agent([{instruction:"Investigate."}]);',
         invoke, False,
     ))
     agent_id = _example_records(first[0])[0]["agent"]["agent_id"]
@@ -543,7 +544,42 @@ def test_code_mode_decision_example_guards_actual_availability_and_preserves_pos
     assert output == [call.arguments["inputs"][::2]]
 
 
-def test_code_mode_main_skill_combines_complete_text_and_typed_image_items():
+def test_code_mode_main_skill_retains_a_running_process_for_another_cell():
+    from pulsara_agent.code_mode import CodeModeToolResult
+    from pulsara_agent.ports.terminal import parse_exec_process_input, parse_manage_process_input
+
+    target = {"kind": "PROCESS", "process_id": random_id("process")}
+    running = {
+        "target": target,
+        "meta": {"status": "SUCCESS", "process_status": "RUNNING", "exit_code": None, "cwd": "/workspace"},
+        "content": [],
+    }
+    exited = {
+        "target": target,
+        "meta": {**running["meta"], "process_status": "EXITED", "exit_code": 0},
+        "content": [{"type": "text", "value": "done"}],
+    }
+    calls = []
+
+    async def invoke(call):
+        calls.append(call.tool_name)
+        if call.tool_name == "exec_process":
+            parse_exec_process_input(call.arguments)
+            return CodeModeToolResult(value=running)
+        wait = parse_manage_process_input(call.arguments)
+        assert wait.action == "wait" and wait.target.process_id == target["process_id"]
+        return CodeModeToolResult(value=exited)
+
+    source = _code_mode_example("SKILL.md", 0)
+    started = asyncio.run(_execute_code_mode_example(source, invoke, False))
+    assert started == [running]
+    args = {"target": started[0]["target"], "action": "wait"}
+    followup = f"return await tools.manage_process({json.dumps(args)})"
+    assert asyncio.run(_execute_code_mode_example(followup, invoke, False)) == [exited]
+    assert calls == ["exec_process", "manage_process"]
+
+
+def test_code_mode_result_guide_combines_complete_text_and_typed_image_items():
     from pulsara_agent.code_mode import CodeModeToolResult
 
     image = {"kind": "IMAGE_REF", "image_ref": random_id("image")}
@@ -566,7 +602,7 @@ def test_code_mode_main_skill_combines_complete_text_and_typed_image_items():
         return CodeModeToolResult(value=value)
 
     output = asyncio.run(
-        _execute_code_mode_example(_code_mode_example("SKILL.md", 0), invoke, False)
+        _execute_code_mode_example(_code_mode_example("tool-calling/results-and-errors.md", 0), invoke, False)
     )
     assert [call.tool_name for call in calls] == ["read_file", "view_image"]
     assert output == [
@@ -632,6 +668,7 @@ async def _execute_code_mode_example(source, invoke, available):
 
     host = CodeModeHost()
     output = []
+    kinds = []
     try:
         cell_id = (await host.start(
             source=source,
@@ -644,6 +681,8 @@ async def _execute_code_mode_example(source, invoke, available):
                     for name in (
                         "read_file",
                         "view_image",
+                        "exec_process",
+                        "manage_process",
                         "wait_agent",
                         "query_agents",
                         "query_capabilities",
@@ -662,7 +701,7 @@ async def _execute_code_mode_example(source, invoke, available):
                     await host.lease_output(cell_id) if cell_id in host._cells else None
                 )
                 if lease is not None:
-                    assert lease.record["kind"] == "log", lease.record
+                    kinds.append(lease.record["kind"])
                     assert len(lease.record["values"]) == 1
                     output.append(lease.record["values"][0]["value"])
                     await host.acknowledge_output(lease)
@@ -672,6 +711,7 @@ async def _execute_code_mode_example(source, invoke, available):
                     and not cell.output
                 ):
                     assert cell.state == "completed", cell.error
+                    assert kinds == ["log"] * (len(output) - 1) + ["return"]
                     return output
                 else:
                     await asyncio.sleep(0.001)

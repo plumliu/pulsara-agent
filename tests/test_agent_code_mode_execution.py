@@ -1,6 +1,7 @@
 """Shared execution facts, delivery and physical-owner behavior."""
 from __future__ import annotations
 from tests.support.model_config import scheduled_task_service
+from tests.support.tool_outputs import native_page_parts
 
 import asyncio
 import json
@@ -18,7 +19,7 @@ from pulsara_agent.primitives.context import freeze_json
 
 
 def _native_fields(text):
-    return json.JSONDecoder().raw_decode(text[text.index('{'):])[0]
+    return native_page_parts(text)[0]
 
 
 def test_public_value_uses_explicit_text_and_object_content():

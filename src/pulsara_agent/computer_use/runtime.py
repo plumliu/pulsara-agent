@@ -18,14 +18,16 @@ from pulsara_agent.conversation_kernel.tool_contracts import (
     KernelToolInvocationContext,
     KernelToolResult,
 )
+from pulsara_agent.identity import random_id
 
 from .backend import ComputerHost
 from .context import Cell, ComputerInput, Selection, Snapshot
 from .evidence import CellEvidence
 from .features import USER_TAKEOVER
 from .inventory import Inventory
-from .results import Answer, Problem
+from .results import Answer, Problem, text
 from .schema import READ_ONLY_METHODS, validate_call
+from .trees import quote_text
 
 if TYPE_CHECKING:
     from pulsara_agent.code_mode.host import CodeModeHost
@@ -373,6 +375,7 @@ class Call:
         self.method = method
         self.interference: list[str] = []
         self.effect: dict | None = None
+        self.system_dialog = False
         self.target: dict | None = None
         self._temporary: set[str] = set()
         self.retained_bytes = 0
@@ -413,7 +416,27 @@ class Call:
         self.target = target
         return target
 
+    def receiver_conflict(
+        self, target: dict, row: dict, *, focus: bool = False
+    ) -> tuple[dict, str]:
+        receiver = self.inventory.window(target["instanceId"], row)
+        if receiver["target"]["windowId"] == target.get("windowId"):
+            raise ValueError("Conflicting receiver must be another window")
+        relation = "焦点位于" if focus else "命中"
+        kind = "模态窗口" if receiver["modal"] else "窗口"
+        return receiver, (
+            f"{relation}同应用的{kind} {quote_text(receiver['title'])} "
+            f"{receiver['target']['windowId']}。核对后可用 computer.select({{windowId}}) 单独选择。"
+        )
+
     def enrich(self, answer: Answer) -> None:
+        if self.system_dialog:
+            answer.meta["systemDialog"] = True
+            hint = "检测到系统提示窗口，可能需要用户确认。若操作停滞，请交接用户核对，勿重复提交。"
+            if answer.content and answer.content[0]["type"] == "text":
+                answer.content[0]["value"] += "\n" + hint
+            else:
+                answer.content.append(text(hint))
         if self.runtime.held:
             answer.meta["held"] = self.runtime.held
         if self.interference:
@@ -453,6 +476,9 @@ class Call:
         # _dispatch allows exactly one new physical input at a time. Temporary
         # presses (e.g. a drag or chord) can also leave an uncertain key-up.
         owner = self.runtime
+        if "window" in data:
+            # The actual receiver may be a new window, absent at selection time.
+            data["observationId"] = random_id("observation")
         owner._pending_input = self.cell.cell_id, self.call_id
         try:
             return await self.send(self.method, data)
@@ -508,6 +534,7 @@ class Call:
                 await asyncio.gather(watch, return_exceptions=True)
 
         owner._receive_held(reply)
+        self.system_dialog = reply.get("systemDialog") is True
         self.interference.extend(reply.get("interference", ()))
         if "effect" in reply:
             self.effect = reply["effect"]
@@ -547,16 +574,33 @@ class Call:
             if code == "cancelled" and self.cell.revoked_by_user:
                 self.interference.append("user")
                 message = f"{USER_TAKEOVER}{message}"
-            if self.effect and self.effect.get("dispatch") in {
-                "partial",
-                "unknown",
-                "sent",
-            }:
-                message = f"动作可能已发生，勿重发，先核实目标和输入状态。{message}"
+            if self.effect:
+                dispatch = self.effect.get("dispatch")
+                detail = {
+                    "partial": "动作只派发了一部分",
+                    "unknown": "动作可能已发生",
+                    "sent": "动作已派发，效果未核实",
+                }.get(dispatch)
+                if detail:
+                    message = f"{detail}，勿重发，先核实目标和输入状态。{message}"
+                elif dispatch == "none" and code in {"obstructed", "wrong_focus"}:
+                    message = f"未派发输入。{message}"
             facts = {
                 key: reply[key] for key in ("requiredGrant", "complete") if key in reply
             }
-            raise Problem(message, meta=facts, cancelled=code == "cancelled")
+            candidates = []
+            if code in {"obstructed", "wrong_focus"} and reply.get("receiverWindow"):
+                receiver, hint = self.receiver_conflict(
+                    data["target"], reply["receiverWindow"], focus=code == "wrong_focus"
+                )
+                candidates.append(receiver)
+                message += " " + hint
+            raise Problem(
+                message,
+                candidates=candidates,
+                meta=facts,
+                cancelled=code == "cancelled",
+            )
         if method in READ_ONLY_METHODS or method == "observe":
             self.check()
         if method == "status" and (

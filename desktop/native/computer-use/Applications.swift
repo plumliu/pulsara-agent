@@ -40,18 +40,27 @@ struct MacApplication: Hashable {
     ]
   }
 
+  static func promptBroker(_ bundle: String?) -> Bool {
+    switch bundle?.lowercased() {
+    case "com.apple.securityagent", "com.apple.securityuiagent",
+      "com.apple.coreauthui", "com.apple.localauthentication.uiagent",
+      "com.apple.tcc", "com.apple.tccd", "com.apple.usernotificationcenter",
+      "com.apple.authorizationhost":
+      return true
+    default:
+      return false
+    }
+  }
+
   // Never make the takeover controls or OS permission brokers targets.
   static func protected(_ bundle: String?) -> Bool {
     switch bundle?.lowercased() {
     case "dev.pulsara.desktop", "com.github.electron", "com.apple.systempreferences",
-      "com.apple.systemsettings", "com.apple.securityagent", "com.apple.securityuiagent",
-      "com.apple.coreauthui", "com.apple.localauthentication.uiagent",
-      "com.apple.tcc", "com.apple.tccd", "com.apple.loginwindow",
-      "com.apple.usernotificationcenter", "com.apple.authorizationhost",
-      "com.apple.notificationcenterui", "com.apple.controlcenter":
+      "com.apple.systemsettings", "com.apple.loginwindow", "com.apple.notificationcenterui",
+      "com.apple.controlcenter":
       return true
     default:
-      return false
+      return promptBroker(bundle)
     }
   }
 

@@ -271,10 +271,15 @@ export class ComputerController {
         // have no delivery authority after cancellation or a user takeover.
         return failure('cancelled', '桌面读取已停止，未交付内容。', {held:owner.held});
       }
-      if (reply.ok && request.method === 'windows' && Array.isArray(reply.windows)) {
+      const rows = reply.ok && Array.isArray(reply.windows) ? reply.windows
+        : reply.receiverWindow ? [reply.receiverWindow] : [];
+      if (request.data.instance && (rows.length || (reply.ok && request.method === 'windows'))) {
         const {pid} = request.data.instance as Instance;
-        const titles = reply.complete === true ? new Map<string,string>() : owner.windows.get(pid) ?? new Map<string,string>();
-        for (const row of reply.windows) {
+        // Only windows() enumerates the instance. Observation and conflict
+        // reports update individual labels without evicting the others.
+        const titles = request.method === 'windows' && reply.complete === true
+          ? new Map<string,string>() : owner.windows.get(pid) ?? new Map<string,string>();
+        for (const row of rows) {
           const key = windowKey(row.ref);
           if (key && typeof row.title === 'string') titles.set(key, row.title);
         }
@@ -312,6 +317,7 @@ export class ComputerController {
     return {ok:true, platform:this.device.platform, connected, control:!connected ? 'unknown' : this.paused(request.sessionId) ? 'user' : 'agent',
       locked, held:owner?.held ?? [],
       accessibility:native.accessibility, capture:native.capture, keys:native.keys, modifiers:native.modifiers,
+      ...(connected && locked === false && native.systemDialog === true ? {systemDialog:true} : {}),
       interactive:locked === true ? false : locked === null ? null : native.interactive, warnings:native.warnings,
       ...(native.error ? {issues:[(native.error as Reply).message]} : {})};
   }

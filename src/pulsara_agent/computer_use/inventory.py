@@ -63,7 +63,10 @@ class Inventory:
             "path": native.get("path"),
             "instances": [
                 {
-                    "instanceId": self.instances.bind(instance),
+                    "target": {
+                        "kind": "DESKTOP_APP",
+                        "instanceId": self.instances.bind(instance),
+                    },
                     "pid": instance.get("pid"),
                 }
                 for instance in row["instances"]
@@ -85,9 +88,7 @@ class Inventory:
         if value is None:
             raise ValueError("Missing native window reference")
         info = {
-            "kind": "DESKTOP_WINDOW",
-            "windowId": value,
-            "instanceId": instance_id,
+            "target": self.window_target(value),
             "parentId": self.window_id(instance_id, row.get("parent")),
             "title": row["title"],
             **{

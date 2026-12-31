@@ -58,7 +58,7 @@ const windows = await computer.windows("Pulsara Fixture")
 const drafts = windows.content.flatMap(p =>
   p.type === "object" && p.value.title === "Draft" && p.value.modal === false ? [p.value] : [])
 if (!windows.meta.complete || drafts.length !== 1) return windows
-return (await computer.select({windowId: drafts[0].windowId})).content
+return (await computer.select(drafts[0].target)).content
 ```
 
 条件等待由宿主执行，快速成功只需一次观察。以下示例的等待时长是调用者选择，不能变成全局限制。
@@ -107,6 +107,8 @@ return (await computer.observe()).content
 
 macOS 由同一签名宿主启动经校验的原生助手，使用系统辅助功能与屏幕捕捉接口。用户操作走独立的系统设置入口，不进入模型请求管道。只预检具体能力，文件夹权限由实际访问触发，不请求完全磁盘访问。验证安装包和本地开发宿主各自的授权归属，不能推断授权可跨签名继承。
 
+桌面后端识别到系统提示窗口时，可在 status、观察或操作结果中给出 `meta.systemDialog:true` 与简短提示。macOS 仅核对系统提示进程及其在屏窗口，不读取弹窗正文、暴露操作目标或主动请求授权。该信号不指明申请方、权限或阻塞原因，缺省也不能排除有弹窗。辅助功能、录屏授权与文件夹访问分别判断。仅凭进程仍在运行或暂无输出，不推断缺少权限。截图被拒但控件树可读时保留树、`complete:false` 和已知的 `requiredGrant`。
+
 ### 2.1 唯一签名表
 
 [类型声明](computer_use/computer.d.ts#L198) 定义全部 **29 个方法**。所有调用均返回 Promise。入门页只教第一行七项。其他主题从同一导航直接到达，每页给签名、默认值、合法组合、失败与恢复和独立 Cell 示例。分组只用于文档，所有方法随同一冻结脚本目录安装。拼写错误提示合法方法，不代为执行。
@@ -130,11 +132,11 @@ macOS 由同一签名宿主启动经校验的原生助手，使用系统辅助�
 
 `appId` 代表可辨别的安装或启动项，`instanceId` 代表一次运行实例，`windowId` 代表该实例的一扇实际窗口。`observationId` 代表一次采样，`index` 是这次采样内从 1 开始的行序号。任何 ID 都不能单独授予操作权。前四者由 Kernel 在确证实体的创建点复用共享身份层，新增 kind 为 `desktop-app`、`desktop-instance`、`desktop-window`，观察用已有 `observation`。同步 Python、TypeScript 和共享 JS 身份词表，严格校验种类、完整格式和归属。复用已有 request、call、cell、image 身份。原生 PID、HWND、AX 引用、UIA 属性、外部应用 ID 仍归平台，绝不按它们直接派发 JS 命令。
 
-应用 Target 为 `{kind:"DESKTOP_APP",instanceId}`，窗口 Target 为 `{kind:"DESKTOP_WINDOW",instanceId,windowId}`。二者仅作脚本业务身份，完整 Target 可传给 select，需重新核实所有字段。名字和筛选条件是输入，不作为结果身份。活对象只在所属桌面连接和会话权限内解析。平台实例退出、窗口销毁或身份不可排除复用时撤销旧绑定。重启后重新发现，同名目标不继承旧操作资格。输入标准写法如下。
+应用 Target 为 `{kind:"DESKTOP_APP",instanceId}`，窗口 Target 为 `{kind:"DESKTOP_WINDOW",instanceId,windowId}`。二者仅作脚本业务身份，完整 Target 可传给 select，需重新核实所有字段。窗口记录各自用 target 承载身份，安装项的每个运行实例同样用 target 承载身份。列表查询及按窗口条件等待只在记录中提供 target。名字和筛选条件是输入，不作为结果身份。活对象只在所属桌面连接和会话权限内解析。平台实例退出、窗口销毁或身份不可排除复用时撤销旧绑定。重启后重新发现，同名目标不继承旧操作资格。输入标准写法如下。
 
 | 类型 | 接受的写法 | 解释 |
 | --- | --- | --- |
-| AppSelector | 名称字符串、`{appId}`、`{instanceId}`、`{platformId}`、`{path}` | 名称精确匹配。平台标识与绝对宿主路径显式传入，按宿主规则解析 |
+| AppSelector | 名称字符串、应用 Target、`{appId}`、`{instanceId}`、`{platformId}`、`{path}` | 名称精确匹配。平台标识与绝对宿主路径显式传入，按宿主规则解析 |
 | Selector | 名称、`{windowId}`、Target、`{app,window?}`、`{app,scope:"app"}` | 默认找唯一窗口。显式给 window 时 title、modal 为同时满足的筛选条件 |
 | Element | 正整数、`{observationId,index}`、Locator | 当前行号、明确观察的行号、按语义重新查询 |
 | Point | `[x,y]`、`{pixel:[x,y],observationId}`、`{normalized:[x,y],observationId?}` | 截图像素或整窗千分坐标 |
@@ -147,12 +149,14 @@ macOS 由同一签名宿主启动经校验的原生助手，使用系统辅助�
 | `status({features?,keys?})` | 默认只给已确认的桌面事实、当前实际选择 target、meta.selectionConfirmed、可用观察、权限、接管状态、held 和简短阻塞说明。features 与 keys 默认 false。前者按第 11 节列能力组合，后者给原生键名和修饰键 | 离线仍成功，connected=false，未知平台及锁定状态为 null。status 本身不会改变或确认选择 |
 | `apps({query?,running?})` | 无 query 默认列运行中的应用。传 query 时默认同时检索安装项和运行项，空串代表全部。显式 running=true 或 false 分别只列运行或未运行项。名称不区分大小写的字面子串匹配，也匹配平台 ID 和路径 | 每个 App 一条 object，meta.complete 表达完整性，限制写明于 text。多个安装分列，多个实例在同一安装下列全。身份不能合并时分列。目录不可穷举须声明范围 |
 | `windows(app?)` | 默认当前目标所属实例。显式唯一安装或名称可列出其全部运行实例的窗口，包含最小化窗口、归属明确的弹窗和 sheet | 未选目标又省略 app 报 target_required。无法核验归属时不披露标题或内容。每个 WindowInfo 一条 object，全局边界带原生单位。可见性 visible 表示在屏上，不能证明未被遮挡 |
-| `launch(app)` | 对唯一安装请求启动新实例。给实例时解析其所属安装。meta.outcome 为 started、reused、pending 或 unknown，meta.instances 只列确证归属的结果，只有唯一确认时返回实例 target | 单实例激活如实报告。启动未确认用 waitFor 等待窗口。禁止传任意命令行、脚本、URL 或环境变量 |
+| `launch(app)` | 对唯一安装请求启动新实例。给实例时解析其所属安装。meta.outcome 为 started、reused、pending 或 unknown，唯一确证的实例放在 target。多个候选各占一项 object，含 target 和 pid | 单实例激活如实报告。启动未确认用 waitFor 等待窗口。禁止传任意命令行、脚本、URL 或环境变量 |
 | `select(target, options?)` | 只选择已运行目标，成功即读取首份状态，默认全量文本树。显式 app 范围可选无窗口实例。不改变 OS 前台 | 缺实例报 not_running，提示 launch。重名、多窗口抛 ToolError，首条 text 后给候选 object，旧目标不变。目标校验成功才可替换 |
-| `show()` | 当前窗口恢复显示，或 app 范围恢复一个窗口，可请求应用重开。返回所请求 target，确证恢复的窗口以 WindowInfo 对象项给出，meta.restored 和 meta.effect 分别报告恢复及前台影响 | 指定窗口已关闭时拒绝。app 恢复出的窗口需明确 select 才能作为当前窗口 |
+| `show()` | 当前窗口恢复显示，或 app 范围恢复一个窗口，可请求应用重开。返回当前 target，应用范围另以 WindowInfo 对象项给出确证恢复的窗口，meta.restored 和 meta.effect 分别报告恢复及前台影响 | 指定窗口已关闭时拒绝。app 恢复出的窗口需明确 select 才能作为当前窗口 |
 | `activate()` | 明确请求当前应用或窗口到前台，返回派发和实际前台变化 | 无法确认用 null。平台只有应用级激活且不能保证指定窗口时，拒绝精确窗口请求 |
 
 发现的 complete 只针对声明的目录和系统可见范围，不能用局部结果证明全系统唯一。精确窗口 ID 可在局部清单中重新验证。多个对象时不得取第一个、最近使用项、当前前台或按标题猜。必须区分安装、运行、可见、当前桌面、最小化、前台、键盘焦点。隐藏、离屏、跨 Space、被遮挡的窗口都可能仍在运行。
+
+select 和 observe 的摘要说明当前模态状态与已知父窗。同次观察发现可能相关的其他模态窗时，在首项 text 提醒核对，WindowInfo 各占一条 object，置于控件之后和图片之前。排除已知隐藏、最小化、其他桌面及明确属于其他文档且未聚焦的窗口。候选只供核对，单窗图和树的完整性不覆盖独立窗口。不能凭候选自动切换、拒绝后台操作或重发动作。
 
 `select` 不隐式 launch、show 或 activate。目标已确认但没有可用树时成功返回 `meta.tree="unavailable"`、原因及建议，允许下一步在窗口范围截图。用 `select(target,{tree:false})` 可仅绑定并返回目标摘要。指定截图失败、根定位失败或采样期间目标变化时本次 select 失败，旧选择不被替换。应用范围只支持能力表声明的查询、控件和键盘操作。Windows 可选择应用来列窗口或 show，不能据此伪造应用级 UIA 树或键盘作用域。
 
@@ -173,7 +177,7 @@ macOS 由同一签名宿主启动经校验的原生助手，使用系统辅助�
 
 **仅输出 content 必须足以继续任务。** 第一项为宿主生成的 text，含应用、窗口或应用范围、可复制的目标 ID、observationId、树模式及适用的 base、焦点、完整性。若有图，写明图片像素尺寸、窗口局部裁区及单位。若有干扰、持有、不可读、无法继续或需要接管，先说明风险。树模式与完整性分开标注。full 表示本次给出所读范围的全量文本，未读完仍要标记局部。模型无需从序号构造 ID。之后依次为所请求的树和必要的说明，最终最多一项真实 image。短标题可与树正文共用一条 text。图像随 image 项交付，不把 Base64 放入观察文本。宿主只将整份已核实的对应渠道作为第 7 节的可用依据。
 
-默认树按层次显示序号、角色、名称、必要值、非默认状态和焦点，保留换行及不可读分支的明确标记，转义应用提供的控制字符和伪造行首。受保护字段没有值，无法识别的角色归 other，详读保留 nativeRole。键盘焦点可能位于子树外，focusedIndex 此时为 null。窗口不唯一的应用树中每个节点尽量标明所属窗口，无法确定的 bounds 置 null。`nodes` 模式按序返回每节点一条 object，不另返文本树，parent 引用同一结果的 index，根为 null。文本控件在可读时给出真实 value（保留空串）、placeholder、selectionWritable、selection 和 selectedText。位置和长度以原文 UTF-16 代码单元计，长度 0 为插入点。不可确认时 selection 为 null 或省略。详读保留平台可用的 subrole、help、url 及 description。受保护字段的值、选区、文本和可间接还原秘密的信息一律不采集、不交付。没有实际数据的缺失字段不可当作空字符串、false 或不存在。
+默认树按层次显示序号、角色、名称、必要值、非默认状态和焦点，保留换行及不可读分支的明确标记，转义应用提供的控制字符和伪造行首。受保护字段没有值，无法识别的角色归 other，详读保留 nativeRole。键盘焦点可能位于子树外，focusedIndex 此时为 null。控件已确认属于当前窗口时沿用结果 target，省略 windowId。应用范围的节点保留所属 windowId，无法确定归属时 windowId 与 bounds 均为 null。Frame 的窗口由结果 target 唯一确定。`nodes` 模式按序返回每节点一条 object，不另返文本树，parent 引用同一结果的 index，根为 null。默认文字树省略只读标签的空选区，结构化节点和详读保留。文本控件在可读时给出真实 value（保留空串）、placeholder、selectionWritable、selection 和 selectedText。位置和长度以原文 UTF-16 代码单元计，长度 0 为插入点。不可确认时 selection 为 null 或省略。详读保留平台可用的 subrole、help、url 及 description。受保护字段的值、选区、文本和可间接还原秘密的信息一律不采集、不交付。没有实际数据的缺失字段不可当作空字符串、false 或不存在。
 
 树不可读但窗口图可用时保留图片和不可读原因。请求图文而仅树可读时返回树并标记图片失败，显式只要图却拿不到图时抛错。select 请求图失败按第 3 节执行。两个渠道均失败时 observe 抛错。complete 表明所请求范围是否完整，text 指明受限的渠道、位置和原因。图文同次请求不保证同一瞬间，采样前后校验实例、窗口、几何与焦点，变化破坏映射时不能给可点击的组合结果。动作后先完成原生派发结算和已提供的可读就绪通知，再取样。业务完成由 waitFor 或目标独立读回确认。
 
@@ -248,7 +252,7 @@ Locator 至少有一个非空匹配条件。role 用声明中的标准角色。n
 | 方法 | 派发前置条件与效果 |
 | --- | --- |
 | `actions(element)` | 读取元素实际暴露的动作与可写属性操作。首个 object 的 value 为 `{actions:string[]}`。只有 meta.complete=true 且空数组才是无动作。查询不重置当前树或图 |
-| `actionSchema(name)` | 仅按当前平台和精确动作名查询，不要求读取树或选择窗口。唯一 object 的 value 为 `{name,parameters}`。parameters 是描述 `{argument?}` 的 JSON Schema。无参动作可省略或传 null，有参动作必须提供 argument。对象拒绝额外字段 |
+| `actionSchema(name)` | 仅按当前平台和精确动作名查询，不要求读取树或选择窗口。唯一 object 的 value 是描述 `{argument?}` 的 JSON Schema。无参动作可省略或传 null，有参动作必须提供 argument。对象拒绝额外字段 |
 | `perform(element,name,argument?)` | 必须给出非空精确名称，缺名直接拒绝，不转为默认动作。直接传标量或结构体本身。先按 Schema 验证，再检查元素归属、实时动作、读写权限和动态值域。动作名不得解释成方法路径、命令或反射入口 |
 | `invoke(element)` | 仅请求默认语义动作。macOS 按 AXPress、AXPick，Windows 按 Invoke.Invoke、SelectionItem.Select、Toggle.Toggle 的顺序在派发前选首个实际提供的动作。无默认时抛 ToolError，meta.effect.dispatch=none，首条 text 提示 actions。选定后执行失败不得再试下一项或补指针点击 |
 | `setValue(element,value)` | 只写控件明确支持的 string、number、boolean 或平台原生点、尺寸、范围结构，复核只读、禁用、类型和范围。不得先清空再模拟输入，不猜测 Toggle 是指定值写入 |
@@ -310,7 +314,7 @@ macOS 的临时列表有时同时出现在弹窗的子树和父对话框的控�
 const windows = await computer.windows("Pulsara Fixture")
 const rows = windows.content.flatMap(p => p.type === "object" ? [p.value] : [])
 if (!windows.meta.complete || rows.length !== 1) return windows
-await computer.select({windowId: rows[0].windowId}, {tree: false})
+await computer.select(rows[0].target, {tree: false})
 return await computer.move({by: [12, -6]})
 ```
 
@@ -382,11 +386,15 @@ macOS 使用临时剪贴板和 Command-V。派发前确认真实接收控件。�
 
 读取、选择和有外部效果的动作分开结算。select 只改变进程内选择与读取，不能伪装成前台激活。部分执行和未知效果不能作为正常动作成功。没有 input dispatch 也可能有剪贴板、焦点等副作用，必须保留相应事实。完整请求的派发不证明文件已保存、消息已发送或点击已生效。
 
+对可核验的值写入，`meta.effect.valueMatches` 表示派发后在同一控件即时读回的比较结果。相同为 true，不同为 false，无法核实为 null，无此比较时省略。只返回比较结论，不回显控件值。动作文字区分值读回、已确认接收粘贴及仅已派发。即使比较一致，也需独立核实保存、提交等业务结果。
+
 ## 9. 错误与恢复
 
 遵循 [ToolError 与完整业务值](src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/results-and-errors.md)。JS 调用失败抛出带 code 和 message 的异常。没有业务结果时可无 result。确有失败业务值时，err.result 仅含适用的 target、meta.status 为 ERROR 或 CANCELLED 的业务元数据和有序 content。不得并列添加另一套公开错误码、建议字段、重复消息或错误包装。已知的 meta.effect、meta.held、meta.requiredGrant、meta.complete 与 meta.observationId 在适用时保留。保存、投影或交付失败也可能携带 SUCCESS 的完整值，不重写状态。
 
 [执行层](src/pulsara_agent/conversation_kernel/tool_execution.py#L533) 从第一条 text 取得普通失败消息，[未捕获诊断](src/pulsara_agent/code_mode/node/guest.js#L198) 不自动展开 result。故第一项必须是可独立恢复的短文字，按序先说明发生了什么、派发及清理是否确定，再给最短安全操作。例：“匹配到两个 Draft 窗口，未切换。用 computer.windows('Fixture') 查窗口，再按 windowId 选择。”候选 App、WindowInfo 或 Node 逐项放在后续 object 中。失败的节点序号只供解释，不安装默认观察。若是可能重复提交的失败，先提示不要重发并核实当前业务状态。
+
+若原生命中测试或键盘焦点确认接收者是同实例另一扇窗口，错误首项给出关系、标题和 windowId，附该 WindowInfo 候选，保留原目标和实际派发情况。elementAt 返回不完整命中时仍以 `{match:null}` 开头，可在后续项附同样的提示和候选。不能核实归属时不披露其他窗口的身份或标题。
 
 下面是实现和测试使用的情形名称，不作为第二套错误枚举输出。第 3 至 8 节提到的拒绝原因也按此规则用实际文字表达。
 

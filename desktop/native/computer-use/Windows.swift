@@ -256,7 +256,11 @@ struct WindowList {
   }
 
   func list(_ target: NativeTarget, observationId: String) throws -> WindowList {
-    let sample = try discover(target)
+    try bind(discover(target), to: target, observationId: observationId)
+  }
+
+  private func bind(_ sample: (rows: [WindowRow], issues: [String]), to target: NativeTarget,
+                    observationId: String) throws -> WindowList {
     try validateInstance(target)
     let live = Set(sample.rows.map(\.element))
     windows = windows.filter { _, item in
@@ -322,7 +326,7 @@ struct WindowList {
     else { throw revoked }
   }
 
-  func resolve(_ identity: JSON) throws -> NativeTarget {
+  func resolve(_ identity: JSON, observing: String? = nil) throws -> (target: NativeTarget, rows: [JSON]) {
     guard let instance = identity["instance"] as? JSON else { throw revoked }
     let app = try MacInstance.resolve(instance)
     let ax = AXUIElementCreateApplication(app.processIdentifier)
@@ -330,7 +334,7 @@ struct WindowList {
     let target = NativeTarget(
       app: app, appAX: ax, window: nil, windowID: nil,
       bounds: nil, identity: identity, displays: displays)
-    guard identity["window"] != nil else { return target }
+    guard identity["window"] != nil else { return (target, []) }
     guard let ref = WindowRef(identity["window"] as? JSON), let original = windows[ref],
       original.belongs(to: target)
     else { throw revoked }
@@ -346,9 +350,13 @@ struct WindowList {
     }
     if original.number == nil { original.number = row.surface?.id }
     try validateInstance(target)
-    return NativeTarget(
+    // Reuse the ownership check for window-only observations, including image-only reads.
+    // Never infer a dialog from the previous list or include its contents in the target tree.
+    let rows = try observing.map { try bind(sample, to: target, observationId: $0).rows } ?? []
+    let selected = NativeTarget(
       app: app, appAX: ax, window: original.element, windowID: row.surface?.id,
       bounds: row.bounds, identity: identity, displays: displays)
+    return (selected, rows)
   }
 
   // Held input watches destruction even while the caller is idle. Every

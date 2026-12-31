@@ -69,7 +69,6 @@ async def _freeze(call: Call, sample: Snapshot, reply: dict) -> None:
             "width": image.width,
             "height": image.height,
             "region": frame["region"],
-            "windowId": sample.target["windowId"],
         }
 
 
@@ -107,7 +106,10 @@ def _node(call: Call, target: dict, row: dict) -> dict:
         and window_id != target["windowId"]
     ):
         raise Problem("控件不属于选定窗口。请核对弹窗或重新选择窗口。")
-    return public_node(row, window_id=window_id)
+    node = public_node(row, window_id=window_id)
+    if window_id is not None and window_id == target.get("windowId"):
+        del node["windowId"]
+    return node
 
 
 def _details(locator: dict) -> bool:
@@ -163,8 +165,10 @@ async def read_sample(
     call.retain(sample)
     reply = await call.send("observe", data)
     sample.complete = reply["complete"]
-    for row in reply.get("windows", ()):
+    reply["windows"] = [
         call.inventory.window(target["instanceId"], row)
+        for row in reply.get("windows", ())
+    ]
     if read_tree and reply.get("nodes"):
         rows = reply.pop("nodes")
         sample.nodes = [_node(call, target, row) for row in rows]
@@ -325,9 +329,13 @@ async def element_at(call: Call, point: dict | list) -> Answer:
     node = _node(call, target, result["node"]) if result["node"] else None
     sample.nodes = [node] if node else []
     sample.complete = result["complete"]
+    parts = [obj({"match": node}), *map(text, notes(result))]
+    if result.get("receiverWindow"):
+        receiver, hint = call.receiver_conflict(target, result["receiverWindow"])
+        parts.extend((text(hint), obj(receiver)))
     return Answer(
         {"complete": result["complete"], "observationId": observation_id},
-        [obj({"match": node}), *map(text, notes(result))],
+        parts,
         target,
     )
 
@@ -358,6 +366,8 @@ async def observe(
         "focusedWindowId": focused,
         "focusedIndex": index,
     }
+    if "requiredGrant" in reply:
+        meta["requiredGrant"] = reply["requiredGrant"]
     parts: list[dict] = []
     if tree is False:
         mode = "omitted"
@@ -381,14 +391,18 @@ async def observe(
     meta["tree"] = mode
 
     app = call.inventory.instances.resolve(target["instanceId"])["app"]
-    location = f"{quote_text(app['name'])} {target['instanceId']}"
+    location = quote_text(app["name"])
     info = call.inventory.window_info.get(target.get("windowId"), {})
     if "windowId" in target:
-        location += f" 窗口 {quote_text(info.get('title', ''))} {target['windowId']}"
+        kind = "模态窗口" if info.get("modal") else "窗口"
+        location += f" {kind} {quote_text(info.get('title', ''))} {target['windowId']}"
+        if info.get("parentId"):
+            location += f" 父窗口={info['parentId']}"
     else:
-        location += " 应用范围"
+        location += f" 应用范围 {target['instanceId']}"
     mode_text = f"tree={mode}" + (f" base={meta['base']}" if "base" in meta else "")
-    focus_text = f"焦点窗口={focused or '未知'} 控件=" + (
+    focus_window = "本窗" if focused and focused == target.get("windowId") else focused
+    focus_text = f"焦点窗口={focus_window or '未知'} 控件=" + (
         f"[{index}]" if index else "未知"
     )
     if sample.nodes and index is None and focused and focused == target.get("windowId"):
@@ -406,13 +420,32 @@ async def observe(
             f"图片 {frame['width']}×{frame['height']} px，窗口局部 (x, y, width, height)=({coordinates}) "
             f"{info.get('unit') or '单位未知'}"
         )
-        parts.append(
-            {
-                "type": "image",
-                "value": {"kind": "IMAGE_REF", "image_ref": sample.image.image_ref},
-            }
-        )
     warnings = notes(reply)
+    # Only report candidates from this sample. A separate dialog can be absent
+    # from both a complete document tree and an independent window screenshot.
+    dialogs = [
+        row
+        for row in reply["windows"]
+        if row["modal"] is True
+        and row["target"]["windowId"] != target.get("windowId")
+        and row["visible"] is not False
+        and row["minimized"] is not True
+        and row["onCurrentDesktop"] is not False
+        and (
+            not row["parentId"]
+            or "windowId" not in target
+            or row["parentId"] == target["windowId"]
+            or row["target"]["windowId"] == focused
+        )
+    ]
+    if dialogs:
+        warnings.insert(
+            0,
+            "另有模态窗口可能拦截输入，单窗截图可能不含它。核对下方窗口的 target 后再选择。",
+        )
+        parts.extend(map(obj, dialogs))
+    elif focused and "windowId" in target and focused != target["windowId"]:
+        warnings.insert(0, "焦点在同应用的其他窗口。输入前请核对 computer.windows()。")
     if not sample.complete and not warnings:
         warnings.append("只读取了部分范围。请缩小范围后再次确认。")
     if call.interference:
@@ -420,6 +453,13 @@ async def observe(
     if reminder := call.runtime.hold_reminder(cell.cell_id):
         warnings.insert(0, reminder)
     parts.insert(0, text("\n".join([*warnings, *heading])))
+    if sample.image:
+        parts.append(
+            {
+                "type": "image",
+                "value": {"kind": "IMAGE_REF", "image_ref": sample.image.image_ref},
+            }
+        )
 
     def publish() -> None:
         if selecting:

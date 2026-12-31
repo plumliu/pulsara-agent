@@ -72,6 +72,20 @@ test('only a missing grant at operation time produces a session-scoped notice, i
   assert.deepEqual(h.requirements.at(-1), [other,'accessibility']);
 });
 
+test('a visible system prompt does not revoke grants, request permission or pause input', async () => {
+  const h = harness();
+  h.behavior.dispatch = async () => ({ok:true, systemDialog:true, locked:false, interactive:true,
+    accessibility:true, capture:true});
+  const status = await h.call('status');
+  assert.equal(status.systemDialog, true);
+  assert.equal(status.capture, true);
+  assert.equal(status.control, 'agent');
+  assert.deepEqual(h.requirements, []);
+  assert.deepEqual(h.stops, []);
+  h.behavior.locked = true;
+  assert.equal((await h.call('status')).systemDialog, undefined);
+});
+
 test('the physical host selects the backend, including when Python is in WSL', async () => {
   for (const [host, platform] of [['win32','windows'],['linux','linux'],['darwin','macos']] as const) {
     assert.equal(hostPlatform(host), platform);

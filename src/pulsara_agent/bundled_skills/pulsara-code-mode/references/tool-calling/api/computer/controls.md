@@ -26,7 +26,7 @@ declare namespace PulsaraComputer {
   [locator](search.md). Read `content[0].value.actions`. Only a complete empty list
   means no exposed actions. Querying leaves the current tree and image intact.
 - `actionSchema` needs only an exact platform name. The object at
-  `content[0].value` has `name` and `parameters`, a JSON Schema for an object with
+  `content[0].value` is the JSON Schema for an object with
   optional or required `argument`. Read the schema before constructing that argument.
 - `perform` takes the exact nonempty name and the argument **value** directly.
   Omit it or pass null for a parameterless operation. A control must still expose

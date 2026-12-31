@@ -165,13 +165,15 @@ extension Driver {
     guard let point = data["point"] as? JSON, session.samples[id] == nil else {
       throw NativeError.invalid
     }
-    let result = try elementAt(target, point: resolvePoint(point, in: target))
+    let (result, receiver) = try elementAt(target, point: resolvePoint(point, in: target))
     try windows.check(target)
     try check()
     session.samples[id] = Snapshot(target: target, tree: result, image: nil)
-    return [
+    var reply: JSON = [
       "node": result.nodes.first as Any? ?? NSNull(), "complete": result.complete,
       "issues": result.notes,
     ]
+    reply["receiverWindow"] = receiver
+    return reply
   }
 }

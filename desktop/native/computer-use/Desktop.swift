@@ -44,6 +44,30 @@ func validParent() -> Bool {
   let locked: Bool?
   var interactive: Bool { locked == false }
 
+  // A visible broker window says nothing about the requester or permission.
+  // Do not inspect its AX tree, read its title or create a window identity.
+  static func systemDialogVisible() -> Bool {
+    let brokers = Set(NSWorkspace.shared.runningApplications.compactMap { app -> pid_t? in
+      guard MacApplication.promptBroker(app.bundleIdentifier),
+        app.executableURL?.path.hasPrefix("/System/Library/") == true
+      else { return nil }
+      return app.processIdentifier
+    })
+    guard !brokers.isEmpty,
+      let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [JSON]
+    else { return false }
+    return rows.contains { isDialogSurface($0, brokers: brokers) }
+  }
+
+  static func isDialogSurface(_ row: JSON, brokers: Set<pid_t>) -> Bool {
+    guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, brokers.contains(pid),
+      let alpha = row[kCGWindowAlpha as String] as? CGFloat, alpha > 0,
+      let bounds = row[kCGWindowBounds as String] as? JSON,
+      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+    else { return false }
+    return !rect.isEmpty && !rect.isInfinite
+  }
+
   init() {
     guard let session = CGSessionCopyCurrentDictionary() as? JSON,
       let uid = session[kCGSessionUserIDKey as String] as? uid_t,

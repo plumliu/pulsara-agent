@@ -227,19 +227,14 @@ JS 同样正常返回，不抛 ToolError：
 ### 1.6 JS 使用及输出选择
 
 ```javascript
-const result = await tools.exec_process({
+return await tools.exec_process({
   command: "printf 'hello\\n'",
   workdir: "/workspace",
   yield_time_ms: 1000
 });
-
-console.log({content: result.content});
-if (result.meta.process_status === "EXITED") {
-  console.log(result.meta.exit_code);
-}
 ```
 
-该脚本分别选择输出正文及退出码，不自动附加原生观察外壳、tool_result、next 或其他中间值。非零退出仍能按同一代码路径访问 result；真实工具错误才进入异常通道。后续观察或控制同一进程使用第 2 节的 manage_process。
+完整返回保留 target、meta 和本次输出。Cell 已结束时，进程仍可能为 RUNNING。用同一 PROCESS target 调用 manage_process 等待，遗失时用 query_processes 查询。没有新输出不能证明命令失败或缺少权限，先核对是否在等输入或系统确认。
 
 ### 1.7 结果补页与新输出观察
 
@@ -427,16 +422,11 @@ next: null
 JS 等待至多 30 秒并显式选择输出：
 
 ```javascript
-const result = await tools.manage_process({
+return await tools.manage_process({
   target: {kind: "PROCESS", process_id: "process:<进程ID>"},
   action: "wait",
   timeout_seconds: 30
 });
-
-console.log({content: result.content});
-if (result.meta.process_status === "EXITED") {
-  console.log(result.meta.exit_code);
-}
 ```
 
 上次完整结果保存后，如果没有新增输出，再观察返回空 content，不重复旧日志。正常取得非零退出结果时仍走相同的正常返回路径。
@@ -483,14 +473,12 @@ next: null
 JS 调用：
 
 ```javascript
-const result = await tools.manage_process({
+return await tools.manage_process({
   target: {kind: "PROCESS", process_id: "process:<进程ID>"},
   action: "write",
   data: "hello\n",
   yield_time_ms: 1000
 });
-
-console.log({content: result.content});
 ```
 
 JS 完整返回值：
@@ -568,14 +556,13 @@ const closed = await tools.manage_process({
   target: {kind: "PROCESS", process_id: "process:<进程ID>"},
   action: "close_stdin"
 });
-console.log({content: closed.content});
 
 const observed = await tools.manage_process({
   target: closed.target,
   action: "wait",
   timeout_seconds: 30
 });
-console.log({content: observed.content});
+return {closed, observed};
 ```
 
 原生停止进程：
@@ -594,14 +581,13 @@ const stopped = await tools.manage_process({
   target: {kind: "PROCESS", process_id: "process:<进程ID>"},
   action: "kill"
 });
-console.log({content: stopped.content});
 
 const remaining = await tools.manage_process({
   target: stopped.target,
   action: "wait",
   timeout_seconds: 0
 });
-console.log({content: remaining.content});
+return {stopped, remaining};
 ```
 
 例如实际完成终止、退出码为 -15 时，kill 的完整业务值为：

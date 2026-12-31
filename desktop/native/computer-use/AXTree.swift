@@ -328,9 +328,10 @@ extension Driver {
     return result.sample()
   }
 
-  func elementAt(_ target: NativeTarget, point: CGPoint) throws -> AXSample {
+  func elementAt(_ target: NativeTarget, point: CGPoint) throws -> (AXSample, JSON?) {
     try windows.check(target)
     var result = AXReadResult()
+    var receiver: JSON?
     do {
       if let hit = try hitTest(point, in: target, purpose: .control), let window = target.window {
         let kind = try AXKind(hit)
@@ -347,10 +348,11 @@ extension Driver {
     } catch let error as NativeError where error.isPartialAXRead || error.code == "obstructed" {
       result = AXReadResult()
       result.notes.append(error.message)
+      receiver = error.meta["receiverWindow"] as? JSON
     }
     try check()
     try windows.check(target)
-    return result.sample()
+    return (result.sample(), receiver)
   }
 }
 
