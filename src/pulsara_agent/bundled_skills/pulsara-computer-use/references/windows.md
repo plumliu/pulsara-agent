@@ -1,9 +1,16 @@
 # Discover apps, windows and permissions
 
-[Desktop topics](../index.md#desktop-applications) · [Types and result fields](types.md) · [Errors](../../results-and-errors.md)
+[Computer Use](../SKILL.md) · [Types and result fields](types.md)
 
 Select a unique verified match. Never guess from foreground or list order.
-Read a window’s title and target from `part.value`.
+Read a window’s title and target from `part.value`. A parent screenshot can omit
+a dialog. Select its own target to interact with it.
+
+`select` accepts a returned target, an exact running app name for one window,
+`{app:"Editor",window:{title:"Draft"}}`, `{windowId}`, or `{app:"Editor",scope:"app"}`
+on supported hosts. To bind without reading, pass `{tree:false}` alone to `select`.
+After a silent switch or compaction, select explicitly or return a fresh observation
+for the next Cell. Reselect after reconnecting, unlocking or restoring OS permissions.
 
 ```js
 const list = await computer.windows("Pulsara Fixture")

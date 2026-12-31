@@ -31,7 +31,7 @@ from tests.support.model_input import (
     _user,
 )
 from tests.support.round3 import new_test_provider_input_continuity_owner
-from tools.generate_code_mode_sdk import OUTPUT, ROOT
+from tools.generate_code_mode_sdk import COMPUTER_SKILL, ROOT, TOOL_API
 
 
 @pytest.fixture
@@ -110,10 +110,10 @@ def _blocks(path: Path, language: str):
 
 
 def test_sdk_declarations_and_independent_desktop_cells(tmp_path):
-    pages = sorted((OUTPUT / "computer").glob("*.md"))
+    pages = sorted(COMPUTER_SKILL.rglob("*.md"))
     spec = ROOT / "PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md"
     examples = [block for page in (spec, *pages) for block in _blocks(page, "js")]
-    declarations = "\n".join(_blocks(OUTPUT / "write_file.md", "ts"))
+    declarations = "\n".join(_blocks(TOOL_API / "write_file.md", "ts"))
     cells = tmp_path / "cells.ts"
     cells.write_text(
         declarations

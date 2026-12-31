@@ -1,9 +1,9 @@
 # Find, wait, inspect pixels and export
 
-[Desktop topics](../index.md#desktop-applications) · [Types and result fields](types.md) · [Errors](../../results-and-errors.md)
+[Computer Use](../SKILL.md) · [Types and result fields](types.md)
 
 Use a unique locator directly in an action. Query when you need a list, a verified
-reference or an explanation. Start with a [confirmed target](start.md).
+reference or an explanation. Start with a [confirmed target](../SKILL.md).
 
 ```js
 const result = await computer.find({role:"button", state:{enabled:true}})
@@ -22,6 +22,19 @@ declare namespace PulsaraComputer {
 }
 ```
 
+## Observation options
+
+For `select` and `observe`, `maxDepth` (root is zero) and `maxElements` (includes root)
+default to unrestricted. `includeMenus`, `details` and `screenshot` default to false.
+In `tree:"nodes"`, an omitted `windowId` inherits the selected window. In text diffs,
+`meta.base` refers to the complete tree ROOT received. Silent reads leave the base
+unchanged. Ignore deleted rows.
+
+Use `root` for a subtree and its visible crop, or `screenshot:{crop:{x,y,width,height}}`
+in window units including the title bar. Choose one. Positive integer `maxWidth` and
+`maxHeight` inside screenshot options shrink images. If capture is unavailable and
+controls or menus cannot locate the target, report the blocker. Never guess coordinates.
+
 ## Search and wait
 
 - Supply at least one condition. All conditions must hold. `role` uses a [standard
@@ -31,7 +44,7 @@ declare namespace PulsaraComputer {
   `state` with known flags. No regex or fuzzy matching.
 - `root` restricts the tree first. `within` selects strict descendants of a single
   ancestor inside that scope by index, Ref or match without another `within`.
-  Depth, node count, menus and details use [observation defaults](start.md).
+  Depth, node count, menus and details use [observation defaults](#observation-options).
   `find` returns proven matches. Its `meta.complete` concerns this query, so
   unrelated missing fields are fine. With `unique:true`, ambiguous, incomplete
   or empty results throw. Narrow the scope and inspect candidates.
@@ -109,7 +122,7 @@ Process large images in tiles. Return the required evidence and keep the raw byt
 ## Save the exact PNG
 
 Observation alone creates no workspace file. Give the image value to
-[tools.write_file](../write_file.md) with a new PATH and no other source.
+[tools.write_file](../../pulsara-code-mode/references/tool-calling/api/write_file.md) with a new PATH and no other source.
 The path is on the Kernel filesystem. Verify the destination after uncertain publication.
 
 ```js

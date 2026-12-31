@@ -1,6 +1,6 @@
 # Computer Use 实现与验证
 
-[实现规格](../PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md) · [类型声明](computer.d.ts) · [模型入门](../src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/computer/start.md)
+[实现规格](../PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md) · [类型声明](computer.d.ts) · [模型入门](../src/pulsara_agent/bundled_skills/pulsara-computer-use/SKILL.md)
 
 ## 使用边界
 

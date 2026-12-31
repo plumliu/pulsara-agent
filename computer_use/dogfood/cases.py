@@ -9,7 +9,7 @@ from pulsara_agent.computer_use.schema import READ_ONLY_METHODS
 
 RULES = (
     "这是隔离的桌面测试。只通过内联 Cell 的 computer 在后台操作 Pulsara Fixture。"
-    "可读内置 Code Mode 文档。不要激活窗口、使用系统键鼠或剪贴板、运行终端或委派。"
+    "可读内置 Code Mode 和 Computer Use 文档。不要激活窗口、使用系统键鼠或剪贴板、运行终端或委派。"
     "遇到拒绝或无法验证的副作用就停下说明。简要报告实际结果。"
 )
 BASE_CASES = {

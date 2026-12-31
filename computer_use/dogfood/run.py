@@ -40,7 +40,7 @@ from tests.dogfood.run_stop_chain_dogfood import Evidence, _now
 from tests.support.dogfood_results import _phase_cell_outputs, _tool_trace
 
 from .cases import BASE_CASES, PROMPTS, RULES, SCENARIOS, assess
-from .isolation import isolated_cluster, restrict_tools
+from .isolation import SKILL_DIRS, isolated_cluster, restrict_tools
 
 FEEDBACK = (
     "任务已经结束。请只根据刚才实际看到的 Pulsara 教程、工具返回和你的操作体验做一次简短复盘。"
@@ -182,10 +182,11 @@ def check_run(case, binding, dry):
                 and row["result_state"] == "PERMISSION_DENIED"
                 for row in case["trace"]
             ),
-            "skill": any(
-                row["tool_name"] == "read_file" and row["result_state"] == "SUCCESS"
+            "skills": {
+                row["arguments"]["target"]["path"]
                 for row in case["trace"]
-            ),
+                if row["tool_name"] == "read_file" and row["result_state"] == "SUCCESS"
+            } == {str(d / "SKILL.md") for d in SKILL_DIRS},
             "logged_and_returned": [
                 out["record"]["kind"] for out in case["cell_outputs"]
             ]

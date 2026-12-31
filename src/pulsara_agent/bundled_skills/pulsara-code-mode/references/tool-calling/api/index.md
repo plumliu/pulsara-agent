@@ -2,17 +2,7 @@
 
 Read the tool's inputs and result before writing a call. The declarations are TypeScript for reference; write JavaScript in the Cell. See [shared output and error rules](../results-and-errors.md).
 
-## Desktop applications
-
-In ROOT bypass-permissions Cells use `computer` directly. Start with `return (await computer.select("App Name")).content` for one running window.
-
-- [Select, edit and verify](computer/start.md) — `select`, `observe`, `invoke`, `setValue`, `click`, `typeText`, `pressKey`
-- [Discover apps, windows and permissions](computer/windows.md) — `status`, `apps`, `windows`, `launch`, `show`, `activate`
-- [Find, wait, inspect pixels and export](computer/search.md) — `find`, `elementAt`, `waitFor`, `pixels`
-- [Inspect actions and select text](computer/controls.md) — `actions`, `actionSchema`, `perform`, `selectText`
-- [Move, scroll, drag and paste](computer/pointer.md) — `move`, `scroll`, `drag`, `paste`
-- [Hold, release and hand control to the user](computer/handoff.md) — `down`, `up`, `releaseAll`, `handoff`
-- [Shared types and result fields](computer/types.md)
+For desktop actions with `computer`, see [Computer Use](../../../../pulsara-computer-use/SKILL.md).
 
 ## agents
 

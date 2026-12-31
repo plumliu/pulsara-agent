@@ -766,7 +766,7 @@ description: {description}
     return skill_dir
 
 
-def test_script_manual_is_only_projected_to_root(tmp_path):
+def test_cell_and_desktop_manuals_are_only_projected_to_root(tmp_path):
     from pulsara_agent.capability.plugin_skill_contracts import (
         PluginSkillDefinitionsDisposition,
     )
@@ -793,7 +793,11 @@ def test_script_manual_is_only_projected_to_root(tmp_path):
         child = composer.freeze_owner_snapshot(
             conversation_scope_kind=ModelInputScopeKind.SUBAGENT
         )
-        assert "pulsara-code-mode" in {s.name for s in root.inspection.winners}
-        assert "pulsara-code-mode" not in {s.name for s in child.inspection.winners}
-        assert len(root.source_snapshot.facts) == len(child.source_snapshot.facts) + 1
+        manuals = {"pulsara-code-mode", "pulsara-computer-use"}
+        root_names = {s.name for s in root.inspection.winners}
+        child_names = {s.name for s in child.inspection.winners}
+        assert manuals <= root_names
+        assert child_names == root_names - manuals
+        assert {s.public_name for s in root.source_snapshot.facts} == root_names
+        assert {s.public_name for s in child.source_snapshot.facts} == child_names
         assert composer.freeze_projection_input(child).inspection is child.inspection

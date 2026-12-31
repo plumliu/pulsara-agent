@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the bundled Code Mode API guide from execution inputs and owner returns."""
+"""Generate Code Mode and Computer Use references from their execution contracts."""
 
 from __future__ import annotations
 
@@ -35,16 +35,18 @@ from pulsara_agent.web.contracts import WEB_TOOL_NAMES, web_result_schema
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api"
+SKILLS = ROOT / "src/pulsara_agent/bundled_skills"
+TOOL_API = SKILLS / "pulsara-code-mode/references/tool-calling/api"
+COMPUTER_SKILL = SKILLS / "pulsara-computer-use"
 
 # The order here is by task. Only the declaration and runtime owners define methods.
 COMPUTER_TOPICS = {
-    "start": ("select", "observe", "invoke", "setValue", "click", "typeText", "pressKey"),
-    "windows": ("status", "apps", "windows", "launch", "show", "activate"),
-    "search": ("find", "elementAt", "waitFor", "pixels"),
-    "controls": ("actions", "actionSchema", "perform", "selectText"),
-    "pointer": ("move", "scroll", "drag", "paste"),
-    "handoff": ("down", "up", "releaseAll", "handoff"),
+    "SKILL.md": ("select", "observe", "invoke", "setValue", "click", "typeText", "pressKey"),
+    "references/windows.md": ("status", "apps", "windows", "launch", "show", "activate"),
+    "references/search.md": ("find", "elementAt", "waitFor", "pixels"),
+    "references/controls.md": ("actions", "actionSchema", "perform", "selectText"),
+    "references/pointer.md": ("move", "scroll", "drag", "paste"),
+    "references/handoff.md": ("down", "up", "releaseAll", "handoff"),
 }
 
 
@@ -86,35 +88,28 @@ def _render_declarations(entries: list[dict[str, object]]) -> dict:
     return json.loads(process.stdout)
 
 
-def _computer_pages(declarations: dict, documents: dict[str, str]) -> list[str]:
+def _computer_pages(declarations: dict) -> dict[Path, str]:
     """Preserve authored instructions and refresh only each topic's TS block."""
     methods = declarations["methods"]
     grouped = [name for names in COMPUTER_TOPICS.values() for name in names]
     if methods.keys() != set(COMPUTER_METHODS) or sorted(grouped) != sorted(methods):
         raise ValueError("Computer topics, TypeScript API and runtime methods disagree")
-    lines = [
-        "## Desktop applications", "",
-        "In ROOT bypass-permissions Cells use `computer` directly. Start with "
-        "`return (await computer.select(\"App Name\")).content` for one running window.", "",
-    ]
+    documents = {}
     for topic, names in COMPUTER_TOPICS.items():
-        path = f"computer/{topic}.md"
-        source = (OUTPUT / path).read_text(encoding="utf-8")
-        title = source.splitlines()[0].removeprefix("# ")
-        lines.append(f"- [{title}]({path}) — " + ", ".join(f"`{name}`" for name in names))
+        path = COMPUTER_SKILL / topic
+        source = path.read_text(encoding="utf-8")
         signatures = "\n".join(f"    {methods[name]}" for name in names)
         block = "declare namespace PulsaraComputer {\n  interface API {\n" + signatures + "\n  }\n}"
         before, after = re.split(r"```ts\n.*?```", source, flags=re.DOTALL)
         documents[path] = before + f"```ts\n{block}\n```" + after
-    documents["computer/types.md"] = (
+    documents[COMPUTER_SKILL / "references/types.md"] = (
         "# Shared computer types\n\n"
-        "Each [topic](../index.md#desktop-applications) supplies part of the same API. "
+        "Each [Computer Use topic](../SKILL.md) supplies part of the same API. "
         "Copy full IDs from current results. The type prefixes alone do not validate IDs.\n\n"
         "```ts\n" + declarations["globals"] + "\n"
         "declare namespace PulsaraComputer {\n" + declarations["types"] + "\n}\n```\n"
     )
-    lines.extend(["- [Shared types and result fields](computer/types.md)", ""])
-    return lines
+    return documents
 
 
 def _with_statuses(schema: dict, statuses: list[str]) -> dict:
@@ -218,11 +213,10 @@ def _tool_page(name: str, declarations: str, *, shared_failure: bool) -> str:
 
 
 
-def reference_documents() -> dict[str, str]:
+def reference_documents() -> dict[Path, str]:
     """Generate only the exact current JS directory, with no native-only additions."""
     from jsonschema import Draft202012Validator
 
-    documents = {}
     schemas, tools = [], {}
     families: dict[str, list[str]] = defaultdict(list)
     for name in sorted(CODE_MODE_SHARED_TOOL_NAMES - {"computer"}):
@@ -256,9 +250,10 @@ def reference_documents() -> dict[str, str]:
         tools[name] = shared_failure
         families[family].append(name)
     declarations = _render_declarations(schemas)
+    documents = _computer_pages(declarations["computer"])
     for name, shared_failure in tools.items():
         type_name = _type_name(name)
-        documents[f"{name}.md"] = _tool_page(
+        documents[TOOL_API / f"{name}.md"] = _tool_page(
             name, declarations["tools"][f"{type_name}Args"], shared_failure=shared_failure,
         )
     lines = [
@@ -266,13 +261,13 @@ def reference_documents() -> dict[str, str]:
         "Read the tool's inputs and result before writing a call. The declarations "
         "are TypeScript for reference; write JavaScript in the Cell. See "
         "[shared output and error rules](../results-and-errors.md).", "",
-        *_computer_pages(declarations["computer"], documents),
+        "For desktop actions with `computer`, see [Computer Use](../../../../pulsara-computer-use/SKILL.md).", "",
     ]
     for family, names in sorted(families.items()):
         lines.extend([f"## {family}", ""])
         lines.extend(f"- [tools.{name}]({name}.md)" for name in names)
         lines.append("")
-    documents["index.md"] = "\n".join(lines)
+    documents[TOOL_API / "index.md"] = "\n".join(lines)
     return documents
 
 
@@ -282,16 +277,16 @@ def main() -> None:
     args = parser.parse_args()
     documents = reference_documents()
     if args.check:
-        stale = [name for name, body in documents.items()
-                 if not (OUTPUT / name).is_file() or (OUTPUT / name).read_text() != body]
-        extra = sorted(path.relative_to(OUTPUT).as_posix() for path in OUTPUT.rglob("*.md")
-                       if path.relative_to(OUTPUT).as_posix() not in documents)
+        stale = [path.relative_to(SKILLS).as_posix() for path, body in documents.items()
+                 if not path.is_file() or path.read_text(encoding="utf-8") != body]
+        extra = sorted(path.relative_to(SKILLS).as_posix() for root in (TOOL_API, COMPUTER_SKILL)
+                       for path in root.rglob("*.md") if path not in documents)
         if stale or extra:
             raise SystemExit(f"Code Mode API reference differs: changed={stale}, extra={extra}")
     else:
-        OUTPUT.mkdir(parents=True, exist_ok=True)
-        for name, body in documents.items():
-            (OUTPUT / name).write_text(body)
+        TOOL_API.mkdir(parents=True, exist_ok=True)
+        for path, body in documents.items():
+            path.write_text(body, encoding="utf-8")
     print(f"Code Mode API reference: {len(CODE_MODE_SHARED_TOOL_NAMES - {'computer'})} tools, "
           f"{len(COMPUTER_METHODS)} computer methods")
 

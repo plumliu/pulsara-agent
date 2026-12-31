@@ -1,8 +1,8 @@
 # Inspect actions and select text
 
-[Desktop topics](../index.md#desktop-applications) · [Types and result fields](types.md) · [Errors](../../results-and-errors.md)
+[Computer Use](../SKILL.md) · [Types and result fields](types.md)
 
-Use [invoke or setValue](start.md) for ordinary actions. For a platform-specific
+Use [invoke or setValue](../SKILL.md) for ordinary actions. For a platform-specific
 operation on a confirmed target, inspect the actual control first.
 
 ```js

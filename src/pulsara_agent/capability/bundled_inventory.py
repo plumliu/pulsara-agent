@@ -6,8 +6,13 @@ from dataclasses import dataclass
 from typing import Iterable
 
 
-EXPECTED_BUNDLED_SKILL_NAMES = (
+CODE_MODE_SKILLS = (
     "pulsara-code-mode",
+    "pulsara-computer-use",
+)
+
+EXPECTED_BUNDLED_SKILL_NAMES = (
+    *CODE_MODE_SKILLS,
     "pulsara-data-analysis",
     "pulsara-docs",
     "pulsara-mcp-installer",
@@ -75,6 +80,7 @@ def classify_bundled_skill_inventory(
 __all__ = [
     "BundledInventoryClassification",
     "BundledInventoryEntry",
+    "CODE_MODE_SKILLS",
     "EXPECTED_BUNDLED_SKILL_NAMES",
     "classify_bundled_skill_inventory",
 ]

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import psycopg
 from psycopg.conninfo import make_conninfo
 
+from pulsara_agent.capability.bundled_inventory import CODE_MODE_SKILLS
 from pulsara_agent.conversation_kernel.tool_contracts import (
     KernelToolAuthorization,
     KernelToolAuthorizationKind,
@@ -24,7 +25,9 @@ from pulsara_agent.desktop_runtime import prepare_database, validate_managed_pos
 from pulsara_agent.settings import LocalPostgresConfig
 
 POSTGRES = Path(__file__).resolve().parents[2] / "desktop/resources/postgres/bin"
-SKILL = files("pulsara_agent").joinpath("bundled_skills/pulsara-code-mode")
+SKILL_DIRS = tuple(
+    files("pulsara_agent").joinpath("bundled_skills", name) for name in CODE_MODE_SKILLS
+)
 
 
 @contextmanager
@@ -132,7 +135,7 @@ def allowed(name, args, workspace):
     except (ValueError, RuntimeError, OSError):
         return False
     return resolved == workspace / "AGENTS.md" or (
-        resolved.is_relative_to(SKILL) and resolved.suffix == ".md"
+        resolved.suffix == ".md" and any(resolved.is_relative_to(d) for d in SKILL_DIRS)
     )
 
 
@@ -145,7 +148,7 @@ def restrict_tools(workspace):
             return KernelToolAuthorization(
                 KernelToolAuthorizationKind.PERMISSION_DENIED,
                 "fixture:scope",
-                "This test permits only inline Cells, computer, Cell management, task tracking and Code Mode documentation.",
+                "This test permits only inline Cells, computer, Cell management, task tracking and the Code Mode and Computer Use manuals.",
             )
         return await authorize(owner, **request)
 

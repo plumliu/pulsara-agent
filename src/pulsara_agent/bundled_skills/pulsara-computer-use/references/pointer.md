@@ -1,8 +1,8 @@
 # Move, scroll, drag and paste
 
-[Desktop topics](../index.md#desktop-applications) · [Types and result fields](types.md) · [Errors](../../results-and-errors.md)
+[Computer Use](../SKILL.md) · [Types and result fields](types.md)
 
-Use a [confirmed window](start.md). These actions default to `route:"direct"`.
+Use a [confirmed window](../SKILL.md). These actions default to `route:"direct"`.
 An ordinary window can fully cover the direct target. User input does not pause background work.
 Explicit `"system"` input uses the real pointer or keyboard and requires the target in front
 with the pointer destination unobstructed. Check [available routes](windows.md) if delivery fails.
@@ -23,6 +23,8 @@ declare namespace PulsaraComputer {
 }
 ```
 
+- `click` defaults to one left click. Only left accepts `count:2`. Right and middle
+  click once. Optional `modifiers` and a nonnegative integer `holdMs` apply to the gesture.
 - An absolute Hit is a control, an image pixel `[x,y]` or `{pixel:[x,y],observationId}`,
   or a whole-window `{normalized:[u,v]}` with optional `observationId`. Use integers
   within the delivered image or 0–999 per normalized axis. Right and down are positive.
@@ -56,7 +58,7 @@ return await computer.move({by:[12,-6]})
 
 ## Clipboard
 
-Prefer [typeText](start.md) for direct text entry. `paste` replaces the system
+Prefer [typeText](../SKILL.md) for direct text entry. `paste` replaces the system
 clipboard and requires nonempty text and a verified receiving focus.
 `expectFocus` can require a specific control. The default `format:"text"` pastes plain
 text. `"html"` supplies HTML and a text representation. `"md"` pastes Markdown source.

@@ -97,7 +97,7 @@ macOS 日常调试先退出安装版，再用 `mise run desktop:dev`。它重建
 
 验收时实际截取一个测试窗口。即使预检通过，macOS 在直接捕捉窗口时仍可能显示绕过系统窗口选择器的提醒。Pulsara 按目标窗口 ID 请求静态图片，不采集音频。系统提醒由 macOS 管理。
 
-运行 `npm --prefix frontend ci` 后，用 `.venv/bin/python tools/generate_code_mode_sdk.py` 生成 [Code Mode 参考文档](src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/index.md)。桌面操作的说明和示例直接在主题页编辑。生成器从 [computer.d.ts](computer_use/computer.d.ts) 更新各页 TypeScript 声明，核对运行时方法覆盖并生成导航。运行 `.venv/bin/python -m pytest -q tests/test_computer_use_docs.py` 可离线联编 Cell 示例，验证权限切换时的输入前缀连续性。桌面安装、原生操作与真实模型任务须按[验收要求](PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md#12-覆盖与验收)单独验证。
+运行 `npm --prefix frontend ci` 后，用 `.venv/bin/python tools/generate_code_mode_sdk.py` 生成 [Code Mode API](src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/index.md) 和 [Computer Use 声明](src/pulsara_agent/bundled_skills/pulsara-computer-use/SKILL.md)。桌面操作说明、链接和示例在 Computer Use 技能入口与主题页编辑。生成器从 [computer.d.ts](computer_use/computer.d.ts) 更新各页 TypeScript 声明并核对运行时方法覆盖。运行 `.venv/bin/python -m pytest -q tests/test_computer_use_docs.py` 可离线联编 Cell 示例，验证权限切换时的输入前缀连续性。桌面安装、原生操作与真实模型任务须按[验收要求](PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md#12-覆盖与验收)单独验证。
 
 `src/pulsara_agent/desktop_app/static/` 由 Vite 生成，不受 Git 追踪，也不进入源码归档。`desktop:application` 依赖 `desktop:renderer`，桌面打包会先生成前端，再创建应用 wheel；Hatch 显式把生成目录加入 wheel，缺少前端时明确报错，避免生成没有界面的安装包。开发用 editable 安装可先于前端构建。单独构建 wheel 时，按原流程准备原生依赖，运行 `npm --prefix frontend ci` 和 `npm --prefix frontend run build:desktop`，再用 uv 构建 wheel。
 

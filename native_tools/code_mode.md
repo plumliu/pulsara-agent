@@ -164,7 +164,7 @@ exec_cell 在同一时点冻结状态和已准备好的连续输出。即使状�
 
 ### 1.6 操作桌面应用
 
-唯一入口是 ROOT 在 `bypass-permissions` 模式下启动的 Cell 中的只读全局对象 `computer`。无需导入、连接或检查平台。先读[内置 Code Mode 技能](../src/pulsara_agent/bundled_skills/pulsara-code-mode/SKILL.md)和[桌面操作入门](../src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/computer/start.md)。[主题导航](../src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/api/index.md#desktop-applications)在桌面离线时也可读。只有冷 epoch 和明确采用的压缩后继能在初始技能清单中安装短提示。当前权限、重连、平台能力变化均不重建已安装的 provider 输入。
+唯一入口是 ROOT 在 `bypass-permissions` 模式下启动的 Cell 中的只读全局对象 `computer`。无需导入、连接或检查平台。桌面任务可并行读取[内置 Code Mode 技能](../src/pulsara_agent/bundled_skills/pulsara-code-mode/SKILL.md)和[Computer Use 技能](../src/pulsara_agent/bundled_skills/pulsara-computer-use/SKILL.md)。前者说明脚本编排和输出，后者提供选窗、操作、核实和专题导航。桌面离线时也可读取。只有冷 epoch 和明确采用的压缩后继能在初始技能清单中安装短提示。当前权限、重连、平台能力变化均不重建已安装的 provider 输入。
 
 “完全访问”已允许 ROOT 在这一轮修改和操作电脑。首次调用可直接选择运行中的应用。唯一窗口随首份观察返回。收到完整观察后，可在后续独立 Cell 中复用确认的窗口。见[选择、编辑和图文复核示例](../PULSARA_COMPUTER_USE_IMPLEMENTATION_SPEC.zh.md#11-三个独立-cell)。
 

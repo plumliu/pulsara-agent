@@ -1,6 +1,6 @@
 # Hold, release and hand control to the user
 
-[Desktop topics](../index.md#desktop-applications) · [Types and result fields](types.md) · [Errors](../../results-and-errors.md)
+[Computer Use](../SKILL.md) · [Types and result fields](types.md)
 
 Prefer whole gestures. For a multi-step gesture in a confirmed window,
 pair every explicit press with its release. Await dependent calls sequentially.
@@ -39,7 +39,9 @@ declare namespace PulsaraComputer {
   single main key with `+`. ASCII key names ignore case. `primary` maps to `cmd` on
   macOS and `ctrl` on Windows/Linux. `alt` is Option on macOS. Avoid duplicate
   modifiers after mapping. Check `status({keys:true})` for platform spellings.
-  Use `typeText` for characters when keyboard layout matters.
+  Use `typeText` for characters when keyboard layout matters. It accepts tabs and
+  line breaks. Empty text does nothing. Input to a selected window requires focus
+  there. If it changes mid-gesture, check for partial input before proceeding.
 - `up` releases a key or button on its original route. `releaseAll()` releases
   this ROOT's inputs in reverse order. Both are safe when no matching hold
   remains. Inspect `meta.effect.released`
@@ -71,5 +73,5 @@ release held inputs and invalidate the selection and observations. While
 Waiting, retrying or starting a new Cell cannot restore control.
 
 Control resumes automatically when a user message starts the next ROOT turn.
-Resolve any uncertain input release first. [Select again](start.md) and inspect
+Resolve any uncertain input release first. [Select again](../SKILL.md) and inspect
 the current state before continuing. Never replay interrupted actions.

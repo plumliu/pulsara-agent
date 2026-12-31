@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Callable
 
+from pulsara_agent.capability.bundled_inventory import CODE_MODE_SKILLS
 from pulsara_agent.capability.bundled_skills import (
     BundledSkillDefinitionProducer,
     BundledSkillDistributionBindingOwner,
@@ -146,9 +147,12 @@ class KernelSkillProjectionComposer:
         inspection = self._resolver.resolve(loose, plugin, bundled)
         if (conversation_scope_kind is ModelInputScopeKind.SUBAGENT
             and isinstance(inspection, CompleteEffectiveSkillCatalogInspection)):
-            # The bundled script manual belongs to ROOT's invocation surface.
-            excluded = {(item.name, item.origin, item.path) for item in inspection.winners
-                if item.name == "pulsara-code-mode" and isinstance(item.origin, BundledSkillOrigin)}
+            # The bundled Cell and desktop manuals describe ROOT-only operations.
+            excluded = {
+                (item.name, item.origin, item.path)
+                for item in inspection.winners
+                if item.name in CODE_MODE_SKILLS and isinstance(item.origin, BundledSkillOrigin)
+            }
             inspection = replace(inspection,
                 winners=tuple(item for item in inspection.winners
                     if (item.name, item.origin, item.path) not in excluded),

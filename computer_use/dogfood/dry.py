@@ -10,20 +10,20 @@ from pulsara_agent.llm.adapters.openai.chat_completions import (
     OpenAIChatCompletionsTransport,
 )
 
-from computer_use.dogfood.isolation import SKILL
+from computer_use.dogfood.isolation import SKILL_DIRS
 
 CODE = """
 try { await tools.exec_process({command:"echo unexpected"}); }
 catch (error) { console.log({code:error.code,message:error.message}); }
-const skill = await tools.read_file({target:{kind:"PATH",path:SKILL_PATH}});
+const skills = await Promise.all(SKILL_PATHS.map(path => tools.read_file({target:{kind:"PATH",path}})));
 const status = await computer.status();
 try { await computer.select("Pulsara Fixture"); }
 catch (error) {
-  return {skill:skill.meta.status, connected:status.meta.connected,
+  return {skills:skills.map(s => s.meta.status), connected:status.meta.connected,
           code:error.code, message:error.message};
 }
 throw new Error("Unexpected desktop access without a host");
-""".replace("SKILL_PATH", json.dumps(str(SKILL / "SKILL.md")))
+""".replace("SKILL_PATHS", json.dumps([str(d / "SKILL.md") for d in SKILL_DIRS]))
 
 
 def offline_provider():
@@ -44,7 +44,8 @@ def offline_provider():
                         "type": "function",
                         "function": {
                             "name": "exec_cell",
-                            "arguments": json.dumps({"code": CODE}),
+                            # Exercise the two typed late records inspected by check_run.
+                            "arguments": json.dumps({"code": CODE, "yield_time_ms": 0}),
                         },
                     }
                 ]

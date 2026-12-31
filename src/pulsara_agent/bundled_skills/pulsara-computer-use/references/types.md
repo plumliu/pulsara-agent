@@ -1,6 +1,6 @@
 # Shared computer types
 
-Each [topic](../index.md#desktop-applications) supplies part of the same API. Copy full IDs from current results. The type prefixes alone do not validate IDs.
+Each [Computer Use topic](../SKILL.md) supplies part of the same API. Copy full IDs from current results. The type prefixes alone do not validate IDs.
 
 ```ts
 declare const computer: Readonly<PulsaraComputer.API>
