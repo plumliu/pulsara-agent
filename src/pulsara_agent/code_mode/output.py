@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 
+from pulsara_agent.identity import is_valid_id
+
 
 def _json(value, *, pretty=False):
     return json.dumps(
@@ -19,6 +21,34 @@ def _json(value, *, pretty=False):
         indent=2 if pretty else None,
         separators=None if pretty else (",", ":"),
     )
+
+
+def _part_kind(node):
+    """Recognize complete content shapes for single items and content streams."""
+    if not isinstance(node, Mapping) or node.keys() != {"type", "value"}:
+        return None
+    kind, value = node["type"], node["value"]
+    if kind == "text" and isinstance(value, str):
+        return kind
+    if not isinstance(value, Mapping):
+        return None
+    if kind == "object":
+        return kind
+    if (
+        kind == "target"
+        and isinstance(value.get("kind"), str)
+        and value["kind"]
+        and all(not isinstance(item, (Mapping, list)) for item in value.values())
+    ):
+        return kind
+    if (
+        kind == "image"
+        and value.keys() == {"kind", "image_ref"}
+        and value["kind"] == "IMAGE_REF"
+        and isinstance(value["image_ref"], str)
+    ):
+        return kind
+    return None
 
 
 def project_output_values(values, *, on_part=None):
@@ -49,39 +79,35 @@ def project_output_values(values, *, on_part=None):
                 continue
             mapping = isinstance(value, Mapping)
             if mapping:
-                kind = value.get("type")
+                kind = _part_kind(value)
                 if kind == "image":
+                    reference = value["value"]
+                    if not is_valid_id(reference["image_ref"], "image"):
+                        text(
+                            f"[图片引用格式无效，请原样返回图片项。{_json(reference)}]",
+                            separate=True,
+                        )
+                        continue
                     flush_text()
                     if on_part is not None:
                         on_part(value, len(parts))
                     parts.append({"type": "image", "node": dict(value)})
                     continue
-                if (
-                    set(value) == {"type", "value"}
-                    and kind == "text"
-                    and isinstance(value["value"], str)
-                ):
+                # Image previews are ordinary JSON. Preserve their metadata
+                # verbatim, but still deliver any real nested image in place.
+                if value.get("type") == "image":
+                    operation = "json"
+                if operation == "json":
+                    kind = None
+                if kind == "text":
                     text(value["value"], separate=True)
                     if on_part is not None:
                         on_part(value, len(parts))
                     continue
-                if (
-                    set(value) == {"type", "value"}
-                    and kind == "target"
-                    and isinstance(value["value"], Mapping)
-                    and isinstance(value["value"].get("kind"), str)
-                    and all(
-                        not isinstance(item, (Mapping, list))
-                        for item in value["value"].values()
-                    )
-                ):
+                if kind == "target":
                     text(_json(value["value"]) + "\n", separate=True)
                     continue
-                if (
-                    set(value) == {"type", "value"}
-                    and kind == "object"
-                    and isinstance(value["value"], Mapping)
-                ):
+                if kind == "object":
                     if on_part is not None:
                         on_part(value, len(parts))
                     # Inside JS containers preserve the path a script can
@@ -92,14 +118,11 @@ def project_output_values(values, *, on_part=None):
                         continue
                     depth = None
                 if (
-                    depth is not None
-                    and set(value) == {"content"}
+                    operation != "json"
+                    and depth is not None
+                    and value.keys() == {"content"}
                     and isinstance(value["content"], list)
-                    and all(
-                        isinstance(item, Mapping)
-                        and item.get("type") in {"text", "image", "target", "object"}
-                        for item in value["content"]
-                    )
+                    and all(_part_kind(item) is not None for item in value["content"])
                 ):
                     stack.extend(
                         ("value", item, depth) for item in reversed(value["content"])
@@ -127,7 +150,7 @@ def project_output_values(values, *, on_part=None):
                 key, item = items[index] if mapping else (None, items[index])
                 if index < len(items) - 1:
                     stack.append(("text", ",", depth))
-                stack.append(("value", item, child))
+                stack.append((operation, item, child))
                 label = "" if key is None else _json(key) + (":" if inline else ": ")
                 stack.append(("text", indent + label, depth))
     flush_text()

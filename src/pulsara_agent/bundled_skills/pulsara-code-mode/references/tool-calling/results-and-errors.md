@@ -11,9 +11,9 @@ may carry a known `SUCCESS` value. Check the actual effects before retrying.
 
 Return the final value once. `undefined` produces no record. Each `console.log`
 adds a progress record, even if you return the same value later.
-Pass typed image items as values, including inside an object or array.
-A bare IMAGE_REF or a JSON string is delivered as text. A failed image lookup
-leaves a text explanation and preserves the surrounding output.
+Keep each image item intact, even inside objects or arrays. Put notes beside
+the item. Adding fields turns it into ordinary JSON. A bare IMAGE_REF or a
+JSON string stays text. A failed image lookup leaves an explanation in place.
 
 ```js
 const notes = await tools.read_file({target:{kind:"PATH",path:"README.md"}});

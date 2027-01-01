@@ -147,39 +147,36 @@ class _PromptOperations:
     def _cell_output_parts(self, connection, *, record, hydrate):
         from pulsara_agent.code_mode.output import project_output_record
         from pulsara_agent.conversation_kernel.prompt_storage import (
+            CanonicalImageReferenceUnavailable,
             read_image_reference_in_connection,
             read_image_reference_metadata_in_connection,
         )
-        from pulsara_agent.identity import require_id
         from pulsara_agent.ports.tool_execution import encode_tool_public_json
 
         kind, candidates = project_output_record(record)
+        reader = (read_image_reference_in_connection if hydrate
+                  else read_image_reference_metadata_in_connection)
         parts, images, loaded = [], [], {}
         for candidate in candidates:
             if candidate["type"] == "text":
                 parts.append(candidate)
                 continue
             node = candidate["node"]
-            reference = node.get("value")
+            reference = node["value"]
+            image_ref = reference["image_ref"]
             try:
-                if (set(node) != {"type", "value"}
-                    or not isinstance(reference, dict)
-                    or set(reference) != {"kind", "image_ref"}
-                    or reference["kind"] != "IMAGE_REF"):
-                    raise ValueError("expected an image item with an IMAGE_REF Target")
-                image_ref = require_id(reference["image_ref"], "image")
                 if image_ref not in loaded:
-                    reader = (read_image_reference_in_connection if hydrate
-                              else read_image_reference_metadata_in_connection)
                     loaded[image_ref] = reader(connection, image_ref=image_ref)
-                image = loaded[image_ref]
+            except CanonicalImageReferenceUnavailable:
+                reason = "引用的图片不存在或已清理"
             except Exception as error:
-                parts.append({"type":"text", "value":"[图片 "
-                    + encode_tool_public_json(reference).decode("utf-8")
-                    + " 不可用：" + str(error) + "]"})
+                reason = f"图片读取失败（{error}）"
             else:
-                parts.append({"type":"image", "value":reference})
-                images.append(image)
+                parts.append(node)
+                images.append(loaded[image_ref])
+                continue
+            target = encode_tool_public_json(reference).decode("utf-8")
+            parts.append({"type": "text", "value": f"[{reason}，未交付图片。{target}]"})
         return kind, parts, images
 
     def quote_cell_output_content(self, *, record, deadline_monotonic):

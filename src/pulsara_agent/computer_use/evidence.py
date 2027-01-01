@@ -467,9 +467,9 @@ class CellEvidence:
             if len(positions) < len(segment) and part is segment[len(positions)]:
                 positions.append(position)
 
-        # A nested JSON subtree may never be projected (e.g. extra properties
-        # of an image node). Object identity fixes the precise image occurrence
-        # even if another part in the same output references identical bytes.
+        # Metadata printed as JSON is not an observed control tree. Match the
+        # original projected parts, including the precise image occurrence
+        # even if another part references identical bytes.
         projected = project_output_values(values, on_part=consumed)
         if len(positions) != len(segment):
             return None

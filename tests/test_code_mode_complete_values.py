@@ -169,6 +169,112 @@ def test_output_recognizes_nested_image_occurrences_but_never_reference_strings(
     )
 
 
+def test_cell_inspecting_content_parts_keeps_preview_data_and_returns_original_image():
+    image = {
+        "type": "image",
+        "value": {"kind": "IMAGE_REF", "image_ref": random_id("image")},
+    }
+    content = [{"type": "text", "value": "Draft"}, image]
+
+    async def invoke(_):
+        return CodeModeToolResult(value={"content": content})
+
+    log, result = run(
+        """const r = await tools.sample({});
+        const preview = r.content.map(p => ({
+            type: p.type, keys: Object.keys(p), valuePreview: String(p.value)
+        }));
+        console.log({content: preview});
+        return {preview, original: r.content[1]};""",
+        invoke,
+    )
+    expected = log["values"][0]["value"]["content"]
+    _, log_parts = project_output_record(log)
+    assert all(part["type"] == "text" for part in log_parts)
+    assert json.loads("".join(p["value"] for p in log_parts)) == {"content": expected}
+    _, result_parts = project_output_record(result)
+    assert [p["node"] for p in result_parts if p["type"] == "image"] == [image]
+    # Substitute a JSON slot for the delivered attachment to check the whole structure.
+    body = "".join(p["value"] if p["type"] == "text" else "null" for p in result_parts)
+    assert json.loads(body) == {"preview": expected, "original": None}
+
+
+def test_non_parts_round_trip_as_json_without_becoming_image_requests():
+    ref = {"kind": "IMAGE_REF", "image_ref": random_id("image")}
+    objects = [
+        {"type": "image"},
+        {"type": "image", "value": None},
+        {"type": "image", "value": "file.png"},
+        {"type": "image", "value": {"kind": "PATH", "path": "file.png"}},
+        {"type": "image", "value": {"kind": "IMAGE_REF"}},
+        {"type": "image", "value": {"kind": "IMAGE_REF", "image_ref": None}},
+        {"type": "image", "value": {**ref, "caption": "Draft"}},
+        {"type": "image", "value": ref, "notes": [{"type": "text", "value": "Draft"}]},
+        {"content": [{"type": ["image"]}]},
+        {"content": [{"type": "object", "keys": ["name"]}]},
+        {"content": [{"type": "text", "value": False}]},
+        {"content": [{"type": "target", "value": {}}]},
+    ]
+    parts = project_output_values([{"type": "value", "value": objects}])
+    assert all(part["type"] == "text" for part in parts)
+    assert json.loads("".join(part["value"] for part in parts)) == objects
+
+
+def test_image_failures_stay_in_place_among_repeated_attachments(monkeypatch):
+    from pulsara_agent.conversation_kernel import prompt_storage
+    from pulsara_agent.conversation_kernel._repository.prompts import _PromptOperations
+
+    def image(ref):
+        return {"type": "image", "value": {"kind": "IMAGE_REF", "image_ref": ref}}
+
+    available, missing, unreadable = (random_id("image") for _ in range(3))
+    attachment = image(available)
+    content = [
+        image(random_id("cell")), attachment, image(missing), image(unreadable), attachment,
+    ]
+    record = {
+        "kind": "return",
+        "values": [{"type": "value", "value": {"content": content}}],
+    }
+    calls = []
+
+    def read(connection, *, image_ref):
+        calls.append(image_ref)
+        if image_ref == missing:
+            raise prompt_storage.CanonicalImageReferenceUnavailable(image_ref)
+        if image_ref == unreadable:
+            raise OSError()
+        return available
+
+    monkeypatch.setattr(prompt_storage, "read_image_reference_metadata_in_connection", read)
+    monkeypatch.setattr(prompt_storage, "read_image_reference_in_connection", read)
+    for hydrate in (False, True):
+        calls.clear()
+        _, parts, images = _PromptOperations()._cell_output_parts(
+            None, record=record, hydrate=hydrate
+        )
+        assert calls == [available, missing, unreadable]
+        assert images == [available, available]
+        assert [part["type"] for part in parts] == [
+            "text", "image", "text", "text", "image",
+        ]
+        assert parts[1] == parts[4] == attachment
+
+
+def test_preview_can_include_an_actual_nested_image():
+    attachment = {
+        "type": "image",
+        "value": {"kind": "IMAGE_REF", "image_ref": random_id("image")},
+    }
+    preview = {"type": "image", "keys": ["value"], "example": attachment}
+    parts = project_output_values([{"type": "value", "value": preview}])
+    before, delivered, after = parts
+    assert delivered["node"] == attachment
+    assert json.loads(before["value"] + "null" + after["value"]) == {
+        **preview, "example": None,
+    }
+
+
 def test_content_occurrences_and_log_arguments_preserve_exact_order_and_separators():
     kind, parts = project_output_record(
         {
