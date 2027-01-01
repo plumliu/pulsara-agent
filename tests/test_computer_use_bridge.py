@@ -1,14 +1,17 @@
 """Computer Use §§7,10. Real QuickJS and sidecar with a process-local desktop double."""
 
 import asyncio
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from pulsara_agent.code_mode import CodeModeError, CodeModeHost, CodeModeToolResult
+from pulsara_agent.code_mode.output import project_output_record
 from pulsara_agent.computer_use.schema import COMPUTER_METHODS
 from pulsara_agent.identity import random_id
+from pulsara_agent.ports.terminal_observation import CellOutputContent
 
 
 class Desktop:
@@ -18,6 +21,7 @@ class Desktop:
         self.selection_failures = []
         self.bound = []
         self.reminder = None
+        self.selected = False
         self.closed = False
 
     def cell_started(self, cell_id, snapshot, cancelled):
@@ -25,6 +29,9 @@ class Desktop:
 
     def select_failed(self, cell_id):
         self.selection_failures.append(cell_id)
+
+    def has_current_selection(self, cell_id):
+        return self.selected and cell_id in self.live
 
     def hold_reminder(self, cell_id):
         return self.reminder
@@ -70,6 +77,119 @@ async def drain(host, cell):
             else:
                 await asyncio.sleep(0.001)
     return records
+
+
+def test_uncaught_cell_failure_distinguishes_prior_dispatch_without_retrying():
+    async def run():
+        host, desktop = CodeModeHost(), Desktop()
+        host.set_computer_owner(desktop)
+        calls = []
+
+        async def invoke(call):
+            method = call.arguments["method"]
+            calls.append(method)
+            if method == "windows":
+                return CodeModeToolResult(
+                    state="INVALID_ARGUMENTS",
+                    error_code="INVALID_ARGUMENTS",
+                    error_message="Invalid selector",
+                    has_result=False,
+                )
+            return CodeModeToolResult(
+                value={
+                    "meta": {"status": "SUCCESS", "effect": {"dispatch": dispatch}},
+                    "content": [],
+                }
+            )
+
+        try:
+            errors = []
+            for dispatch in ("none", "sent", "none"):
+                cell = await start(
+                    host, "await computer.click(1); await computer.windows({});", invoke
+                )
+                (diagnostic,) = await drain(host, cell)
+                assert diagnostic["kind"] == "error"
+                errors.append(diagnostic["error"])
+            before, sent, after = errors
+            assert before["message"] == after["message"] != sent["message"]
+            assert (
+                before["code"] == sent["code"] == after["code"] == "INVALID_ARGUMENTS"
+            )
+            assert calls == ["click", "windows"] * 3
+            dispatch = "sent"
+            cell = await start(
+                host,
+                """
+                await computer.click(1)
+                try { await computer.windows({}) } catch (e) { return e.code }
+            """,
+                invoke,
+            )
+            (handled,) = await drain(host, cell)
+            assert handled["kind"] == "return" and desktop.finished[-1] == (cell, True)
+        finally:
+            await host.aclose()
+
+    asyncio.run(run())
+
+
+def test_quiet_desktop_wait_advises_once_only_on_explicit_process_output():
+    async def run():
+        host, desktop = CodeModeHost(), Desktop()
+        host.set_computer_owner(desktop)
+        target = {"kind": "PROCESS", "process_id": random_id("process")}
+
+        async def prepare(lease):
+            kind, parts = project_output_record(lease.record)
+            return CellOutputContent(
+                lease.cell_id,
+                lease.source_turn_id,
+                lease.source_exec_attempt_id,
+                lease.record_sequence,
+                {"kind": kind, "content": parts},
+            )
+
+        host.set_output_preparer(prepare)
+
+        async def invoke(call):
+            return CodeModeToolResult(value=value)
+
+        try:
+            for selected, timeout, status, content, expected in (
+                (True, 2, "RUNNING", [], True),
+                (False, 2, "RUNNING", [], False),
+                (True, 0, "RUNNING", [], False),
+                (True, 2, "EXITED", [], False),
+                (True, 2, "RUNNING", [{"type": "text", "value": "output"}], False),
+            ):
+                value = {
+                    "target": target,
+                    "meta": {"status": "SUCCESS", "process_status": status},
+                    "content": content,
+                }
+                args = {"target": target, "action": "wait", "timeout_seconds": timeout}
+                desktop.selected = selected
+                catalog = {"manage_process": {}, "computer": {}}
+                source = f"const r = await tools.manage_process({json.dumps(args)});"
+                cell = await start(
+                    host, source + "console.log(r); return r;", invoke, catalog=catalog
+                )
+                log, returned = await drain(host, cell)
+                assert log["kind"] == "log" and returned["kind"] == "return"
+                original = returned["content"]
+                assert log["content"][: len(original)] == original
+                assert len(log["content"]) == len(original) + int(expected)
+                if expected:
+                    assert json.loads(original[0]["value"]) == value
+                    assert log["content"][-1]["type"] == "text"
+                    assert log["content"][-1]["value"]
+                    silent = await start(host, source, invoke, catalog=catalog)
+                    assert await drain(host, silent) == []
+        finally:
+            await host.aclose()
+
+    asyncio.run(run())
 
 
 def test_single_directory_all_methods_diagnostics_and_submission_order():

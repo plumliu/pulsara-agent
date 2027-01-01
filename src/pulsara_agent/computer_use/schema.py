@@ -401,6 +401,28 @@ def computer_parameters_schema() -> dict:
 _VALIDATOR = Draft202012Validator(computer_parameters_schema())
 
 
+def _selector_hint(method: str, selector: object) -> str:
+    # Describe accepted forms without quoting any user-supplied fields.
+    if method == "select":
+        return (
+            "直接传窗口的 part.value.target 或 {windowId}，不要再包 {target}。"
+            "按应用选窗用 select({app:{path}})、select({app:{appId}}) 或 select({app:{instanceId}})。"
+        )
+    if (
+        method == "windows"
+        and isinstance(selector, dict)
+        and ("windowId" in selector or selector.get("kind") == "DESKTOP_WINDOW")
+    ):
+        return (
+            "窗口 target 用于 select(target)。列出当前已选实例的窗口用 windows()，"
+            "指定实例用 windows({instanceId})。"
+        )
+    return (
+        f"computer.{method} 直接接收应用全名、{{path}}、{{appId}}、{{platformId}}、"
+        "{instanceId} 或实例的 DESKTOP_APP target，不要再包 {target}。"
+    )
+
+
 def validate_call(arguments: dict) -> tuple[str, list]:
     """Validate without coercion, inserting defaults or acquiring desktop state."""
     # Loading the script catalog can itself initialize the Code Mode package.
@@ -421,7 +443,13 @@ def validate_call(arguments: dict) -> tuple[str, list]:
         # jsonschema includes the offending value (sometimes the entire paste
         # or argument list) in most messages. Report the constraint instead.
         rule = error.validator
-        if rule in {"required", "additionalProperties"}:
+        if tuple(error.path) == ("args", 0) and arguments["method"] in {
+            "windows",
+            "launch",
+            "select",
+        }:
+            detail = _selector_hint(arguments["method"], error.instance)
+        elif rule in {"required", "additionalProperties"}:
             detail = error.message
         elif rule in {"anyOf", "not"}:
             detail = f"Check the argument form for computer.{arguments['method']}"

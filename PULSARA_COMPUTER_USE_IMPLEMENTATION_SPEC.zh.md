@@ -103,7 +103,7 @@ return (await computer.observe()).content
 
 系统决定授权与撤销。桌面宿主提供用户级的列举、按项请求和打开系统设置操作。仅可信工作台的用户操作可请求授权或打开对应设置，ID 和目标面板由宿主限定。列表只读，不创建会话、选窗或触发授权。无适用项的平台不显示入口。模型接口、完全访问语义与投递路径不变，模型不能申请系统权限。
 
-首次进入工作台时如有缺项，展示一次可跳过的引导。只在现有界面偏好保存引导是否看过，不保存授权状态。通用设置常驻同一组权限，重新聚焦时复查。操作返回 requiredGrant 时，在对应会话给出可关闭的授权入口；查询状态时不打扰用户。系统要求重开时提示完整退出重开，不自动重启，不重放操作。
+首次进入工作台时如有缺项，展示一次可跳过的引导。只在现有界面偏好保存引导是否看过，不保存授权状态。通用设置首屏直接展示适用的权限项，异步读取授权状态，重新聚焦时静默复查。手动重新检查期间按钮显示转动图标并防止重复点击，完成后通过工作台统一提示报告授权情况或读取失败。操作返回 requiredGrant 时，在对应会话给出可关闭的授权入口；查询状态时不打扰用户。系统要求重开时提示完整退出重开，不自动重启，不重放操作。
 
 macOS 由同一签名宿主启动经校验的原生助手，使用系统辅助功能与屏幕捕捉接口。用户操作走独立的系统设置入口，不进入模型请求管道。只预检具体能力，文件夹权限由实际访问触发，不请求完全磁盘访问。验证安装包和本地开发宿主各自的授权归属，不能推断授权可跨签名继承。
 
@@ -141,6 +141,8 @@ macOS 由同一签名宿主启动经校验的原生助手，使用系统辅助�
 | Element | 正整数、`{observationId,index}`、Locator | 当前行号、明确观察的行号、按语义重新查询 |
 | Point | `[x,y]`、`{pixel:[x,y],observationId}`、`{normalized:[x,y],observationId?}` | 截图像素或整窗千分坐标 |
 | Hit | Element 或 Point | 元素通过实时可命中点投递，坐标保持指针语义 |
+
+字符串始终按应用全名匹配，找不到时说明如何显式传入路径。参数形状错误时，区分应用实例与窗口，给出对应调用的合法写法，不回显传入的值，不自动解包、改写或派发。当前实例用 `windows()` 枚举，另一个实例用 `windows({instanceId})`，选中具体窗口用 `select(target)`。
 
 ## 3. 发现与目标
 
@@ -395,6 +397,8 @@ macOS 使用临时剪贴板和 Command-V。派发前确认真实接收控件。�
 遵循 [ToolError 与完整业务值](src/pulsara_agent/bundled_skills/pulsara-code-mode/references/tool-calling/results-and-errors.md)。JS 调用失败抛出带 code 和 message 的异常。没有业务结果时可无 result。确有失败业务值时，err.result 仅含适用的 target、meta.status 为 ERROR 或 CANCELLED 的业务元数据和有序 content。不得并列添加另一套公开错误码、建议字段、重复消息或错误包装。已知的 meta.effect、meta.held、meta.requiredGrant、meta.complete 与 meta.observationId 在适用时保留。保存、投影或交付失败也可能携带 SUCCESS 的完整值，不重写状态。
 
 [执行层](src/pulsara_agent/conversation_kernel/tool_execution.py#L533) 从第一条 text 取得普通失败消息，[未捕获诊断](src/pulsara_agent/code_mode/node/guest.js#L198) 不自动展开 result。故第一项必须是可独立恢复的短文字，按序先说明发生了什么、派发及清理是否确定，再给最短安全操作。例：“匹配到两个 Draft 窗口，未切换。用 computer.windows('Fixture') 查窗口，再按 windowId 选择。”候选 App、WindowInfo 或 Node 逐项放在后续 object 中。失败的节点序号只供解释，不安装默认观察。若是可能重复提交的失败，先提示不要重发并核实当前业务状态。
+
+区分没有选择、仍有选择但缺少已交付的观察、目标失效和本 Cell 选窗失败。仅缺少观察时保留选择，提示原样返回 `observe` 的完整 `content`，下一 Cell 核对后可直接操作。状态查询不确认目标，过期 Cell 应在新 Cell 重新观察。先前已派发的动作与进程等待提示遵循 [Cell 输出与错误边界](native_tools/code_mode.md#15-启动结果steer-与错误边界)，均不改变工具状态或目标归属。
 
 若原生命中测试或键盘焦点确认接收者是同实例另一扇窗口，错误首项给出关系、标题和 windowId，附该 WindowInfo 候选，保留原目标和实际派发情况。elementAt 返回不完整命中时仍以 `{match:null}` 开头，可在后续项附同样的提示和候选。不能核实归属时不披露其他窗口的身份或标题。
 

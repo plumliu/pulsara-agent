@@ -116,10 +116,18 @@ class ComputerRuntime:
             cell.install(visible.snapshot, tree=visible.tree, image=visible.image)
         self._cells[cell_id] = cell
 
-    def capture_output(self, cell_id: str, record: Mapping[str, object]):
+    def has_current_selection(self, cell_id: str) -> bool:
         cell = self._cells.get(cell_id)
-        if cell and cell.selection is self.selection and self.selection:
-            return cell.evidence.capture_output(record)
+        return bool(
+            cell
+            and self.selection
+            and cell.selection is self.selection
+            and not cell.revoked.is_set()
+        )
+
+    def capture_output(self, cell_id: str, record: Mapping[str, object]):
+        if self.has_current_selection(cell_id):
+            return self._cells[cell_id].evidence.capture_output(record)
         return None
 
     def select_failed(self, cell_id: str) -> None:
@@ -407,8 +415,9 @@ class Call:
             )
         if self.method != "observe" and not self.cell.confirmed:
             raise Problem(
-                "本 Cell 尚未确认当前目标，未派发。请显式用 computer.select(...) 选择后操作，"
-                "或原样 return (await computer.observe()).content，在下一 Cell 核对后继续。"
+                "未派发。仍选中原目标，但本 Cell 缺少可复用的完整观察。"
+                "请原样 return (await computer.observe()).content，下一 Cell 核对后可直接操作，无需重选。"
+                "仅传 ID 或摘录不够。需要窗口像素时加 screenshot:true。"
             )
         target = self.cell.selection.target
         if window and "windowId" not in target:

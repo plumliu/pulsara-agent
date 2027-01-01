@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { backendFor, type Platform } from './computer-platform';
+import { macPermissions } from './system-permission-catalog';
 
-export type SystemPermissionId = 'accessibility' | 'capture';
+export type SystemPermissionId = typeof macPermissions[number]['id'];
 export interface SystemPermission {
   id: SystemPermissionId;
   name: string;
@@ -20,10 +21,10 @@ export interface SystemPermissionBridge extends SystemPermissionService {
   onRequired(listener: (sessionId: string, id: SystemPermissionId) => void): () => void;
 }
 
-const macPermissions = [
-  {id:'accessibility', name:'辅助功能', purpose:'读取控件，操作窗口、键盘和鼠标', panel:'Privacy_Accessibility'},
-  {id:'capture', name:'屏幕录制', purpose:'查看目标窗口截图，识别图表和自绘界面', panel:'Privacy_ScreenCapture'},
-] as const;
+const macPanels: Record<SystemPermissionId, string> = {
+  accessibility: 'Privacy_Accessibility',
+  capture: 'Privacy_ScreenCapture',
+};
 
 const execute = promisify(execFile);
 export function systemPermissions(
@@ -56,7 +57,7 @@ export function systemPermissions(
       await query(permission(id).id);
     },
     async openSettings(id) {
-      const {panel} = permission(id);
+      const panel = macPanels[permission(id).id];
       await open('x-apple.systempreferences:com.apple.preference.security?' + panel);
     },
   };

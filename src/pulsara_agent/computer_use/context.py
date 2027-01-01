@@ -105,8 +105,8 @@ class Cell:
         )
         if sample is None:
             raise Problem(
-                "本 Cell 无法复用这次观察，未派发。请重新 select 或 observe 后定位，使用像素时须请求 screenshot:true。"
-                "跨 Cell 请原样返回观察的完整 content，仅有 ID 或摘录不够。"
+                "这次观察已不可用，未派发。请对已选目标重新 observe 后定位，使用像素时加 screenshot:true。"
+                "跨 Cell 请原样返回新观察的完整 content，仅有 ID 或摘录不够。"
             )
         if not self.selection or sample.target != self.selection.target:
             raise Problem("观察与当前目标不符，未派发。请重新选择目标并使用新观察。")

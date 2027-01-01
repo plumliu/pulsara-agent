@@ -29,6 +29,7 @@ from pulsara_agent.llm.model_connections import (
     reasoning_selection_to_dict,
 )
 from pulsara_agent.llm.runtime import ModelRuntime
+from pulsara_agent.ports.tool_execution import thaw_tool_json_object
 from pulsara_agent.primitives.permission import PermissionMode
 from pulsara_agent.settings import LocalSettingsStore, LocalSettingsUnavailable
 from pulsara_agent.workspace_identity import HostWorkspaceInput
@@ -128,7 +129,24 @@ def observe_sdk(case, evidence):
     return patch.object(AsyncCompletions, "create", observed)
 
 
-def capture(session, case):
+def observe_inline_returns(host, returns):
+    """Observe typed launch records without interpreting display labels as JS returns."""
+    start = host.start
+
+    async def observed(*, launch_output=None, **kwargs):
+        def capture_return(lease):
+            launch_output(lease)
+            if lease.content.storage_kind == "return":
+                returns[lease.cell_id] = thaw_tool_json_object(lease.content.record)
+
+        return await start(
+            launch_output=capture_return if launch_output else None, **kwargs
+        )
+
+    return patch.object(host, "start", observed)
+
+
+def capture(session, case, inline_returns):
     case["turns"] = _rows(
         session,
         "SELECT id,status,terminal_reason FROM pulsara_v3.turns WHERE session_id=%s ORDER BY accepted_at",
@@ -143,6 +161,9 @@ def capture(session, case):
         if row["result_state"] == "SUCCESS"
     }
     case["cell_outputs"] = _phase_cell_outputs(session, ids)
+    case["inline_returns"] = {
+        cell_id: record for cell_id, record in inline_returns.items() if cell_id in ids
+    }
 
 
 async def settle(session):
@@ -260,17 +281,19 @@ async def exercise(case, workspace, runtime, binding, rig, *, feedback=False):
         )
         await session.update_model_call_binding(binding)
         submitted = monotonic()
+        inline_returns = {}
         try:
-            result = await session.run_turn(
-                PromptContent.text(case["prompt"]),
-                requested_permission_mode=PermissionMode.BYPASS_PERMISSIONS,
-                command_id=random_id("command"),
-            )
-            case["first_final"] = result.final_text
-            await settle(session)
+            with observe_inline_returns(session._code_mode, inline_returns):
+                result = await session.run_turn(
+                    PromptContent.text(case["prompt"]),
+                    requested_permission_mode=PermissionMode.BYPASS_PERMISSIONS,
+                    command_id=random_id("command"),
+                )
+                case["first_final"] = result.final_text
+                await settle(session)
         finally:
             case["task_seconds"] = monotonic() - submitted
-            await asyncio.to_thread(capture, session, case)
+            await asyncio.to_thread(capture, session, case, inline_returns)
             case["idle"] = await session.inspect_archive_idle()
         for turn in case["turns"]:
             runtime.assert_no_provider_borrows(

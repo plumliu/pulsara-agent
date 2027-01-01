@@ -639,7 +639,7 @@ export function SettingsView({ initialSection, highlightHome, theme, bootstrap, 
                   onClick={() => void setCacheWarming(!settings?.local_settings.cache_warming_enabled)}><span /></button>
             </PreferenceRow>
           </div>
-        </section><PermissionSettings /></>}
+        </section><PermissionSettings onNotify={onNotify} /></>}
         {section === 'local' && <>
           <section className="settings-group" aria-label="本地服务">
             <header><h2>本地服务</h2></header>

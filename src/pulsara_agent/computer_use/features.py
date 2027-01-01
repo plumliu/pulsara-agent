@@ -146,7 +146,7 @@ def _availability(
                 "请先选择应用范围。" if scope == "app" else "请先选择具体窗口。",
             )
         if method != "observe" and not meta["selectionConfirmed"]:
-            return False, "目标尚未确认，请重新选择或返回完整观察。"
+            return False, "目标已选中，请先原样返回完整观察，在下一 Cell 核对。"
     if method == "pixels" and (not has_image or "observationId" not in meta):
         return False, "尚无有效截图，请先请求窗口截图。"
     if held and method not in READ_ONLY_METHODS and method != "handoff":
@@ -258,7 +258,10 @@ def status_fields(
     elif not target:
         text = "桌面已连接，尚未选择目标。请用 computer.select 选择应用或窗口。"
     elif not confirmed:
-        text = "当前目标尚未确认，请重新选择或返回完整观察。"
+        text = (
+            "已选中目标，本 Cell 尚未确认。可在新 Cell 原样 return (await computer.observe()).content，"
+            "核对后继续。"
+        )
     else:
         text = "桌面已连接，当前目标已确认。"
     if not block:

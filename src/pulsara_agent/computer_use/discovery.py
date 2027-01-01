@@ -65,9 +65,17 @@ async def resolve_app(call: Call, selector: str | dict) -> dict:
     # installation catalog was inaccessible to the user.
     if key == "appId" and len(found.rows) == 1:
         return found.rows[0]
-    return found.only(
-        "应用", "请用 computer.apps({query: ...}) 确认安装路径或指定 appId。"
-    )
+    hint = "请用 computer.apps({query: ...}) 核对安装项，再指定 appId。"
+    if key == "name" and not found.rows:
+        example = {
+            "select": "select({app:{path}})",
+            "launch": "launch({path})",
+        }.get(call.method, "windows({path})")
+        hint = (
+            f"字符串按应用全名匹配。绝对路径用 computer.{example}。"
+            "不确定名称时用 computer.apps({query: ...})。"
+        )
+    return found.only("应用", hint)
 
 
 async def instances(

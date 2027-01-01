@@ -27,6 +27,10 @@
 button.permission-link, button.permission-dismiss { min-height: 30px; border-radius: 6px; padding: 4px 6px; }
 .settings-group > header > .permission-link { margin-left: auto; }
 .permission-rows .permission-granted { color: var(--green); padding-right: 6px; }
+.permission-pending { color: var(--muted); padding-right: 6px; font-size: var(--type-small); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) {
+  .permission-link .is-spinning { animation: none; }
+}
 button.permission-link:hover, button.permission-dismiss:hover { background: var(--blue-soft); }
 .permission-notice {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 10px; margin-bottom: 8px;

@@ -6,6 +6,7 @@ from collections import Counter
 import json
 
 from pulsara_agent.computer_use.schema import READ_ONLY_METHODS
+from pulsara_agent.ports.tool_execution import tool_json_values_equal
 
 RULES = (
     "这是隔离的桌面测试。只通过内联 Cell 的 computer 在后台操作 Pulsara Fixture。"
@@ -156,8 +157,8 @@ def assess(case):
         }
         requested = {key: expected[card][field] for key, field in fields.items()}
         returned = []
-        for output in case["cell_outputs"]:
-            record = output["record"]
+        queued = (output["record"] for output in case["cell_outputs"])
+        for record in (*case["inline_returns"].values(), *queued):
             if record["kind"] == "return" and len(record["content"]) == 1:
                 part = record["content"][0]
                 if part["type"] == "text":
@@ -165,7 +166,9 @@ def assess(case):
                         returned.append(json.loads(part["value"]))
                     except json.JSONDecodeError:
                         continue
-        checks["field_values"] = requested in returned
+        checks["field_values"] = any(
+            tool_json_values_equal(requested, value) for value in returned
+        )
         checks["read_only"] = all(
             row["arguments"]["method"] in READ_ONLY_METHODS | {"select"}
             for row in calls

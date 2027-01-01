@@ -246,6 +246,42 @@ def test_discovery_targets_are_reusable_and_only_known_window_ownership_is_inher
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "path", ["/opt/editor", r"D:\Apps\Editor.exe", r"\\host\apps\editor.exe"]
+)
+def test_application_paths_and_window_targets_preserve_selection_scope(path):
+    async def run():
+        desk = Desktop()
+        desk.app["path"] = path
+        cell = desk.cell()
+        try:
+            await desk.call(cell, "windows", path, expected="APPLICATION_ERROR")
+            assert not desk.count["windows"]
+            listing = await desk.call(cell, "windows", {"path": path})
+            target = dict(listing.content[0].value["target"])
+            await desk.call(cell, "select", target)
+            original = cell.selection
+            for bad in (
+                target,
+                {"target": target},
+                {
+                    "kind": "DESKTOP_INSTANCE",
+                    "instanceId": target["instanceId"],
+                },
+            ):
+                await desk.call(cell, "windows", bad, expected="APPLICATION_ERROR")
+            assert desk.count["windows"] == 1 and cell.selection is original
+            scoped = await desk.call(cell, "windows")
+            explicit = await desk.call(
+                cell, "windows", {"instanceId": target["instanceId"]}
+            )
+            assert scoped.content == explicit.content == listing.content
+        finally:
+            await desk.runtime.aclose()
+
+    asyncio.run(run())
+
+
 def test_launch_exposes_exact_instance_or_resolvable_candidates_and_action_schema_is_usable():
     class Editor(Desktop):
         multiple = False
@@ -310,6 +346,9 @@ def test_selection_requires_accepted_result_and_model_evidence_even_for_locator_
         assert not status.public_fields["meta"]["selectionConfirmed"]
         await desk.call(new, "observe")
         await desk.call(new, "invoke", {"name": "Apply"}, expected="APPLICATION_ERROR")
+        assert desk.runtime.has_current_selection(new.cell_id)
+        listing = await desk.call(new, "windows", expected="APPLICATION_ERROR")
+        assert "target" not in listing.public_fields
         await desk.call(new, "pressKey", "Enter", expected="APPLICATION_ERROR")
         confirmed = desk.cell(visible=new)
         await desk.call(confirmed, "invoke", {"name": "Apply"})
@@ -362,6 +401,10 @@ def test_selection_publication_fences_queued_actions_and_late_cells_across_aba()
         await asyncio.gather(queued, click)
         await desk.call(left, "select", {"windowId": a})
         late = desk.cell(frozen=captured)
+        stale_status = await desk.call(late, "status")
+        assert stale_status.public_fields["target"] == left.selection.target
+        assert not stale_status.public_fields["meta"]["selectionConfirmed"]
+        assert not desk.runtime.has_current_selection(late.cell_id)
         await desk.call(late, "select", {"windowId": b}, expected="APPLICATION_ERROR")
         await desk.call(first, "invoke", 4, expected="APPLICATION_ERROR")
         assert not desk.count["click"] and not desk.count["invoke"]

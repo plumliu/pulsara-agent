@@ -42,6 +42,10 @@ from .output import project_output_record
 from .targets import cell_target
 
 _TERMINAL = frozenset({"completed", "failed", "terminated"})
+_QUIET_WAIT_HINT = (
+    "\n若桌面任务持续无进展，先检查进程是否在等输入，并用 computer.status() "
+    "检查系统提示窗口，再决定是否停止进程。"
+)
 
 
 def _json(value: object) -> str:
@@ -80,6 +84,7 @@ class _Output:
     tool_name: str | None = None
     record_sequence: int = 0
     computer_output: ComputerOutput | None = None
+    quiet_wait_hint: bool = False
 
 
 @dataclass(slots=True)
@@ -137,6 +142,35 @@ class _Cell:
     computer_finish: asyncio.Task[None] | None = None
     computer_success: bool | None = None
     shown_reminder: str | None = None
+    sent_method: str | None = None
+    quiet_wait: Mapping[str, object] | None = None
+
+    def note_result(self, call: CodeModeInvocation, result: CodeModeToolResult) -> None:
+        # Only settled tool facts, never names or effects inferred from a script.
+        if self.computer is None or call.tool_name not in {
+            "computer",
+            "manage_process",
+        }:
+            return
+        if call.tool_name == "manage_process":
+            self.quiet_wait = None
+        if result.state != "SUCCESS" or not result.has_result:
+            return
+        match call.tool_name, result.value:
+            case "computer", {"meta": {"effect": {"dispatch": "sent"}}}:
+                method = call.arguments.get("method")
+                if isinstance(method, str) and method in COMPUTER_METHODS:
+                    self.sent_method = method
+            case "manage_process", {
+                "meta": {"process_status": "RUNNING"},
+                "content": [],
+            } as value:
+                if (
+                    call.arguments.get("action") == "wait"
+                    and call.arguments.get("timeout_seconds") != 0
+                    and self.computer.has_current_selection(self.cell_id)
+                ):
+                    self.quiet_wait = value
 
     @property
     def pending_calls(self) -> int:
@@ -218,6 +252,13 @@ class CodeModeHost:
                 output.computer_output = cell.computer.capture_output(
                     cell.cell_id, record
                 )
+                if (
+                    cell.quiet_wait is not None
+                    and any(arg.get("value") == cell.quiet_wait for arg in record["values"])
+                    and cell.computer.has_current_selection(cell.cell_id)
+                ):
+                    output.quiet_wait_hint = True
+                    cell.quiet_wait = None
                 reminder = cell.computer.hold_reminder(cell.cell_id)
                 if reminder and any(
                     part["type"] == "text" and reminder in part["value"]
@@ -465,7 +506,14 @@ class CodeModeHost:
                         if cell.output_delivery_rejected and not cell.explicitly_stopped
                         else message["state"]
                     )
-                    self._record_error(cell, message.get("error"))
+                    error = message.get("error")
+                    if error and message["state"] == "failed" and cell.sent_method:
+                        error = dict(error)
+                        error["message"] = (
+                            f"{error.get('message', '')}\n本 Cell 至少有一次 computer.{cell.sent_method} "
+                            "已派发，脚本失败不会回滚。请先核实实际效果，勿直接重发。"
+                        )
+                    self._record_error(cell, error)
                     cell.terminal_event.set()
                     cell.cancelled.set()
                     cell.preparations.clear()
@@ -788,6 +836,7 @@ class CodeModeHost:
                 pending.invocation = invocation
                 try:
                     result = await cell.invoke(invocation)
+                    cell.note_result(invocation, result)
                 finally:
                     pending.invocation = None
             async with cell.delivery_lock:
@@ -1279,31 +1328,53 @@ class CodeModeHost:
             computer_output=item.computer_output,
         )
         if self._output_preparer is not None:
+            # The same reservation follows the record through preparation,
+            # delivery and release. Optional guidance must never displace output.
+            async def reserve(size: int, *, optional: bool = False) -> bool:
+                additional = max(0, size + 256 - item.charge)
+                if not additional or await self._retain_data(cell, additional):
+                    item.charge += additional
+                    return True
+                if not optional:
+                    cell.output_lease = lease
+                    error = CodeModeError(
+                        "data_boundary",
+                        "Prepared Cell output exceeds the current data boundary",
+                    )
+                    logging.getLogger(__name__).warning(
+                        "Cell output rejected cell=%s record_sequence=%s reason=%s",
+                        cell.cell_id,
+                        lease.record_sequence,
+                        error,
+                    )
+                    await self.reject_output_delivery(lease, error)
+                return False
+
             if self._output_quoter is not None:
                 quoted = await self._output_quoter(lease)
-                additional = max(0, quoted + 256 - item.charge)
-                if additional and not await self._retain_data(cell, additional):
-                    cell.output_lease = lease
-                    error = CodeModeError("data_boundary", "Prepared Cell output exceeds the current data boundary")
-                    logging.getLogger(__name__).warning("Cell output rejected cell=%s record_sequence=%s reason=%s", cell.cell_id, lease.record_sequence, error)
-                    await self.reject_output_delivery(lease, error)
+                if not await reserve(quoted):
                     return None
-                item.charge += additional
             content = await self._output_preparer(lease)
             lease = replace(lease, record=content.record, content=content)
-            # The same current-data reservation follows the record through image
-            # preparation. Its canonical expanded quote counts each occurrence;
-            # acknowledgement, rejection and Stop release this existing charge.
-            expanded = content.resource_quote.canonical_expanded_bytes + 256
-            additional = max(0, expanded - item.charge)
             cell.output_lease = lease
-            if additional and not await self._retain_data(cell, additional):
-                error = CodeModeError("data_boundary", "Prepared Cell output exceeds the current data boundary")
-                logging.getLogger(__name__).warning("Cell output rejected cell=%s record_sequence=%s reason=%s", cell.cell_id, lease.record_sequence, error)
-                await self.reject_output_delivery(lease, error)
+            if not await reserve(content.resource_quote.canonical_expanded_bytes):
                 return None
-            item.charge += additional
-            item.value = content.record
+            if item.quiet_wait_hint:
+                advised = replace(
+                    content,
+                    record={
+                        "kind": content.storage_kind,
+                        "content": [
+                            *content.storage_parts,
+                            {"type": "text", "value": _QUIET_WAIT_HINT},
+                        ],
+                    },
+                )
+                if await reserve(
+                    advised.resource_quote.canonical_expanded_bytes, optional=True
+                ):
+                    lease = replace(lease, record=advised.record, content=advised)
+            item.value = lease.record
         cell.output_lease = lease
         return lease
 

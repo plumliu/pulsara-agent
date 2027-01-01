@@ -79,10 +79,10 @@ return await computer.status({features:true, keys:true})
 - `apps()` lists running apps. `query` is a case-insensitive literal substring of a
   name, platform ID or path. It includes installations and running apps by default,
   with `""` matching all. An explicit `running` filters to running or stopped apps.
-  Each installation lists `instances`. Pass an instance’s `target` to `windows` or `select`.
+  Pass an instance’s `target` directly to `windows` or `select` for app scope.
 - `windows()` defaults to the selected instance. Pass an exact name, `{appId}`,
   `{instanceId}`, `{platformId}` or absolute host `{path}` to query explicitly.
-  Pass `part.value.target` directly to `select`. Each window object
+  Use `select(part.value.target)` for a specific window. Each window object
   describes one window including modal and minimized state when known. Visible
   windows can be covered. Check `meta.complete` and read text for the actual
   search scope before inferring uniqueness or absence. Copy IDs intact.

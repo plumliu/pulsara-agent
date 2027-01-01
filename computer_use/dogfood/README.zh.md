@@ -20,4 +20,4 @@
 
 测试主进程记录接管请求。核对模型是否已停止本轮操作，并在回复中说明手动步骤、请用户完成后发消息。安装后的菜单展示与下一轮自动恢复控制需另行验证。模型测试只允许操作本次启动的 Fixture，拦截系统输入、剪贴板、应用启动和前台激活。Kernel 的测试范围仅允许内联 Cell、Cell 管理、computer、任务清单和文档读取。测试集群只监听临时私有 Unix socket，启动后验证数据目录和本地角色，再使用桌面运行时的 clean-v0 初始化入口。
 
-报告中 `cases[].calls[].provider_input` 保存模型实际输入，`visible_images` 是每次请求可见的图像数，`normalized_blocks` 是模型回复及工具调用，`sdk_attempts` 对照真实 SDK 入参。`cell_sources` 存放脚本源码。`trace` 记录实际调用和 `exec_cell` 同步返回的内容，`cell_outputs` 记录随后单独交付的输出。对照测试应用独立进程的 `before`、`after` 和测试主进程的 `rig_events`，核对业务效果、调用结果与接管或拦截记录。重复选择按成功再次选择相同窗口或应用计数，检查同名窗口时只读其他候选合法，误改由非目标窗口的业务字段差异判定。自动判定见 `checks`，失败保留实际输入、输出和错误，诊断报告含完整任务内容，应保存在本机。
+报告中 `cases[].calls[].provider_input` 保存模型实际输入，`visible_images` 是每次请求可见的图像数，`normalized_blocks` 是模型回复及工具调用，`sdk_attempts` 对照真实 SDK 入参。`cell_sources` 存放脚本源码。`trace` 记录实际调用和 `exec_cell` 同步返回的内容，`inline_returns` 按 Cell 记录其中交付的有类型的 return，`cell_outputs` 记录随后单独交付的输出。验收结构化提取时检查两个渠道的实际返回值和类型。对照测试应用独立进程的 `before`、`after` 和测试主进程的 `rig_events`，核对业务效果、调用结果与接管或拦截记录。重复选择按成功再次选择相同窗口或应用计数，检查同名窗口时只读其他候选合法，误改由非目标窗口的业务字段差异判定。自动判定见 `checks`，失败保留实际输入、输出和错误，诊断报告含完整任务内容，应保存在本机。
