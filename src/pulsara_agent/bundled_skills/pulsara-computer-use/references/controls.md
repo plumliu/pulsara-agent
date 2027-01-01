@@ -5,6 +5,9 @@
 Use [invoke or setValue](../SKILL.md) for ordinary actions. For a platform-specific
 operation on a confirmed target, inspect the actual control first.
 
+For a combo box, check `value` or a child's `state.selected`. If neither is
+known, verify visually. The control's `name` alone cannot confirm the choice.
+
 ```js
 return await computer.actions({role:"treeItem", name:"Reports"})
 ```

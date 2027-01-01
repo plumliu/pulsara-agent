@@ -20,7 +20,7 @@ function complete({requestId}: ReturnType<typeof header>) {
 function fixture(request: ComputerController['request'], write?: (frame: object) => Promise<void>) {
   const messages: Record<string, any>[] = [];
   const errors: string[] = [];
-  const channel = new ComputerTransport({request, humanTurnStarted() {}, disconnect() {}}, async frame => {
+  const channel = new ComputerTransport({request, humanTurnStarted() {}, desktopIdle() {}, disconnect() {}}, async frame => {
     assert.ok(Buffer.byteLength(JSON.stringify(frame)) + 1 <= CONTROL_LINE_BYTES);
     messages.push(frame);
     if (write) await write(frame);
@@ -148,6 +148,7 @@ test('disconnect joins controller cleanup and suppresses writes on a retired pip
   let disconnected = false;
   const channel = new ComputerTransport({
     humanTurnStarted() {},
+    desktopIdle() {},
     request:(_, signal) => new Promise(resolve => {
       signal.addEventListener('abort', () => { aborted = true; });
       settled = () => resolve({ok:true});
@@ -200,6 +201,7 @@ class App:
         assert await self.stops.get() == (ids["session_id"], "locked")
         cancel.set()
         assert (await action)["effect"]["dispatch"] == "partial"
+        self.host.desktop_idle(ids["session_id"])
     async def aclose(self):
         assert self.stops.get_nowait() == (None,"disconnected")
 
@@ -223,6 +225,10 @@ runtime.main()
     async appendRuntimeLog(_home, chunk) { diagnostic += chunk.toString('utf8'); },
   }, undefined, {
     humanTurnStarted(sessionId) { activeSession = sessionId; },
+    desktopIdle(sessionId) {
+      assert.equal(activeSession, sessionId);
+      activeSession = undefined;
+    },
     async request(req, signal) {
       assert.equal(activeSession, req.sessionId);
       calls.push(req.method);
@@ -242,6 +248,7 @@ runtime.main()
     await runtime.start(async () => postgres, () => false);
     await Promise.all([runtime.stop(), runtime.stop()]);
     assert.deepEqual(calls,['typeText','click']);
+    assert.equal(activeSession, undefined);
     assert.equal(closed, 1);
     assert.deepEqual(events,['starting','ready','stopping','stopped','exited']);
     assert.equal(diagnostic,'diagnostic');

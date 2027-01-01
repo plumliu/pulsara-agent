@@ -110,7 +110,7 @@ export class PythonRuntime {
           let event: RuntimeEvent;
           try {
             event = JSON.parse(line);
-            if (['computer-request', 'computer-chunk', 'computer-cancel', 'computer-human-turn'].includes(event?.type)) {
+            if (['computer-request', 'computer-chunk', 'computer-cancel', 'computer-human-turn', 'computer-idle'].includes(event?.type)) {
               if (!startSent) throw new Error('Computer request before startup');
               computer.accept(event);
               return;

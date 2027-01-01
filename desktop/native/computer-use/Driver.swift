@@ -273,11 +273,9 @@ struct Command {
     switch method {
     case "observe":
       var result = try await sample(data, target: target, id: request.observation())
-      if let selected = data["window"] as? JSON {
-        result["windows"] = rows.filter { row in
-          (row["ref"] as? NSDictionary)?.isEqual(to: selected) == true || row["modal"] as? Bool == true
-        }
-      }
+      // resolve already verified these same-instance windows. A popup need
+      // not be modal, focused, titled or attached to its opener.
+      if target.window != nil { result["windows"] = rows }
       return result
     case "elementAt": return try hit(data, target: target, id: request.observation())
     case "show", "activate":

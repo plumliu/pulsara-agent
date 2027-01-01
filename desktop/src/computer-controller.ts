@@ -100,7 +100,8 @@ export class ComputerController {
   private readonly operations = new Set<Activity>();
   private readonly deviceQueue = new Serial();
   private readonly settling = new Map<Owner, Promise<Reply>>();
-  private last?: Activity;
+  // Retain the last operation only while its ROOT or a desktop Cell still runs.
+  private readonly tasks = new Map<string, Activity>();
 
   constructor(private readonly device: ComputerDevice, private readonly ui: ComputerUI) {
     device.onLoss = () => this.loss();
@@ -129,9 +130,16 @@ export class ComputerController {
     this.interrupted.delete(sessionId);
     if (this.control !== 'user') return;
     // New operations still join outstanding physical cleanup before dispatch.
+    this.tasks.clear();
     this.control = 'agent';
     this.notice = '';
     this.publish();
+  }
+
+  desktopIdle(sessionId: string) {
+    // Presentation only. The selection and any outstanding releases have
+    // their own lifetimes, including when another ROOT is still working.
+    if (this.tasks.delete(sessionId)) this.publish();
   }
 
   private paused(sessionId: string) {
@@ -149,7 +157,7 @@ export class ComputerController {
   takeOver() {
     if (this.control === 'user' || this.lost) return;
     this.control = 'user';
-    this.notice = '本轮已暂停，发送下一轮消息后自动恢复。';
+    this.notice = '';
     this.invalidate('takeover');
   }
 
@@ -159,7 +167,7 @@ export class ComputerController {
   // transfers control to the user and requires an explicit return.
   private invalidate(reason: string) {
     if (this.lost) return;
-    this.last = undefined;
+    if (reason !== 'takeover') this.tasks.clear();
     for (const owner of this.owners.values()) {
       if (this.control === 'user') this.interrupted.add(owner.sessionId);
       if (!owner.abort.signal.aborted) this.retire(owner, reason);
@@ -194,7 +202,8 @@ export class ComputerController {
     const owners = [...this.owners.values(), ...this.settling.keys()];
     const active = Array.from(this.operations);
     this.ui.render({platform:this.device.platform, supported:!!this.device.backend && !this.lost, connected:this.connected,
-      control:this.control, running:active.length > 0, activity:active.find(item => actions.has(item.method)) ?? active.at(-1) ?? this.last,
+      control:this.control, running:active.length > 0,
+      activity:active.find(item => actions.has(item.method)) ?? active.at(-1) ?? Array.from(this.tasks.values()).at(-1),
       held:owners.flatMap(owner => owner.held), notice:this.settling.size && !this.lost ? '正在确认输入释放结果…' : this.notice,
       cleaning:this.settling.size > 0});
   }
@@ -216,7 +225,7 @@ export class ComputerController {
     owner.abort.abort();
     owner.windows.clear();
     this.owners.delete(sessionId);
-    if (this.last?.sessionId === sessionId) this.last = undefined;
+    if (reason !== 'takeover') this.tasks.delete(sessionId);
     if (reason && this.connected) this.ui.stop(sessionId, reason);
     const closing = this.cleanup(owner, request ?? {...this.ids(owner), method:'closeSession', data:{}});
     this.settling.set(owner, closing);
@@ -343,7 +352,10 @@ export class ComputerController {
     const {method, data, sessionId} = request;
     if (method === 'status') return this.status(request, cancel);
     if (cleanup.has(method)) {
-      if (method === 'closeSession') this.interrupted.delete(sessionId);
+      if (method === 'closeSession') {
+        this.interrupted.delete(sessionId);
+        this.desktopIdle(sessionId);
+      }
       // An explicit release racing a Stop joins the original cleanup instead
       // of reporting an empty set merely because the owner has been revoked.
       for (const [retiring, result] of this.settling) {
@@ -354,7 +366,7 @@ export class ComputerController {
       const result = await this.cleanup(owner, request);
       if (owner?.abort.signal.aborted && !owner.held.length && result.ok && this.owners.get(sessionId) === owner) {
         this.owners.delete(sessionId);
-        this.notice = '已确认释放，下一轮消息将自动恢复桌面操作。';
+        this.notice = '';
       }
       this.publish();
       return result;
@@ -387,7 +399,7 @@ export class ComputerController {
     const route = routeFor(request);
     if (route !== undefined && route !== 'direct' && route !== 'system') return failure('invalid_argument', '无效的输入路线。');
     const win = windowKey(data.window);
-    const title = win && instance && (owner.windows.get(instance.pid)?.get(win) || String((data.target as Reply)?.windowId));
+    const title = () => win && instance ? owner.windows.get(instance.pid)?.get(win) ?? '' : undefined;
     if (method !== 'apps' && method !== 'actionSchema') {
       const backend = this.device.backend;
       if (!backend?.validApp(app) || (method !== 'launch'
@@ -406,12 +418,16 @@ export class ComputerController {
             || (route && h.route !== route))) return conflict();
         }
       }
-      const activity = {sessionId, method, app:app?.name, window:title, route};
+      const activity = {sessionId, method, app:app?.name, window:title(), route};
+      this.tasks.delete(sessionId);
+      this.tasks.set(sessionId, activity);
       this.operations.add(activity);
       this.publish();
       try {
         const result = await this.native(owner, request, signal);
-        if (!signal.aborted && this.control === 'agent') this.last = activity;
+        if (!signal.aborted && this.tasks.get(sessionId) === activity) {
+          this.tasks.set(sessionId, {...activity, window:title()});
+        }
         return result;
       } finally { this.operations.delete(activity); this.publish(); }
     };

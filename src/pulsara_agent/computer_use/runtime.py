@@ -11,6 +11,8 @@ import asyncio
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
+from jsonschema import ValidationError
+
 from pulsara_agent.conversation_kernel.execution_watchdogs import (
     KernelExecutionDeadlineFactory,
 )
@@ -52,6 +54,7 @@ class ComputerRuntime:
         image_validator: HostPromptImageValidator | None = None,
         code_mode: CodeModeHost | None = None,
         deadline_factory: KernelExecutionDeadlineFactory | None = None,
+        root_active: Callable[[], bool] = lambda: False,
     ):
         self.session_id = session_id
         self.host = host
@@ -69,9 +72,22 @@ class ComputerRuntime:
         self._unsubscribe: Callable[[], None] | None = None
         self._closed = False
         self._turn_interrupted = False
+        self._root_active = root_active
+        self._desktop_active = False
         # Serializes changes of implicit target with dispatch for this session.
         # Read-only waits, handoff, stop and physical release never acquire it.
         self._dispatch = asyncio.Lock()
+
+    def report_idle_if_settled(self) -> None:
+        # A model call, plan continuation or an outstanding desktop Cell can
+        # still continue the task. Unrelated background Cells do not keep it alive.
+        if not self._desktop_active or self._root_active():
+            return
+        if any(cell.used_desktop for cell in self._cells.values()):
+            return
+        self._desktop_active = False
+        if self.host is not None:
+            self.host.desktop_idle(self.session_id)
 
     def human_turn_started(self) -> None:
         # A Cell launched after the stop may still be waiting to make its
@@ -241,6 +257,7 @@ class ComputerRuntime:
 
     async def cell_finished(self, cell_id: str, *, success: bool) -> str | None:
         cell = self._cells.pop(cell_id, None)
+        self.report_idle_if_settled()
         if cell and cell.retained_bytes and self.code_mode:
             await self.code_mode.release_data(cell_id, cell.retained_bytes)
         if not success and (call_id := self._hold_calls.get(cell_id)):
@@ -277,10 +294,10 @@ class ComputerRuntime:
             return Problem("需要当前 ROOT 会话的有效 Code Mode Cell。").result()
         try:
             method, args = validate_call(dict(arguments))
-        except ValueError as exc:
+        except ValidationError as exc:
             if arguments.get("method") == "select":
                 self.select_failed(cell.cell_id)
-            return Problem(str(exc)).result()
+            return Problem(f"{exc.json_path}: {exc.message}").result()
 
         from .operations import execute
 
@@ -528,6 +545,8 @@ class Call:
             if owner._unsubscribe is None:
                 owner._unsubscribe = owner.host.subscribe_stop(owner._on_stop)
             owner._last_call = self.cell.cell_id, self.call_id
+            if method not in {"status", "releaseAll", "up", "forget", "closeSession"}:
+                self.cell.used_desktop = owner._desktop_active = True
             reply = await owner.host.request(
                 session_id=owner.session_id,
                 cell_id=self.cell.cell_id,

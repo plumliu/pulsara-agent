@@ -5,6 +5,7 @@ import os from 'node:os';
 import { BundledPostgres } from './postgres';
 import { PythonRuntime } from './runtime';
 import { ComputerControls } from './computer-controls';
+import { ComputerHelper } from './computer-helper';
 import { systemPermissions } from './system-permissions';
 import { hostPlatform } from './computer-platform';
 import { UiPreferences } from './ui-preferences';
@@ -66,13 +67,23 @@ let runtime: PythonRuntime;
 // Always the physical host's resources, including when the kernel runs in WSL.
 const permissions = systemPermissions(hostPlatform(process.platform), hostResourcesRoot, app.isPackaged, url => shell.openExternal(url));
 const computer = new ComputerControls({Menu,nativeImage,powerMonitor,Tray},
-  hostResourcesRoot, app.isPackaged, desktopIcon,
+  new ComputerHelper(hostResourcesRoot, app.isPackaged), desktopIcon,
   (sessionId,reason) => runtime.stopComputer(sessionId,reason),
   (sessionId, id) => {
     const page = window?.webContents;
     if (origin && page && !page.isDestroyed() && page.getURL() === origin + '/') {
       page.send('desktop:permission-required', sessionId, id);
     }
+  }, async sessionId => {
+    // Query the operating ROOT, even when a different tab is visible. Use
+    // the workbench's own session so the Windows certificate pin also applies.
+    const page = window?.webContents;
+    if (!origin || !page || page.isDestroyed()) return;
+    const response = await page.session.fetch(origin + '/api/sessions/' + encodeURIComponent(sessionId),
+      {redirect:'error', cache:'no-store'});
+    if (!response.ok) return;
+    const {session} = await response.json() as {session?: {id:string; title:string}};
+    if (session?.id === sessionId && typeof session.title === 'string') return session.title;
   });
 function configureRuntime(interopHelper?: string) {
   postgres = new BundledPostgres(wslTarget

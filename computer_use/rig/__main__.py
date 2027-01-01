@@ -281,6 +281,12 @@ async def windows(d):
     for row in rows:
         d.select(row)
         observation, tree = await d.observe()
+        # Both ordinary sibling windows must survive the native observation.
+        # The runtime compares their identities across samples, never titles.
+        assert all(
+            any(candidate["ref"] == known["ref"] for candidate in tree["windows"])
+            for known in rows
+        )
         card = one(n for n in tree["nodes"] if n.get("identifier") == "card")["value"]
         bindings[card] = d.scope, ref(observation, tree, "entry")
         if tree["focusedWindow"] != row["ref"]:

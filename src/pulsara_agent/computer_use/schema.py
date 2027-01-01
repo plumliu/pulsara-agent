@@ -7,8 +7,10 @@ does not prove live ownership, platform support or permission to dispatch.
 from __future__ import annotations
 
 from copy import deepcopy
+from itertools import groupby
+import json
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 from pulsara_agent.identity import ID_PAYLOAD_PATTERN, IdentityKind
 from pulsara_agent.primitives.name_suggestion import suggest_name
@@ -401,26 +403,365 @@ def computer_parameters_schema() -> dict:
 _VALIDATOR = Draft202012Validator(computer_parameters_schema())
 
 
-def _selector_hint(method: str, selector: object) -> str:
-    # Describe accepted forms without quoting any user-supplied fields.
-    if method == "select":
-        return (
-            "直接传窗口的 part.value.target 或 {windowId}，不要再包 {target}。"
-            "按应用选窗用 select({app:{path}})、select({app:{appId}}) 或 select({app:{instanceId}})。"
+def _down_signature(value: dict) -> dict | None:
+    keys = value.keys() & {"key", "button"}
+    if len(keys) == 1:
+        return next(
+            branch
+            for branch in _SIGNATURES["down"]["anyOf"]
+            if keys <= branch["prefixItems"][0]["properties"].keys()
         )
+    return None
+
+
+def _specific(error: ValidationError) -> ValidationError:
+    """Follow the validator's failed alternatives, never re-validate or repair input.
+
+    Ignore mismatched types and discriminators, prefer the shape with the
+    fewest unrelated keys, then missing fields. Locator and delta anyOf clauses
+    constrain one object, so their individual required errors are misleading.
+    """
+    if error.validator != "anyOf" or "properties" in error.schema:
+        return error
+    # Overloaded positional arguments have a discriminator in the first
+    # argument. A bad mouse option should never produce a keyboard diagnosis.
+    if error.schema == _SIGNATURES["down"]:
+        if not error.instance or not isinstance(error.instance[0], dict):
+            return error
+        signature = _down_signature(error.instance[0])
+        for child in error.context:
+            if error.validator_value[child.schema_path[0]] == signature:
+                return _specific(child)
+        return error
+    choices = []
+    for _, group in groupby(error.context, key=lambda e: e.schema_path[0]):
+        errors = list(group)
+        if any(
+            (not e.path and e.validator == "type")
+            or (e.validator == "const" and tuple(e.path) in {("kind",), ("scope",)})
+            for e in errors
+        ):
+            continue
+        extra = next(
+            (e for e in errors if not e.path and e.validator == "additionalProperties"),
+            None,
+        )
+        unknown = 0
+        if extra:
+            fields = extra.schema["properties"]
+            unknown = len(extra.instance.keys() - fields.keys())
+            if unknown == len(extra.instance) and not suggest_name(
+                next(iter(extra.instance)), fields
+            ):
+                continue
+        first = _specific(extra if extra is not None else errors[0])
+        if (
+            first.validator == "anyOf"
+            and not first.schema.get("properties")
+            and first.absolute_path == error.absolute_path
+        ):
+            continue
+        missing = sum(not e.path and e.validator == "required" for e in errors)
+        choices.append(((unknown, missing), first))
+    if not choices:
+        return error
+    rank, best = min(choices, key=lambda pair: pair[0])
+    for other_rank, other in choices:
+        if other_rank == rank and (
+            other.absolute_path != best.absolute_path
+            or other.validator != best.validator
+            or other.validator_value != best.validator_value
+            or (
+                best.validator == "additionalProperties" and other.schema != best.schema
+            )
+        ):
+            return error
+    return best
+
+
+_WINDOW_CAPTURE_HINT = (
+    "应用范围不能截图。请用 select({windowId}, {screenshot:true}) 选择具体窗口。"
+)
+
+
+def _app_scope(target: dict) -> bool:
+    return target.get("scope") == "app" or target.get("kind") == "DESKTOP_APP"
+
+
+def _argument_hint(
+    method: str, index: int, value: dict
+) -> tuple[tuple[str | int, ...], str] | None:
+    """Explain boundary mistakes that cannot be attributed to one union branch."""
+    path = ("args", index)
+    spec = _down_signature(value) if method == "down" else _SIGNATURES[method]
+    signature = spec.get("prefixItems", []) if spec else []
+    if index < len(signature) - 1:
+        options = signature[-1]
+        if "$ref" in options:
+            options = _DEFS[options["$ref"].split("/")[-1]]
+        moved = [key for key in options.get("properties", {}) if key in value]
+        if moved:
+            if (
+                method == "select"
+                and "screenshot" in moved
+                and value["screenshot"] is not False
+                and _app_scope(value)
+            ):
+                return (*path, "screenshot"), _WINDOW_CAPTURE_HINT
+            example = ""
+            if method == "select":
+                selector = "{windowId}" if "windowId" in value else "target"
+                fields = (
+                    "screenshot:true"
+                    if moved == ["screenshot"] and value["screenshot"] is True
+                    else ", ".join(moved)
+                )
+                example = f"例如 select({selector}, {{{fields}}})。"
+            if method == "waitFor":
+                example = "用 waitFor(condition, {timeoutMs})。"
+            return (*path, moved[0]), (
+                f"{'、'.join(moved)} 应放在第 {len(signature)} 个参数 $.args[{len(signature) - 1}]。{example}"
+            )
+    if method == "observe":
+        for key in ("target", "windowId", "instanceId", "app", "window", "scope"):
+            if key in value:
+                return (
+                    (*path, key),
+                    "observe(options) 读取当前选择。切换目标并读取请用 select(target, options)。",
+                )
+    if index or method not in {"select", "windows", "launch"}:
+        return None
+    if method != "select":
+        if "windowId" in value or value.get("kind") == "DESKTOP_WINDOW":
+            return (
+                (*path, "windowId" if "windowId" in value else "kind"),
+                f"窗口 target 用于 select(target)。指定应用实例用 {method}({{instanceId}})。",
+            )
+        if "app" in value or "target" in value:
+            return (
+                (*path, "app" if "app" in value else "target"),
+                f"直接传应用全名、{{path}}、{{appId}}、{{platformId}}、{{instanceId}} 或应用 target 给 {method}。",
+            )
+        return None
+    if "target" in value:
+        return (*path, "target"), "直接传 select(part.value.target)，无需再包一层。"
+    if "windowId" in value and "app" in value:
+        return (
+            (*path, "windowId"),
+            "已有窗口 ID 时只用 select({windowId})。按应用筛选窗口用 select({app,window})。",
+        )
+    if {"windowId", "instanceId"} <= value.keys() and "kind" not in value:
+        return (
+            (*path, "kind"),
+            "请直接用 select(part.value.target) 保留完整身份，或只用 select({windowId})。",
+        )
+    if "kind" in value:
+        kind = value["kind"]
+        if kind not in ("DESKTOP_APP", "DESKTOP_WINDOW"):
+            return (*path, "kind"), "请原样传 DESKTOP_APP 或 DESKTOP_WINDOW 的 target。"
+        if kind == "DESKTOP_APP" and "windowId" in value:
+            return (
+                (*path, "windowId"),
+                "应用 target 不带窗口。选具体窗口用 select({windowId})。",
+            )
+    elif "windowId" not in value and "app" not in value:
+        for key in ("path", "platformId", "appId", "instanceId"):
+            if key in value:
+                return (
+                    (*path, key),
+                    f"应用条件放在 app 中，用 select({{app:{{{key}}}}})。",
+                )
+    if "scope" in value and value["scope"] not in ("window", "app"):
+        return (*path, "scope"), '请选择 "app" 或 "window"。默认按窗口选择。'
+    if value.get("scope") == "app" and "window" in value:
+        return (
+            (*path, "window"),
+            'scope:"app" 不能筛选窗口。选窗用 select({app,window})。',
+        )
+    return None
+
+
+def _diagnostic(
+    error: ValidationError, arguments: dict
+) -> tuple[tuple[str | int, ...], str]:
+    # Identify fields and positions without echoing values. The validator's
+    # default message can include an entire document or pasted text.
+    method = arguments.get("method")
+    if tuple(error.path) == ("method",):
+        hint = (
+            suggest_name(method, COMPUTER_METHODS) if isinstance(method, str) else None
+        )
+        return (
+            tuple(error.absolute_path),
+            f"未知方法。请检查是否要用 {hint}。"
+            if hint
+            else "请使用已声明的 computer 方法。",
+        )
+    error = _specific(error)
+    path = tuple(error.absolute_path)
+    if len(path) == 2 and path[0] == "args" and isinstance(error.instance, dict):
+        if hint := _argument_hint(method, path[1], error.instance):
+            return hint
     if (
-        method == "windows"
-        and isinstance(selector, dict)
-        and ("windowId" in selector or selector.get("kind") == "DESKTOP_WINDOW")
+        path[-1:] == ("app",)
+        and isinstance(error.instance, dict)
+        and "windowId" in error.instance
     ):
         return (
-            "窗口 target 用于 select(target)。列出当前已选实例的窗口用 windows()，"
-            "指定实例用 windows({instanceId})。"
-        )
-    return (
-        f"computer.{method} 直接接收应用全名、{{path}}、{{appId}}、{{platformId}}、"
-        "{instanceId} 或实例的 DESKTOP_APP target，不要再包 {target}。"
-    )
+            *path,
+            "windowId",
+        ), "app 接收应用条件。选窗用 select({windowId})，指定实例用 app:{instanceId}。"
+    rule, expected = error.validator, error.validator_value
+    value = error.instance
+    if rule == "required":
+        missing = [k for k in expected if k not in value]
+        field = missing[0]
+        if field == "screenshot":
+            return (
+                (*path, "screenshot"),
+                "tree:false 时请同时请求 screenshot:true，或保留控件树。",
+            )
+        if method == "select" and value.get("kind") == "DESKTOP_WINDOW":
+            return (
+                (*path, field),
+                f"完整窗口 target 缺少 {'、'.join(missing)}。直接传 part.value.target，或只用 select({{windowId}})。",
+            )
+        if field == "observationId" and "index" in value:
+            return (
+                (*path, "observationId"),
+                "显式引用需 {observationId,index}。使用当前树时可直接传正整数序号。",
+            )
+        if field == "observationId" and "pixel" in value:
+            return (
+                (*path, "observationId"),
+                "需要截图的 observationId。使用当前截图时可直接传 [x,y]。",
+            )
+        return (*path, field), f"缺少必填字段 {'、'.join(missing)}。"
+    if rule == "additionalProperties":
+        fields = error.schema["properties"]
+        key = next(k for k in value if k not in fields)
+        selector = method == "select" and path == ("args", 0)
+        if key.isprintable():
+            path = (*path, key)
+        if selector:
+            if suggestion := suggest_name(key, _REGION["properties"]):
+                return (
+                    path,
+                    f"选择器不接受此字段。若要使用 {suggestion}，请放入第二个参数 $.args[1]。",
+                )
+        if suggestion := suggest_name(key, fields):
+            return path, f"存在未知字段。请检查是否要用 {suggestion}。"
+        return path, "存在多余字段。可用字段为 " + "、".join(fields) + "。"
+    if rule in ("minItems", "maxItems"):
+        if path == ("args",):
+            if method == "waitFor" and len(value) == 1:
+                return ("args", 1), "缺少等待选项。用 waitFor(condition, {timeoutMs})。"
+            position = len(value) if rule == "minItems" else expected
+            if rule == "maxItems":
+                return (
+                    (*path, position),
+                    f"多余的位置参数。该方法最多接受 {expected} 个参数。",
+                )
+            item = error.schema["prefixItems"][position]
+            if item == _SIGNATURES["up"]["prefixItems"][0]:
+                return ("args", 0), "请单独传 {key} 或 {button}。"
+            if item == _SIGNATURES["move"]["prefixItems"][0]:
+                return ("args", 0), "请传控件、坐标或相对位移 {by:[dx,dy]}。"
+            if item == _DELTA:
+                return ("args", 1), "请传滚动增量 {x,y}，至少有一项为非零整数。"
+            shape = item.get("$ref", "").split("/")[-1] or item.get("type", "")
+            return (
+                (*path, position),
+                f"缺少第 {position + 1} 个参数，需要 {shape}。",
+            )
+        return path, "请传恰好两个坐标 [x,y]。"
+    if rule == "anyOf":
+        if "properties" in error.schema:
+            if method == "scroll" and path == ("args", 1):
+                return path, "滚动增量 x、y 至少有一项为非零整数。"
+            return (
+                path,
+                "请提供有效定位条件，例如 {role} 或 {contains}。within 仅限定范围。",
+            )
+        if error.schema == _DEFS["AppSelector"]:
+            return (
+                path,
+                "应用选择器请用全名、一个应用条件 {path}、{appId}、{platformId}、{instanceId} 或完整应用 target。",
+            )
+        if error.schema == _DEFS["Selector"]:
+            return (
+                path,
+                "选窗用 select({windowId})、select(part.value.target) 或 select({app,window})。",
+            )
+        if error.schema == _DEFS["Condition"]:
+            return (
+                path,
+                "只传一种等待条件，使用 element、window、foreground 或 changed 与 field、since。",
+            )
+        if error.schema == _DEFS["WritableValue"]:
+            return path, "请传标量、{x,y}、{width,height} 或 {location,length}。"
+        if path[-1] == "screenshot":
+            return path, "请传布尔值或截图选项 {crop,maxWidth,maxHeight}。"
+        if error.schema == _DEFS["Point"]:
+            return (
+                path,
+                "请用截图像素 [x,y]、{pixel:[x,y],observationId} 或整窗千分坐标 {normalized:[x,y]}。",
+            )
+        if error.schema in (_DEFS["Hit"], _SIGNATURES["move"]["prefixItems"][0]):
+            relative = " 相对移动可用 {by:[dx,dy]}。" if method == "move" else ""
+            return (
+                path,
+                "单独传控件序号、{observationId,index}、定位条件或坐标 [x,y]，勿混用。"
+                + relative,
+            )
+        if error.schema in (_SIGNATURES["down"], _SIGNATURES["up"]["prefixItems"][0]):
+            return ("args", 0), "请单独传 {key} 或 {button}。"
+        return path, "请用正整数序号、{observationId,index} 或定位条件，勿混用。"
+    if rule == "not":
+        if path[-1] == "screenshot":
+            return path, "tree:false 时请启用截图或保留控件树。"
+        if "root" in expected.get("required", []):
+            return (*path, "screenshot", "crop"), "root 和截图 crop 只能指定一个。"
+        if "name" in expected.get("required", []):
+            return path, "name 和 contains 只能指定一个。"
+        return path, "请传单个按键，不含空白和组合键分隔符。"
+    if "maxLength" in error.schema:
+        source = {
+            "windowId": "windows() 的窗口 target",
+            "foreground": "windows() 的窗口 target",
+            "instanceId": "应用或窗口 target",
+            "appId": "apps() 的安装项",
+        }.get(path[-1], "原观察的 meta.observationId")
+        return path, f"ID 种类或格式不符。请从{source}原样复制完整 ID。"
+    if rule == "pattern":
+        return path, "请使用桌面宿主上的绝对路径。" if path[
+            -1
+        ] == "path" else "请输入非空白字符串。"
+    if rule == "enum" and isinstance(value, str):
+        if hint := suggest_name(value, [k for k in expected if isinstance(k, str)]):
+            return path, f"请检查大小写和拼写，是否要用 {hint}。"
+    if rule == "enum" and path[-1] == "role":
+        return path, "请使用标准 role，原生角色名请用 nativeRole。"
+    if rule == "const" and method == "click" and path[-1] == "button":
+        return path, '双击仅支持 "left"。其他按键请用单击。'
+    if rule in {"const", "enum"}:
+        values = expected if rule == "enum" else [expected]
+        return path, "请使用 " + "、".join(json.dumps(v) for v in values) + "。"
+    if rule == "type":
+        types = expected if isinstance(expected, list) else [expected]
+        return path, "需要 " + " 或 ".join(types) + " 类型。"
+    if rule == "uniqueItems":
+        return path, "请移除重复项。"
+    if rule == "minProperties":
+        return path, "请至少指定一个状态，例如 {enabled:true}。"
+    if rule == "minLength":
+        return path, "请提供非空字符串。"
+    if rule == "minimum" and expected == 1 and error.schema == _POSITIVE:
+        return path, "请使用从 1 开始的正整数。"
+    operator = {"minimum": ">=", "maximum": "<=", "exclusiveMinimum": ">"}.get(rule)
+    if operator:
+        return path, f"数值须 {operator} {expected}。"
+    return path, f"请核对参数约束 {rule}。"
 
 
 def validate_call(arguments: dict) -> tuple[str, list]:
@@ -432,60 +773,62 @@ def validate_call(arguments: dict) -> tuple[str, list]:
     try:
         check_json(arguments, computer=True)
     except (CodeModeError, RecursionError) as exc:
-        raise ValueError(f"Invalid computer JSON arguments: {exc}") from exc
+        raise ValidationError(f"Invalid computer JSON arguments: {exc}") from exc
 
+    if not isinstance(arguments, dict):
+        raise ValidationError("computer 需要包含 method 和 args 的对象。")
     error = next(_VALIDATOR.iter_errors(arguments), None)
     if error is not None:
-        if tuple(error.path) == ("method",) and isinstance(arguments["method"], str):
-            hint = suggest_name(arguments["method"], COMPUTER_METHODS)
-            if hint:
-                raise ValueError(f"Unknown computer method. Did you mean {hint!r}?")
-        # jsonschema includes the offending value (sometimes the entire paste
-        # or argument list) in most messages. Report the constraint instead.
-        rule = error.validator
-        if tuple(error.path) == ("args", 0) and arguments["method"] in {
-            "windows",
-            "launch",
-            "select",
-        }:
-            detail = _selector_hint(arguments["method"], error.instance)
-        elif rule in {"required", "additionalProperties"}:
-            detail = error.message
-        elif rule in {"anyOf", "not"}:
-            detail = f"Check the argument form for computer.{arguments['method']}"
-        elif rule == "pattern":
-            detail = "Invalid string format"
-        else:
-            detail = f"Expected {rule}: {error.validator_value!r}"
-        raise ValueError(f"Invalid computer call at {error.json_path}: {detail}")
+        path, detail = _diagnostic(error, arguments)
+        method = arguments.get("method")
+        name = f"computer.{method}" if method in COMPUTER_METHODS else "computer"
+        raise ValidationError(f"{name} {detail}", path=path)
 
     method, args = arguments["method"], arguments["args"]
     if method == "select" and len(args) == 2 and isinstance(args[0], dict):
         target, options = args
-        app_scope = target.get("scope") == "app" or target.get("kind") == "DESKTOP_APP"
-        if app_scope and options.get("screenshot", False) is not False:
-            raise ValueError("A screenshot requires a window target")
+        if _app_scope(target) and options.get("screenshot", False) is not False:
+            raise ValidationError(
+                "computer.select " + _WINDOW_CAPTURE_HINT,
+                path=("args", 1, "screenshot"),
+            )
     if method == "waitFor" and "changed" in args[0]:
         locator, field = args[0]["changed"], args[0]["field"]
-        if (
-            field in locator
-            or field in locator.get("state", {})
-            or (field == "name" and "contains" in locator)
-        ):
-            raise ValueError("A changed field cannot be used to locate the element")
+        key = "contains" if field == "name" and "contains" in locator else field
+        if key in locator or field in locator.get("state", {}):
+            conflict = ("state", field) if field in _FLAGS else (key,)
+            raise ValidationError(
+                f"computer.waitFor 正在等待 {field} 变化，请用其他稳定属性定位。",
+                path=("args", 0, "changed", *conflict),
+            )
     if method == "pressKey":
         # Each modifier may occur only once (§6.2). Reject impossible chords
         # before allocating a substring for every delimiter.
         if args[0].count("+") > len(_MODIFIERS):
-            raise ValueError("Expected distinct modifiers followed by one key")
+            raise ValidationError(
+                "computer.pressKey 修饰键不能重复，最后保留一个按键，例如 primary+shift+s。",
+                path=("args", 0),
+            )
         *prefix, key = args[0].split("+")
-        modifiers = {part.lower() for part in prefix if part.isascii()}
         if (
             not key
-            or any(char.isspace() for char in key)
-            or len(modifiers) != len(prefix)
-            or not modifiers.issubset(_MODIFIERS)
+            or any(char.isspace() for char in args[0])
             or (prefix and key.isascii() and key.lower() in _MODIFIERS)
         ):
-            raise ValueError("Expected distinct modifiers followed by one key")
+            raise ValidationError(
+                "computer.pressKey 末尾需要一个主键，用 + 连接且不含空格。例如 primary+shift+s，加号键用 Plus。",
+                path=("args", 0),
+            )
+        if any(not part.isascii() or part.lower() not in _MODIFIERS for part in prefix):
+            raise ValidationError(
+                "computer.pressKey 主键前只能使用修饰键，可用修饰键为 "
+                + "、".join(_MODIFIERS)
+                + "。",
+                path=("args", 0),
+            )
+        if len(set(map(str.lower, prefix))) != len(prefix):
+            raise ValidationError(
+                "computer.pressKey 修饰键不能重复，大小写视为同一个键。",
+                path=("args", 0),
+            )
     return method, args

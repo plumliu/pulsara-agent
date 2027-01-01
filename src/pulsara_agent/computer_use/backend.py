@@ -18,6 +18,10 @@ if TYPE_CHECKING:
 
 
 class ComputerHost(Protocol):
+    def desktop_idle(self, session_id: str) -> None:
+        """End this ROOT's activity indicator without relinquishing its selection."""
+        ...
+
     def human_turn_started(self, session_id: str) -> None:
         """Notify the desktop of a new human ROOT turn without awaiting a reply."""
         ...

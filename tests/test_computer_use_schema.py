@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 import pytest
 
 from pulsara_agent.computer_use.schema import (
@@ -169,10 +169,10 @@ def test_descriptor_validates_every_signature_and_cannot_mutate_runtime():
         validator.validate({"method": method, "args": args})
         extra = {"method": method, "args": [*args, None]}
         assert not validator.is_valid(extra)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValidationError):
             validate_call(extra)
     schema["properties"]["method"]["enum"].append("raw")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError):
         validate_call({"method": "raw", "args": []})
 
 
@@ -294,15 +294,15 @@ def test_validate_call_preserves_input(method, args):
     ],
 )
 def test_invalid_positions_branches_and_domains(method, args):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError):
         validate_call({"method": method, "args": args})
 
 
 def test_diagnostics_identify_invalid_arguments_without_echoing_document_values():
     def diagnostic(method, args):
-        with pytest.raises(ValueError) as failure:
+        with pytest.raises(ValidationError) as failure:
             validate_call({"method": method, "args": args})
-        return failure.value.args
+        return failure.value.path, failure.value.message
 
     first, second = "first document", "second document"
     arity = diagnostic("paste", [first, {}, 1])
@@ -310,6 +310,67 @@ def test_diagnostics_identify_invalid_arguments_without_echoing_document_values(
     value = diagnostic("setValue", [3, {"text": first}])
     assert value == diagnostic("setValue", [3, {"text": second}])
     assert value != arity
+
+
+@pytest.mark.parametrize(
+    "method,args,location",
+    [
+        (
+            "select",
+            [{"kind": "DESKTOP_WINDOW", "windowId": _WINDOW}],
+            (0, "instanceId"),
+        ),
+        ("select", [{"windowId": _WINDOW, "screenshot": True}], (0, "screenshot")),
+        ("select", [{"app": _TARGET}], (0, "app", "windowId")),
+        (
+            "select",
+            [{"app": "Editor", "scope": "app"}, {"screenshot": True}],
+            (1, "screenshot"),
+        ),
+        ("observe", [_TARGET], (0, "windowId")),
+        ("windows", [_TARGET], (0, "windowId")),
+        ("select", [{"app": {"path": "relative"}}], (0, "app", "path")),
+        ("select", [{"app": "Editor", "window": {"modal": 1}}], (0, "window", "modal")),
+        (
+            "observe",
+            [{"root": 1, "screenshot": {"crop": _RECT}}],
+            (0, "screenshot", "crop"),
+        ),
+        (
+            "observe",
+            [{"screenshot": {"crop": {**_RECT, "width": 0}}}],
+            (0, "screenshot", "crop", "width"),
+        ),
+        ("find", [{"within": {"index": 1}}], (0, "within", "observationId")),
+        ("click", [{"normalized": [0, 1000]}], (0, "normalized", 1)),
+        ("click", [1, {"count": 2, "button": "right"}], (1, "button")),
+        ("down", [{"button": "left"}, {"repeat": True}], (1, "repeat")),
+        (
+            "down",
+            [{"key": "a"}, {"expectFocus": {"state": {"busy": None}}}],
+            (1, "expectFocus", "state", "busy"),
+        ),
+        ("drag", [1, {"role": "button", "durationMs": 50}], (1, "durationMs")),
+        ("waitFor", [{"element": _LOCATOR, "timeoutMs": 1}], (0, "timeoutMs")),
+        ("waitFor", [{"window": {}, "element": _LOCATOR}, _TIMEOUT], (0,)),
+        ("waitFor", [{"window": {}}], (1,)),
+        (
+            "waitFor",
+            [{"changed": _LOCATOR, "field": "enabled", "since": _SAMPLE}, _TIMEOUT],
+            (0, "changed", "state", "enabled"),
+        ),
+        ("paste", ["text", {}, 1], (2,)),
+    ],
+)
+def test_diagnostic_locates_the_invalid_argument_without_rewriting(
+    method, args, location
+):
+    call = {"method": method, "args": args}
+    original = deepcopy(call)
+    with pytest.raises(ValidationError) as rejected:
+        validate_call(call)
+    assert tuple(rejected.value.absolute_path) == ("args", *location)
+    assert call == original
 
 
 @pytest.mark.parametrize(
@@ -331,7 +392,7 @@ def test_diagnostics_identify_invalid_arguments_without_echoing_document_values(
     ],
 )
 def test_open_action_argument_still_requires_strict_json(value):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError):
         validate_call({"method": "perform", "args": [1, "AXValue.Set", value]})
 
 
@@ -347,5 +408,5 @@ def test_invalid_envelopes_and_cycles_never_dispatch():
         {"method": "raw", "args": []},
         {"method": "click", "args": [1], "__proto__": {}},
     ]:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValidationError):
             validate_call(call)

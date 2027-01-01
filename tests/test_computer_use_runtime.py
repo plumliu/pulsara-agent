@@ -46,7 +46,11 @@ class Desktop:
             "pointerMoved": False,
         }
         self.stop = None
+        self.idle = []
         self.runtime = ComputerRuntime(session_id=random_id("session"), host=self)
+
+    def desktop_idle(self, session_id):
+        self.idle.append(session_id)
 
     def human_turn_started(self, session_id):
         assert session_id == self.runtime.session_id
@@ -206,6 +210,26 @@ class Desktop:
     @property
     def count(self):
         return Counter(name for name, _ in self.calls)
+
+
+def test_only_cells_using_the_desktop_delay_idle_without_changing_selection():
+    async def run():
+        desk = Desktop()
+        first, second, other = desk.cell(), desk.cell(), desk.cell()
+        await desk.call(other, "status")
+        a, _ = await desk.discover(first)
+        await desk.discover(second)
+        await desk.call(first, "select", {"windowId": a})
+        desk.runtime.report_idle_if_settled()
+        await desk.runtime.cell_finished(first.cell_id, success=True)
+        assert not desk.idle
+        await desk.runtime.cell_finished(second.cell_id, success=False)
+        assert desk.idle == [desk.runtime.session_id]
+        assert desk.runtime.selection.target["windowId"] == a
+        await desk.runtime.cell_finished(other.cell_id, success=True)
+        assert desk.idle == [desk.runtime.session_id]
+
+    asyncio.run(run())
 
 
 def test_discovery_targets_are_reusable_and_only_known_window_ownership_is_inherited():
@@ -567,6 +591,94 @@ def test_new_receiver_is_selectable_without_retargeting_or_repeating_input(
         again = await desk.call(cell, "select", {"windowId": parent})
         assert all(part.type != "object" for part in again.content)
         assert desk.count[method] == 1
+
+    asyncio.run(run())
+
+
+def test_unfocused_nonmodal_candidate_between_observations_is_reusable_without_switching():
+    class Editor(Desktop):
+        async def request(self, **kwargs):
+            reply = await super().request(**kwargs)
+            if kwargs["method"] == "observe":
+                reply["windows"] = self.windows
+            return reply
+
+    async def run():
+        desk = Editor()
+        first = desk.cell()
+        parent, other = await desk.discover(first)
+        for row in desk.windows:
+            row["visible"] = True
+        selected = await desk.call(first, "select", {"windowId": parent})
+        assert all(p.type != "object" for p in selected.content)
+        cell = desk.cell(visible=first)
+        await desk.call(cell, "click", 4)
+        for i, properties in enumerate(
+            [
+                {},
+                {"visible": False},
+                {"minimized": True},
+                {"onCurrentDesktop": False},
+                {"parent": desk.windows[1]["ref"]},
+                {"parent": desk.windows[0]["ref"]},
+            ],
+            start=3,
+        ):
+            desk.windows.append(
+                {
+                    **desk.windows[1],
+                    "title": "",
+                    "ref": {**desk.windows[1]["ref"], "index": i},
+                    **properties,
+                }
+            )
+        before = desk.count
+        observed = await desk.call(cell, "observe", {"tree": "full"})
+        assert desk.count - before == {"observe": 1}
+        assert observed.public_fields["target"] == selected.public_fields["target"]
+        popup, child = [p.value for p in observed.content if p.type == "object"]
+        assert popup["parentId"] is None and not popup["modal"]
+        assert popup["target"]["windowId"] not in {parent, other}
+        assert child["parentId"] == parent
+        again = await desk.call(cell, "observe")
+        assert [p.value for p in again.content if p.type == "object"] == [child]
+        assert desk.runtime.selection.target["windowId"] == parent
+        bound = await desk.call(cell, "select", dict(popup["target"]))
+        assert bound.public_fields["target"] == popup["target"]
+        assert desk.count["click"] == 1
+
+    asyncio.run(run())
+
+
+def test_windows_warns_about_missing_selection_only_for_complete_matching_instance():
+    class Editor(Desktop):
+        async def request(self, **kwargs):
+            reply = await super().request(**kwargs)
+            if kwargs["method"] == "windows":
+                reply["complete"] = self.complete
+            return reply
+
+    async def run():
+        desk = Editor()
+        cell = desk.cell()
+        a, b = await desk.discover(cell)
+        await desk.call(cell, "select", {"windowId": a})
+        desk.windows.pop(0)
+        other = desk.runtime.inventory.app(
+            {"app": desk.app, "instances": [{**desk.instance, "pid": 202}]}
+        )["instances"][0]["target"]
+        unrelated = await desk.call(cell, "windows", other)
+        assert [p.type for p in unrelated.content] == ["object"]
+        desk.complete = False
+        partial = await desk.call(cell, "windows")
+        assert not partial.public_fields["meta"]["complete"]
+        assert [p.type for p in partial.content] == ["object"]
+        desk.complete = True
+        full = await desk.call(cell, "windows")
+        assert full.public_fields == {"meta": {"complete": True}}
+        assert [p.type for p in full.content] == ["object", "text"]
+        assert full.content[0].value["target"]["windowId"] == b
+        assert desk.runtime.selection.target["windowId"] == a
 
     asyncio.run(run())
 

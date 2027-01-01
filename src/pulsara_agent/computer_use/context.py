@@ -26,6 +26,7 @@ class Snapshot:
     previous: dict[int, int] = field(default_factory=dict)
     frame: dict | None = None
     image: LLMImagePart | None = None
+    visible_windows: frozenset[str] | None = None
 
     def retained_bytes(self) -> int:
         # Use the same UTF-8 data measure as Code Mode. Immutable PNG bytes
@@ -38,6 +39,7 @@ class Snapshot:
             self.previous,
             tuple(self.partial_actions),
             self.frame,
+            tuple(self.visible_windows) if self.visible_windows is not None else None,
         )
         encoded = json.dumps(
             data, ensure_ascii=False, allow_nan=False, separators=(",", ":")
@@ -77,6 +79,7 @@ class Cell:
     selection: Selection | None
     evidence: CellEvidence
     confirmed: bool = False
+    used_desktop: bool = False
     failed_select: bool = False
     current: Snapshot | None = None
     baseline: Snapshot | None = None

@@ -341,6 +341,10 @@ class _Desktop:
         self.bounds = {"x": 0, "y": 0, "width": 7, "height": 5}
         self.calls = []
         self.human_turns = []
+        self.idle = []
+
+    def desktop_idle(self, session_id):
+        self.idle.append(session_id)
 
     def human_turn_started(self, session_id):
         self.human_turns.append(session_id)
@@ -412,6 +416,63 @@ class _Desktop:
         if method in ("forget", "closeSession"):
             return {"ok": True}
         raise AssertionError(method)
+
+
+@pytest.mark.postgres
+def test_desktop_indicator_survives_model_thinking_and_ends_with_root(
+    tmp_path, monkeypatch, stage2_migrated_postgres_database
+):
+    async def scenario():
+        desktop = _Desktop(partial=False)
+        thinking, finish = asyncio.Event(), asyncio.Event()
+
+        async def stream(request):
+            if len(model.requests) == 1:
+                events = _tool_call(
+                    "exec_cell",
+                    random_id("call"),
+                    {
+                        "code": 'return (await computer.windows("Fixture")).content',
+                        "yield_time_ms": 30000,
+                    },
+                )
+            else:
+                thinking.set()
+                await finish.wait()
+                events = _text("done")
+            for event in events:
+                yield event
+
+        model = CallbackScriptedKernelModel(stream)
+        monkeypatch.setenv("PULSARA_HOME", str(tmp_path / "home"))
+        core, session = await _open_test_session(
+            tmp_path=tmp_path,
+            monkeypatch=monkeypatch,
+            model=model,
+            computer_host=desktop,
+            postgres_dsn=stage2_migrated_postgres_database.runtime_dsn,
+        )
+        try:
+            running = asyncio.create_task(
+                session.run_turn(
+                    PromptContent.text("List windows"), requested_permission_mode=BYPASS
+                )
+            )
+            await asyncio.wait_for(thinking.wait(), 30)
+            assert any(method == "windows" for _, _, method, _ in desktop.calls)
+            assert not desktop.idle
+            finish.set()
+            await running
+            assert desktop.idle == [session.session_id]
+            await session.run_turn(
+                PromptContent.text("Thanks"), requested_permission_mode=BYPASS
+            )
+            assert desktop.idle == [session.session_id]
+        finally:
+            finish.set()
+            await core.shutdown()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.postgres

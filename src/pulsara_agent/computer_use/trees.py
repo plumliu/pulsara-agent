@@ -228,8 +228,17 @@ def _rect(bounds: dict) -> str:
 
 def _describe(node: dict, *, details: bool, show_window: bool) -> str:
     role, name = node["role"], node["name"]
-    parts = [role, quote_text(name) if name is not None else "name=?"]
-    if "value" in node:
+    label = quote_text(name) if name is not None else "name=?"
+    if role == "comboBox" and name is not None:
+        label = f"name={label}"
+    parts = [role, label]
+    if (
+        role == "comboBox"
+        and node.get("value") is None
+        and not node["state"].get("secure")
+    ):
+        parts.append("value=?")
+    elif "value" in node:
         value = node["value"]
         if not (role == "text" and value and value == name):
             parts.append(f"value={_literal(value)}")

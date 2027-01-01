@@ -3,8 +3,10 @@
 [Computer Use](../SKILL.md) · [Types and result fields](types.md)
 
 Select a unique verified match. Never guess from foreground or list order.
-Read a window’s title and target from `part.value`. A parent screenshot can omit
-a dialog. Select its own target to interact with it.
+Read the title and target from `part.value`. Independent popups can be absent
+from the parent image. Check candidate windows in the observation or `windows()`
+before repeating an action. Use `select(part.value.target, {screenshot:true})`
+to inspect one. A closed popup never switches the selection back to its parent.
 
 `select` accepts a returned target, an exact running app name for one window,
 `{app:"Editor",window:{title:"Draft"}}`, `{windowId}`, or `{app:"Editor",scope:"app"}`

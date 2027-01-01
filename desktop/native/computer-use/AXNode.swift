@@ -79,6 +79,7 @@ extension AXKind {
       ]
     }
     if isWindow { names.append(kAXMinimizedAttribute) }
+    if standardRole() == "comboBox" { names.append(kAXSelectedChildrenAttribute) }
     if systemButton { names.append(kAXRoleDescriptionAttribute) }
     if role == kAXRowRole { names.append(kAXDisclosingAttribute) }
     if ["table", "tree", "list"].contains(standardRole()) {
@@ -172,7 +173,7 @@ struct AXNode {
   // A title element is a second reference. Resolve it only for a same-window,
   // non-protected static label, never by following arbitrary AX references.
   func label(for element: AXUIElement, pid: pid_t) -> String? {
-    if kind.secure || name() != nil { return nil }
+    if kind.secure || (kind.standardRole() != "comboBox" && name() != nil) { return nil }
     guard let label = axAsElement(values[kAXTitleUIElementAttribute]),
       axHasPID(label, pid),
       let owner = try? axEnclosingWindow(element, pid: pid),
@@ -206,7 +207,8 @@ struct AXNode {
   func project(
     index: Int, parent: Int?, parentRole: String?, window: JSON?, frame: CGRect?,
     focused: Bool?, visible: Bool?, details: Bool, label: String? = nil,
-    valueWritable: Bool? = nil, selectionWritable: Bool? = nil
+    valueWritable: Bool? = nil, selectionWritable: Bool? = nil,
+    selectedByParent: Bool = false
   ) -> JSON {
     let role = kind.standardRole(parent: parentRole)
     var state: JSON = ["secure": kind.secure]
@@ -233,17 +235,20 @@ struct AXNode {
       row["subrole"] = kind.subrole
     }
     if !kind.secure {
-      if let label = name() ?? label ?? (values[kAXRoleDescriptionAttribute] as? String)
+      // A popup's title may describe an option rather than the associated label.
+      let comboLabel = role == "comboBox" && label?.isEmpty == false ? label : nil
+      if let label = comboLabel ?? name() ?? label ?? (values[kAXRoleDescriptionAttribute] as? String)
         ?? values[kAXTitleAttribute] as? String
       {
         row["name"] = label
       }
       // A failed higher-priority attribute can change the accessible name.
-      if failed.contains(kAXTitleAttribute)
-        || (failed.contains(kAXDescriptionAttribute) && (values[kAXTitleAttribute] as? String ?? "").isEmpty)
+      if comboLabel == nil && (failed.contains(kAXTitleAttribute)
+        || (failed.contains(kAXDescriptionAttribute) && (values[kAXTitleAttribute] as? String ?? "").isEmpty))
       { row["name"] = NSNull() }
       row["value"] = scalar
-      state["selected"] = flag(kAXSelectedAttribute)
+      let selected = flag(kAXSelectedAttribute)
+      state["selected"] = selectedByParent ? (selected == false ? nil : true) : selected
       state["expanded"] = flag(kAXExpandedAttribute) ?? flag(kAXDisclosingAttribute)
       state["busy"] = flag(kAXElementBusyAttribute)
       if ["checkBox", "radioButton", "switch", "tab"].contains(role),

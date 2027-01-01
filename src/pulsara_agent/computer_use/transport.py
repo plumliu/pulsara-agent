@@ -117,10 +117,16 @@ class DesktopComputerHost:
 
     def human_turn_started(self, session_id: str) -> None:
         # A turn belongs to the Kernel, never to a Cell or a pending RPC.
+        self._notify("computer-human-turn", session_id)
+
+    def desktop_idle(self, session_id: str) -> None:
+        self._notify("computer-idle", session_id)
+
+    def _notify(self, kind: str, session_id: str) -> None:
         try:
             self._send(
                 {
-                    "type": "computer-human-turn",
+                    "type": kind,
                     "sessionId": require_id(session_id, "session"),
                 }
             )

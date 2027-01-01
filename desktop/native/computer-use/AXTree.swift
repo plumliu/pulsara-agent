@@ -14,6 +14,7 @@ private struct AXVisit {
   let siblings: Int
   let window: AXWindowFrame?
   let visible: Bool?
+  var selectedByParent = false
 
   var location: String {
     if let parent { return "[\(parent)] child \(ordinal)" }
@@ -199,6 +200,10 @@ extension Driver {
     guard !children.isEmpty else { return [] }
     let visible = (try? axAttribute(visit.element, kAXVisibleChildrenAttribute) as? [AnyObject])
       .map { Set($0.compactMap(axAsElement)) }
+    // Compare identities only. Never traverse an indirect AXSelectedChildren
+    // reference or read a label outside the ordinary scoped traversal.
+    let selected = (node.values[kAXSelectedChildrenAttribute] as? [AnyObject])
+      .map { Set($0.compactMap(axAsElement)) }
     var next = [AXVisit]()
     for (offset, child) in children.enumerated() {
       guard let child else {
@@ -209,7 +214,8 @@ extension Driver {
         AXVisit(
           element: child, depth: visit.depth + 1, parent: index,
           ordinal: offset + 1, siblings: children.count, window: frame,
-          visible: visit.visible == false ? false : visible?.contains(child)))
+          visible: visit.visible == false ? false : visible?.contains(child),
+          selectedByParent: selected?.contains(child) == true))
     }
     return next
   }
@@ -237,7 +243,8 @@ extension Driver {
       window: frame?.ref, frame: frame?.frame, focused: focus.map { CFEqual($0, element) },
       visible: visit.visible, details: details, label: node.label(for: element, pid: target.pid),
       valueWritable: text ? axSettable(element, kAXValueAttribute) : nil,
-      selectionWritable: text ? axSettable(element, kAXSelectedTextRangeAttribute) : nil)
+      selectionWritable: text ? axSettable(element, kAXSelectedTextRangeAttribute) : nil,
+      selectedByParent: visit.selectedByParent)
     if details && !node.kind.secure {
       do {
         let actions = try actionList(element)

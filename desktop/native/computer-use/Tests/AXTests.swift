@@ -124,6 +124,26 @@ import Foundation
     !AXKind(role: kAXButtonRole).attributes(details: true).contains(kAXRoleDescriptionAttribute))
   let named = project(close, [kAXRoleDescriptionAttribute: "关闭按钮" as CFString])
   precondition(named["name"] as? String == "关闭按钮")
+  for role in [kAXPopUpButtonRole, kAXComboBoxRole] {
+    let combo = AXKind(role: role)
+    let title = [kAXTitleAttribute: "Previous" as CFTypeRef]
+    let unknown = project(combo, title)
+    precondition(unknown["name"] as? String == "Previous" && unknown["value"] == nil)
+    let field = AXNode(kind: combo, values: [
+      kAXTitleAttribute: "Previous" as CFString, kAXValueAttribute: "Edited" as CFString,
+    ]).project(index: 1, parent: nil, parentRole: nil, window: nil, frame: nil,
+      focused: nil, visible: nil, details: false, label: "Format")
+    precondition(field["name"] as? String == "Format" && field["value"] as? String == "Edited")
+    precondition((field["state"] as! JSON)["selected"] == nil)
+  }
+  for local in [nil, true, false] as [Bool?] {
+    let child = AXNode(kind: AXKind(role: kAXStaticTextRole),
+      values: local.map { [kAXSelectedAttribute: NSNumber(value: $0)] } ?? [:])
+    let item = child.project(index: 2, parent: 1, parentRole: "comboBox", window: nil,
+      frame: nil, focused: nil, visible: true, details: false, selectedByParent: true)
+    let selection = (item["state"] as! JSON)["selected"] as? Bool
+    precondition(selection == (local == false ? nil : true))
+  }
   for value in [0, 1, 2] {
     let toggle = project(AXKind(role: "AXCheckBox"), [kAXValueAttribute: NSNumber(value: value)])
     let checked = (toggle["state"] as! JSON)["checked"] as? Bool

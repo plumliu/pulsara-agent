@@ -701,6 +701,7 @@ class KernelHostSession(
         self._computer = ComputerRuntime(
             session_id=session_id,
             host=computer_host if root_session_id is None else None,
+            root_active=lambda: self._active_task is not None,
             image_validator=image_validator,
             code_mode=self._code_mode,
             deadline_factory=self._deadlines,

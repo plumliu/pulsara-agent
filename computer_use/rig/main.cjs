@@ -44,6 +44,7 @@ async function run() {
   });
   const transport = new ComputerTransport({
     humanTurnStarted: sessionId => device.humanTurnStarted(sessionId),
+    desktopIdle: sessionId => device.desktopIdle(sessionId),
     request: (request, signal) => policy.request(device, request, signal),
     disconnect: () => device.disconnect(),
   }, write, () => process.stdin.destroy(new Error('Computer transport failed')));

@@ -23,6 +23,7 @@ export interface ComputerRequest {
 export interface ComputerController {
   connect?(): void;
   humanTurnStarted(sessionId: string): void;
+  desktopIdle(sessionId: string): void;
   request(request: ComputerRequest, signal: AbortSignal): Promise<ObjectValue>;
   disconnect(): Promise<void> | void;
 }
@@ -110,9 +111,10 @@ export class ComputerTransport {
   accept(value: unknown): void {
     if (this.closed) return;
     check(object(value));
-    if (value.type === 'computer-human-turn') {
+    if (value.type === 'computer-human-turn' || value.type === 'computer-idle') {
       check(exact(value, 'type', 'sessionId') && isCanonicalIdentity(value.sessionId, 'session'));
-      this.controller?.humanTurnStarted(value.sessionId);
+      if (value.type === 'computer-human-turn') this.controller?.humanTurnStarted(value.sessionId);
+      else this.controller?.desktopIdle(value.sessionId);
       return;
     }
     check(isCanonicalIdentity(value.requestId, 'request'));

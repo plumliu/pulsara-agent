@@ -370,6 +370,7 @@ class _HostSessionLifecycleOperations:
         if self._pending_root_successor is not None:
             raise RuntimeError("ROOT slot cleared with an unsettled successor handoff")
         self._active_task = None
+        self._computer.report_idle_if_settled()
         self._active_turn_id = None
         self._active_turn_started = False
         self._active_work_id = None

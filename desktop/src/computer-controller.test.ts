@@ -150,11 +150,46 @@ test('window details belong to the observing ROOT and are retired on reconnect',
   await h.call('observe',selected);
   assert.equal(h.states.at(-1)?.activity?.window,'Draft');
   await h.call('observe',selected,other);
-  assert.equal(h.states.at(-1)?.activity?.window,target.windowId);
+  assert.equal(h.states.at(-1)?.activity?.window,'');
   await h.controller.disconnect();
   h.controller.connect();
   await h.call('observe',selected);
-  assert.equal(h.states.at(-1)?.activity?.window,target.windowId);
+  assert.equal(h.states.at(-1)?.activity?.window,'');
+});
+
+test('ending one desktop task keeps another visible and preserves the window for a later task', async () => {
+  const h = harness();
+  const other = randomIdentity('session');
+  await h.call('windows',{instance});
+  await h.call('apps',{},other);
+  assert.equal(h.states.at(-1)?.running,false);
+  assert.equal(h.states.at(-1)?.activity?.sessionId,other);
+  h.controller.desktopIdle(other);
+  assert.equal(h.states.at(-1)?.activity?.sessionId,h.session);
+  h.controller.desktopIdle(h.session);
+  assert.equal(h.states.at(-1)?.activity,undefined);
+  assert.deepEqual(h.stops,[]);
+  await h.call('observe',selected);
+  assert.equal(h.states.at(-1)?.activity?.window,'Draft');
+  h.controller.takeOver();
+  await tick();
+  h.controller.desktopIdle(h.session);
+  assert.equal(h.states.at(-1)?.activity,undefined);
+  assert.equal((await h.call('status')).control,'user');
+});
+
+test('idle cannot release held input or conceal pending cleanup', async () => {
+  const h = harness();
+  await h.call('down',{...selected,input:{key:'shift'}});
+  h.controller.desktopIdle(h.session);
+  assert.deepEqual(h.states.at(-1)?.held,[held]);
+  const release = deferred<Reply>();
+  h.behavior.dispatch = () => release.promise;
+  h.controller.takeOver();
+  assert.equal(h.states.at(-1)?.cleaning,true);
+  release.resolve(sent);
+  await tick();
+  assert.deepEqual(h.states.at(-1)?.held,[]);
 });
 
 test('an explicit takeover survives reconnect and prevents a fresh ROOT from starting', async () => {

@@ -156,9 +156,28 @@ async def execute(call: Call, args: list) -> Answer:
     if method == "apps":
         return (await apps(call, args[0] if args else {})).answer()
     if method == "windows":
+        if not args and not call.cell.selection:
+            raise Problem(
+                "windows() 需要已选实例。可直接用 computer.windows(应用全名) 或 computer.windows({path}) 枚举窗口。"
+            )
         ids = await instances(call, args[0] if args else None, allow_empty=True)
         call.target = None
-        return (await windows(call, ids)).answer()
+        listing = await windows(call, ids)
+        chosen = call.cell.selection
+        if (
+            listing.complete
+            and chosen
+            and "windowId" in chosen.target
+            and chosen.target["instanceId"] in ids
+            and all(row["target"] != chosen.target for row in listing.rows)
+        ):
+            listing.issues.append(
+                "当前选中的窗口已不在该实例的窗口列表中，未自动切换。"
+                "请核对候选后用 computer.select(part.value.target) 重新选窗。"
+                if listing.rows
+                else "当前选中的窗口已不在该实例的窗口列表中。请等待窗口出现后重新选择。"
+            )
+        return listing.answer()
     if method == "launch":
         return await _launch(call, args[0])
     if method == "select":

@@ -20,11 +20,15 @@ def _tool_argument_error_message(error: ValidationError) -> str:
         properties = item.schema.get("properties", {})
         patterns = item.schema.get("patternProperties", {})
         for name in item.instance:
-            if name in properties or any(re.search(pattern, name) for pattern in patterns):
+            if name in properties or any(
+                re.search(pattern, name) for pattern in patterns
+            ):
                 continue
             match = suggest_name(name, properties)
             if match is not None:
-                hints[f"At {item.json_path}: unknown parameter {name!r}. Did you mean {match!r}?"] = None
+                hints[
+                    f"At {item.json_path}: unknown parameter {name!r}. Did you mean {match!r}?"
+                ] = None
     return " ".join((f"{error.json_path}: {error.message}", *hints))
 
 
@@ -35,10 +39,7 @@ def _validate_builtin_call_schema(
         # The positional API validates the descriptor and its cross-field rules together.
         from pulsara_agent.computer_use.schema import validate_call
 
-        try:
-            validate_call(dict(arguments))
-        except ValueError as error:
-            raise ValidationError(str(error)) from error
+        validate_call(dict(arguments))
         return
     # JSON Schema also admits integral floats. Match the Host before starting a Cell.
     if (

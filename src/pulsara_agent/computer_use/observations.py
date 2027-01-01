@@ -356,6 +356,39 @@ async def element_at(call: Call, point: dict | list) -> Answer:
     )
 
 
+def _window_candidates(
+    sample: Snapshot, rows: list[dict], focused: str | None, prior: Snapshot | None
+) -> list[dict]:
+    """Compare only same-target observations, never a session-wide discovery cache."""
+    selected = sample.target.get("windowId")
+    if selected and any(row["target"] == sample.target for row in rows):
+        sample.visible_windows = frozenset(
+            row["target"]["windowId"] for row in rows if row["visible"] is True
+        )
+    before = prior.visible_windows if prior and prior.target == sample.target else None
+    candidates = []
+    for row in rows:
+        window = row["target"]["windowId"]
+        parent = row["parentId"]
+        if (
+            window == selected
+            or row["visible"] is False
+            or row["minimized"] is True
+            or row["onCurrentDesktop"] is False
+            or (selected and parent and parent != selected and window != focused)
+        ):
+            continue
+        # An additional visible window is worth inspecting even without
+        # parent/focus information. Its appearance does not prove causation.
+        if (
+            row["modal"] is True
+            or (selected and parent == selected)
+            or (before is not None and row["visible"] is True and window not in before)
+        ):
+            candidates.append(row)
+    return candidates
+
+
 async def observe(
     call: Call, target: dict, options: dict, *, selecting: bool = False
 ) -> Answer:
@@ -437,30 +470,25 @@ async def observe(
             f"{info.get('unit') or '单位未知'}"
         )
     warnings = notes(reply)
-    # Only report candidates from this sample. A separate dialog can be absent
-    # from both a complete document tree and an independent window screenshot.
-    dialogs = [
-        row
-        for row in reply["windows"]
-        if row["modal"] is True
-        and row["target"]["windowId"] != target.get("windowId")
-        and row["visible"] is not False
-        and row["minimized"] is not True
-        and row["onCurrentDesktop"] is not False
-        and (
-            not row["parentId"]
-            or "windowId" not in target
-            or row["parentId"] == target["windowId"]
-            or row["target"]["windowId"] == focused
+    candidates = _window_candidates(sample, reply["windows"], focused, cell.current)
+    if candidates:
+        reason = (
+            "另有模态窗口可能拦截输入。"
+            if any(row["modal"] for row in candidates)
+            else "同应用另有可见窗口或子窗口，可能是独立弹窗。"
         )
-    ]
-    if dialogs:
         warnings.insert(
             0,
-            "另有模态窗口可能拦截输入，单窗截图可能不含它。核对下方窗口的 target 后再选择。",
+            reason
+            + "单窗观察可能不含其内容。重试前先核对下方候选，按需 select(part.value.target)。",
         )
-        parts.extend(map(obj, dialogs))
-    elif focused and "windowId" in target and focused != target["windowId"]:
+        parts.extend(map(obj, candidates))
+    if (
+        focused
+        and "windowId" in target
+        and focused != target["windowId"]
+        and not any(row["target"]["windowId"] == focused for row in candidates)
+    ):
         warnings.insert(0, "焦点在同应用的其他窗口。输入前请核对 computer.windows()。")
     if not sample.complete and not warnings:
         warnings.append("只读取了部分范围。请缩小范围后再次确认。")
