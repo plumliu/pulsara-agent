@@ -86,6 +86,12 @@ Outside the conversation page and its session-scoped controls, pages must use us
 - Actual content revisions, concurrency/lifecycle counters, external protocol versions, and real package/dependency versions retain their independent meanings. Necessary content digests, MACs, and stable identity or durable trust derivation constants follow section 4; they must not become carried internal version fields.
 - Follow [the internal version subtraction specification](archived_docs/PULSARA_INTERNAL_VERSION_LABEL_SUBTRACTION_HARD_CUT_DRAFT.zh.md) for the concrete deletion and retention boundaries.
 
+## 11. Keep local desktop builds out of the shared uv cache
+
+- For a local macOS reinstall, run `mise run --jobs 1 desktop:verify`, then `mise exec -- npm --prefix desktop run package:dir -- --mac --arm64 --publish never`. For prepared offline builds, follow [DEVELOPMENT.md](DEVELOPMENT.md) using the same `prepare_resources.py application` step.
+- Let `desktop:application` build the wheel in a temporary directory with `uv build --no-cache` and install it with `uv pip install --no-cache --no-deps --reinstall --link-mode=copy`. Use `--no-cache` for temporary local wheel tests too. Preserve third-party dependency caches. Editable installs use the native tools in the checkout.
+- Verify the installed app and its signature before removing the superseded bundle and disposable staging files from that run. Keep user data, development dependencies and configured inputs such as `desktop/build/native-extensions`. Never clear the global uv cache as part of a build.
+
 ## Execution discipline
 
 - Read the active specification and current production code before changing behavior. Do not treat historical implementation details as current authority.

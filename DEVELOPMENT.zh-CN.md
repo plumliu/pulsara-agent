@@ -101,7 +101,9 @@ macOS 日常调试先退出安装版，再用 `mise run desktop:dev`。它重建
 
 `src/pulsara_agent/desktop_app/static/` 由 Vite 生成，不受 Git 追踪，也不进入源码归档。`desktop:application` 依赖 `desktop:renderer`，桌面打包会先生成前端，再创建应用 wheel；Hatch 显式把生成目录加入 wheel，缺少前端时明确报错，避免生成没有界面的安装包。开发用 editable 安装可先于前端构建。单独构建 wheel 时，按原流程准备原生依赖，运行 `npm --prefix frontend ci` 和 `npm --prefix frontend run build:desktop`，再用 uv 构建 wheel。
 
-两次构建之间保留 `desktop/build`、`desktop/resources` 和 mise 缓存。应用修改会重建前端与 wheel，未变的原生依赖继续复用；构建脚本、工具、SDK 或系统库变化时，刷新对应资源。标准 `desktop:verify`、`desktop:package` 任务包含资源冒烟检查。
+`desktop:application` 在临时目录构建应用 wheel，构建和安装时都给 uv 传入 `--no-cache`。开发用 editable 安装直接使用源码目录里已准备好的原生工具。第三方依赖下载和 mise 任务仍使用缓存。标准 `desktop:verify`、`desktop:package` 任务包含资源冒烟检查。
+
+连续构建时可复用输入未变的资源。本机重装后先验证已安装的应用，再清理旧应用副本和本次生成的临时产物。保留本机配置引用的构建输入，例如 `desktop/build/native-extensions`。
 
 在 macOS 上离线重建时，可以使用已准备好的 `node_modules` 和随包资源。先将 `ELECTRON_ZIP` 设为与 `desktop/package.json` 中版本匹配的本地 Electron ZIP 的绝对路径。随包 Python 依赖、PostgreSQL、Chromium、ripgrep 和 Code Mode 资源也需与锁定版本一致。
 

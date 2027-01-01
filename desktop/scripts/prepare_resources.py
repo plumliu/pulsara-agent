@@ -658,13 +658,15 @@ def prepare_application():
     # and the renderer. Dependency cache hits never authorize an old app wheel.
     if sys.platform == "darwin":
         run([ROOT / "native/computer-use/build.sh"])
+    # Each temporary wheel has a unique path. Keep uv from retaining a full
+    # unpacked app per path, without disabling the separate dependency cache.
     with tempfile.TemporaryDirectory(prefix="pulsara-wheel-") as temporary:
         wheels = Path(temporary)
-        run(["uv", "build", "--wheel", "--no-build-isolation", "--python",
+        run(["uv", "build", "--no-cache", "--wheel", "--no-build-isolation", "--python",
              REPO / ".venv/bin/python", "--out-dir", wheels], cwd=REPO)
         wheel, = wheels.glob("pulsara_agent-*.whl")
         run(
-            ["uv", "pip", "install", "--python", RESOURCES / "python/bin/python3",
+            ["uv", "pip", "install", "--no-cache", "--python", RESOURCES / "python/bin/python3",
              "--system", "--break-system-packages", "--link-mode=copy",
              "--compile-bytecode", "--no-deps", "--reinstall", wheel], cwd=REPO,
             env={**os.environ, "PYC_INVALIDATION_MODE": "CHECKED_HASH"},

@@ -213,6 +213,10 @@ packages = ["src/probe"]
     monkeypatch.setattr(resources, "REPO", repo)
     monkeypatch.setattr(resources, "ROOT", repo / "desktop")
     monkeypatch.setattr(resources, "RESOURCES", target)
+    # A fresh wheel path on every rebuild must not grow the user's uv cache.
+    persistent_cache = tmp_path / "persistent-cache"
+    monkeypatch.delenv("UV_NO_CACHE", raising=False)
+    monkeypatch.setenv("UV_CACHE_DIR", str(persistent_cache))
     (package / "__init__.py").write_text('VALUE = "first"\ndef location(): pass\n')
     obsolete = package / "obsolete.py"
     obsolete.write_text("obsolete = True\n")
@@ -224,6 +228,7 @@ packages = ["src/probe"]
     (package / "__init__.py").write_text('VALUE = "second"\ndef location(): pass\n')
     obsolete.unlink()
     resources.prepare_application()
+    assert not persistent_cache.exists()
     assert cache.read_bytes() != first_bytecode
     relocated = tmp_path / "relocated resources"
     # electron-builder copies extraResources without preserving source mtimes.

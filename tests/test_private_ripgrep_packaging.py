@@ -161,6 +161,7 @@ except RuntimeError as error:
             "uv",
             "pip",
             "install",
+            "--no-cache",
             "--offline",
             "--no-deps",
             "--python",
@@ -245,6 +246,8 @@ asyncio.run(main())
     assert worker.returncode == 0, worker.stdout + worker.stderr
     with zipfile.ZipFile(next((source / "editable").glob("*.whl"))) as archive:
         assert not any("/desktop_app/static/" in name for name in archive.namelist())
+        # Editable installs load tools from src, so no second runtime is needed.
+        assert not zipfile.Path(archive, "pulsara_agent/_vendor/").exists()
     with tarfile.open(next((source / "dist").glob("*.tar.gz"))) as archive:
         names = archive.getnames()
         assert not any("_vendor/ripgrep" in name for name in names)

@@ -136,9 +136,6 @@ class CustomBuildHook(BuildHookInterface):
         if self.target_name == "wheel":
             build_data["pure_python"] = False
             build_data["tag"] = f"py3-none-{_WHEEL_TARGETS[target]}"
-            build_data["force_include"][str(executable.parent)] = (
-                "pulsara_agent/_vendor/ripgrep"
-            )
         code_mode = root / "src/pulsara_agent/_vendor/code_mode"
         node_version = tomllib.loads((root / "mise.toml").read_text())["tools"]["node"]
         try:
@@ -161,17 +158,19 @@ class CustomBuildHook(BuildHookInterface):
                 raise ValueError("Missing Node distribution notices")
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             raise RuntimeError("Run mise exec -- .venv/bin/python tools/prepare_code_mode.py explicitly before offline build/install") from exc
-        if self.target_name == "wheel":
-            build_data["force_include"][str(code_mode)] = "pulsara_agent/_vendor/code_mode"
         classification = _classify_source_inventory(Path(self.root))
         if not classification.valid:
             raise RuntimeError("; ".join(classification.diagnostics))
-        # mise's renderer task owns generation. Hatch only requires and packages
-        # its output; editable installs expose the source tree before UI build.
+        # Editable installs already expose the prepared tools under src and
+        # can precede renderer generation. Only standalone wheels need copies.
         if self.target_name == "wheel" and version == "standard":
             renderer = root / "src/pulsara_agent/desktop_app/static"
             if not (renderer / "index.html").is_file():
                 raise RuntimeError(
                     "Run npm --prefix frontend run build:desktop explicitly before building a wheel"
                 )
+            build_data["force_include"][str(executable.parent)] = (
+                "pulsara_agent/_vendor/ripgrep"
+            )
+            build_data["force_include"][str(code_mode)] = "pulsara_agent/_vendor/code_mode"
             build_data["force_include"][str(renderer)] = "pulsara_agent/desktop_app/static"
